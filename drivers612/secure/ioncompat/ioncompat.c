@@ -157,6 +157,14 @@ struct ionc_heap {
 #define IONC_QCOM_SYSTEM		"qcom,system"
 #define IONC_QCOM_SYSTEM_UNCACHED	"qcom,system-uncached"
 #define IONC_QCOM_SECURE_DISPLAY	"qcom,secure-display"
+/*
+ * Second choice for trustlet images and secure buffers (qsecom_ta, qsecom).
+ * All three regions are reusable CMA below 4 GB that HLOS owns, and qseecom
+ * bridges all three for TrustZone where SHM bridge is on. One page
+ * that does not migrate makes cma_alloc() of an 11 MB trustlet in the 16 MB
+ * qseecom_ta region fail with -EBUSY for as long as that page is held.
+ */
+#define IONC_QCOM_USER_CONTIG		"qcom,user-contig"
 
 /*
  * All heap ids of the 5.4 include/uapi/linux/msm_ion_ids.h, highest id
@@ -203,9 +211,10 @@ static const struct ionc_heap ionc_heaps[] = {
 	{ .id = 8, .name = "audio", .type = ION_HEAP_TYPE_DMA,
 	  .kind = IONC_CONTIG, .backing = "qcom,audio" },
 	{ .id = 7, .name = "qsecom", .type = ION_HEAP_TYPE_DMA,
-	  .kind = IONC_CONTIG, .backing = "qcom,qseecom", .cma_fallback = true },
+	  .kind = IONC_CONTIG, .backing = "qcom,qseecom",
+	  .backing2 = IONC_QCOM_USER_CONTIG },
 	{ .id = 6, .name = "user_contig", .type = ION_HEAP_TYPE_DMA,
-	  .kind = IONC_CONTIG, .backing = "qcom,user-contig", .cma_fallback = true },
+	  .kind = IONC_CONTIG, .backing = IONC_QCOM_USER_CONTIG, .cma_fallback = true },
 	{ .id = 5, .name = "audio_ml", .type = ION_HEAP_TYPE_DMA,
 	  .kind = IONC_CONTIG, .backing = "qcom,audio-ml", .cma_fallback = true },
 	{ .id = 4, .name = "adsp", .type = ION_HEAP_TYPE_DMA,
@@ -213,7 +222,8 @@ static const struct ionc_heap ionc_heaps[] = {
 	{ .id = 3, .name = "display", .type = ION_HEAP_TYPE_DMA,
 	  .kind = IONC_CONTIG, .backing = "qcom,display" },
 	{ .id = 1, .name = "qsecom_ta", .type = ION_HEAP_TYPE_DMA,
-	  .kind = IONC_CONTIG, .backing = "qcom,qseecom-ta", .cma_fallback = true },
+	  .kind = IONC_CONTIG, .backing = "qcom,qseecom-ta",
+	  .backing2 = IONC_QCOM_USER_CONTIG },
 };
 
 /*
@@ -232,7 +242,7 @@ MODULE_PARM_DESC(enabled_heaps,
 static bool cma_fallback = true;
 module_param(cma_fallback, bool, 0644);
 MODULE_PARM_DESC(cma_fallback,
-		 "Take qsecom, qsecom_ta, user_contig and audio_ml memory from the default CMA area while their own heaps are missing (default: Y)");
+		 "Take user_contig and audio_ml memory from the default CMA area while their own heaps are missing (default: Y)");
 
 static bool ionc_heap_enabled(const struct ionc_heap *h)
 {
@@ -375,10 +385,11 @@ static struct dma_buf *ionc_heap_alloc(const struct ionc_heap *h, size_t len,
 		return ERR_PTR(n);
 
 	for (i = 0; i < n; i++) {
-		strscpy(used, names[i], IONC_NAME_MAX);
 		heap = dma_heap_find(names[i]);
 		if (!heap)
 			continue;
+		/* a heap that does not exist was not tried */
+		strscpy(used, names[i], IONC_NAME_MAX);
 		buf = dma_heap_buffer_alloc(heap, len, O_RDWR | O_CLOEXEC, 0);
 		dma_heap_put(heap);
 		if (!IS_ERR(buf)) {
@@ -386,6 +397,9 @@ static struct dma_buf *ionc_heap_alloc(const struct ionc_heap *h, size_t len,
 			    !strcmp(names[i], IONC_DEFAULT_CMA))
 				pr_warn_once("%s memory comes from the default CMA area: heap %s is missing or full\n",
 					     h->name, names[0]);
+			else if (h->kind == IONC_CONTIG && i)
+				pr_info_ratelimited("%s: %zu bytes from %s, %s is busy or full\n",
+						    h->name, len, names[i], names[0]);
 			return buf;
 		}
 	}

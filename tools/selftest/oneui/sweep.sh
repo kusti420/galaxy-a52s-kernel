@@ -31,7 +31,10 @@ KREL=$(a uname -r)
 [ $ROOT = none ] && echo "NOTE: no root (su -c refused: grant Shell in the ReSukiSU manager): unreadable nodes are SKIP, not FAIL" | tee -a "$RUN/summary.txt"
 : > "$RUN/oneui.tsv"
 a "rm -rf $D; mkdir -p $D/checks" >/dev/null
-adb -s "$S" push "$HERE/dev-lib.sh" $D/ >/dev/null 2>&1; adb -s "$S" push "$HERE"/checks/*.sh $D/checks/ >/dev/null 2>&1
+adb -s "$S" push "$HERE/battery-current.sh" "$HERE/dev-lib.sh" "$HERE/sm5714-limits.sh" "$HERE/soc-sleep.sh" $D/ >/dev/null 2>&1; adb -s "$S" push "$HERE"/checks/*.sh $D/checks/ >/dev/null 2>&1
+if [ -z "$ONLY" ] || [[ "$ONLY" == *",56,"* || "$ONLY" == *",63,"* ]]; then
+    adb -s "$S" push "$HERE/modem-sleep-arm64" "$D/modem-sleep" >/dev/null && a "chmod 755 $D/modem-sleep" >/dev/null
+fi
 [ -f "$HERE/kq/kq-arm64" ] && adb -s "$S" push "$HERE/kq/kq-arm64" $D/kq >/dev/null 2>&1
 [ -f "$HERE/actl/actl-arm64" ] && adb -s "$S" push "$HERE/actl/actl-arm64" $D/actl >/dev/null 2>&1   # ALSA control probe (checks/65-bt-audio.sh)
 [ $APP = 1 ] && [ -f "$HERE/../java/st.dex" ] && adb -s "$S" push "$HERE/../java/st.dex" $D/ >/dev/null 2>&1

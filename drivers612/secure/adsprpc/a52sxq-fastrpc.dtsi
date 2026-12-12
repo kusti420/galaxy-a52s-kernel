@@ -97,7 +97,8 @@
 				 <&apps_smmu 0x1181 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb2: qcom,msm_fastrpc_compute_cb2 {
@@ -107,7 +108,8 @@
 				 <&apps_smmu 0x1182 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb3: qcom,msm_fastrpc_compute_cb3 {
@@ -117,7 +119,8 @@
 				 <&apps_smmu 0x1183 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb4: qcom,msm_fastrpc_compute_cb4 {
@@ -127,7 +130,8 @@
 				 <&apps_smmu 0x1184 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb5: qcom,msm_fastrpc_compute_cb5 {
@@ -137,7 +141,8 @@
 				 <&apps_smmu 0x1185 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb6: qcom,msm_fastrpc_compute_cb6 {
@@ -147,7 +152,8 @@
 				 <&apps_smmu 0x1186 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb7: qcom,msm_fastrpc_compute_cb7 {
@@ -157,7 +163,8 @@
 				 <&apps_smmu 0x1187 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb8: qcom,msm_fastrpc_compute_cb8 {
@@ -167,7 +174,8 @@
 				 <&apps_smmu 0x1188 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb9: qcom,msm_fastrpc_compute_cb9 {
@@ -217,7 +225,8 @@
 				 <&apps_smmu 0x118b 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb14: qcom,msm_fastrpc_compute_cb14 {
@@ -227,7 +236,8 @@
 				 <&apps_smmu 0x118c 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb15: qcom,msm_fastrpc_compute_cb15 {
@@ -237,7 +247,8 @@
 				 <&apps_smmu 0x118d 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 		fastrpc_cb16: qcom,msm_fastrpc_compute_cb16 {
@@ -247,7 +258,8 @@
 				 <&apps_smmu 0x118e 0x0420>;
 			memory-region = <&fastrpc_iova>;
 			qcom,iommu-faults = "stall-disable", "HUPCF";
-			dma-coherent-hint-cached;
+			/* 6.12 ignores the 5.4 hint: CDSP HTP needs IO coherency (slow-mo TLBMISS) */
+			dma-coherent;
 		};
 
 	};

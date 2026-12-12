@@ -69,7 +69,23 @@ setl camera.v4l_names kernel 4 "$(for n in /sys/class/video4linux/*/name; do [ -
 nodes camera.dev_extra kernel /dev/video0 /dev/video1 /dev/media0 /dev/media1
 C camera.sync_nodes PASS kernel "synx_device=$([ -e /dev/synx_device ] && echo y || echo n) cvp=$(ls /dev 2>/dev/null | grep -ciE '^(cvp|video-cvp|msm_cvp)') npu=$([ -e /dev/msm_npu ] && echo y || echo n)" "cvp nodes: $(ls /dev 2>/dev/null | grep -iE 'cvp' | one); labels: $(lz /dev/synx_device) $(lz /dev/video0)"
 setl camera.fw_files kernel+ROM 2 "$(for f in CAMERA_ICP.elf CAMERA_ICP_170.elf evass.mdt evass-lt.mdt ois_mcu_stm32g_fw.bin; do for d in /vendor/firmware /vendor/firmware_mnt/image; do [ -e $d/$f ] && echo "$f"; done; done | sort -u | tr '\n' ' ')"
-C camera.thermal_zones PASS kernel "set: $(for z in /sys/class/thermal/thermal_zone*/type; do rd $z; echo; done | grep -iE 'cam' | sort -u | one)" "cooling devices: $(for z in /sys/class/thermal/cooling_device*/type; do rd $z; echo; done | grep -iE 'cam|flash|led' | sort -u | one)"
+camera_zone_names=
+camera_readings=
+flash_readable=0
+rear_readable=0
+for z in /sys/class/thermal/thermal_zone*; do
+    [ -r "$z/type" ] || continue
+    name=$(rd "$z/type")
+    case "$name" in *cam*) camera_zone_names="$camera_zone_names $name" ;; *) continue ;; esac
+    case "$name" in camera-therm-usr|rear-cam-therm-usr) ;; *) continue ;; esac
+    value=$(rd "$z/temp")
+    camera_readings="$camera_readings $name=${value:-unreadable}"
+    valid_thermal_reading "$value" || continue
+    case "$name" in camera-therm-usr) flash_readable=1 ;; rear-cam-therm-usr) rear_readable=1 ;; esac
+done
+camera_zone_status=FAIL
+[ "$flash_readable$rear_readable" = 11 ] && camera_zone_status=PASS
+C camera.thermal_zones "$camera_zone_status" kernel "set: $(printf '%s' "$camera_zone_names" | tr ' ' '\n' | sort -u | one)" "ADC zone readings (mC):$camera_readings; cooling devices: $(for z in /sys/class/thermal/cooling_device*/type; do rd "$z"; echo; done | grep -iE 'cam|flash|led' | sort -u | one)"
 C camera.kernel_errors "$([ "$(dmesg 2>/dev/null | grep -cE 'CAM_ERR')" -le 0 ] && echo PASS || echo FAIL)" kernel "$(dmesg 2>/dev/null | grep -cE 'CAM_ERR') CAM_ERR lines" "$(dmesg 2>/dev/null | grep -E 'CAM_ERR' | sed -E 's/^\[[ 0-9.]+\] *//; s/[0-9]+/N/g' | sort | uniq -c | sort -rn | head -4 | cut -c1-150 | tr '\n' ';')"
 
 # =========================================================================== video codecs
@@ -106,7 +122,34 @@ else C gpu.vulkan FAIL kernel+ROM "no vkjson" "cmd gpu vkjson gave $(wc -c < "$T
 setl gpu.features kernel+ROM 1 "$(pm list features 2>/dev/null | grep -E 'vulkan|opengles|gamepad$' | sed 's/^feature://' | tr '\n' ' ')$(dumpsys package 2>/dev/null > /dev/null; echo "reqGlEsVersion=$(getprop ro.opengles.version)")"
 C gpu.props PASS kernel+ROM "$(for p in ro.hardware.egl ro.hardware.vulkan ro.board.platform ro.gfx.driver.0 ro.gfx.driver.1 ro.gfx.angle.supported persist.graphics.egl ro.egl.blobcache.multifile graphics.gpu.profiler.support; do echo "$p=$(getprop $p)"; done | one)"
 C gpu.mem_accounting "$([ -d /sys/kernel/tracing/events/gpu_mem ] || [ -d /sys/kernel/debug/tracing/events/gpu_mem ] && echo PASS || echo FAIL)" kernel "gpu_mem tracepoint=$([ -d /sys/kernel/tracing/events/gpu_mem ] && echo y || echo n) bpf map=$(ls /sys/fs/bpf 2>/dev/null | grep -c gpuMem) gpu_work=$(ls /sys/kernel/tracing/events/power 2>/dev/null | grep -c gpu_work_period) kgsl/proc=$([ -d /sys/class/kgsl/kgsl/proc ] && echo y || echo n)" "dumpsys gpu: $(timeout 10 dumpsys gpu --gpumem 2>/dev/null > "$T/gm.txt"; grep -m1 -iE 'total' "$T/gm.txt" | cut -c1-80)"
-C gpu.thermal PASS kernel "set: $(for z in /sys/class/thermal/cooling_device*/type; do rd $z; echo; done | grep -iE 'gpu|kgsl' | sort -u | one)" "zones: $(for z in /sys/class/thermal/thermal_zone*/type; do rd $z; echo; done | grep -iE 'gpu' | sort -u | one)"
+gpu_zone0=0
+gpu_zone1=0
+gpu_bindings=
+for z in /sys/class/thermal/thermal_zone*; do
+    name=$(rd "$z/type")
+    case "$name" in gpuss-[01]|gpuss-[01]-step) ;; *) continue ;; esac
+    temp=$(rd "$z/temp")
+    for link in "$z"/cdev[0-9]*; do
+        [ -d "$link" ] || continue
+        cooling=$(rd "$link/type")
+        case "$cooling" in gpu|kgsl) ;; *) continue ;; esac
+        trip=$(rd "${link}_trip_point")
+        case "$trip" in ''|*[!0-9]*) continue ;; esac
+        limit=$(rd "$z/trip_point_${trip}_temp")
+        kind=$(rd "$z/trip_point_${trip}_type")
+        state=$(rd "$link/cur_state")
+        max=$(rd "$link/max_state")
+        gpu_bindings="$gpu_bindings $name=$temp,$cooling=$state/$max,$kind=$limit"
+        valid_thermal_reading "$temp" || continue
+        case "$state" in ''|*[!0-9]*) continue ;; esac
+        case "$max" in ''|*[!0-9]*) continue ;; esac
+        [ "$kind" = passive ] && [ "$limit" = 95000 ] && [ "$max" -gt 0 ] && [ "$state" -le "$max" ] || continue
+        case "$name" in gpuss-0*) gpu_zone0=1 ;; gpuss-1*) gpu_zone1=1 ;; esac
+    done
+done
+gpu_status=FAIL
+[ "$gpu_zone0$gpu_zone1" = 11 ] && gpu_status=PASS
+C gpu.thermal "$gpu_status" kernel "set: $(for z in /sys/class/thermal/cooling_device*/type; do rd "$z"; echo; done | grep -iE 'gpu|kgsl' | sort -u | one)" "GPU zone bindings:$gpu_bindings"
 
 # =========================================================================== TEE / keystore / DRM
 I=/vendor/firmware_mnt/image

@@ -8,10 +8,8 @@ wd=n; ls /sys/devices/platform/soc/*wdt*/driver >/dev/null 2>&1 && wd=y; [ -e /s
 dw=$(dmesg 2>/dev/null | grep -c -E 'Apps Watchdog Initialized|hh-watchdog|gh-watchdog')
 bi=$(rd /proc/device-tree/a52sxq,realboot-base); kc=$(tr ' ' '\n' < /proc/cmdline 2>/dev/null | grep -m1 -E '^a52bc\.wdt=')
 C pm.watchdog "$([ $wd = y ] || [ "${dw:-0}" -gt 0 ] && echo PASS || echo FAIL)" kernel "hardware watchdog armed: $([ $wd = y ] || [ "${dw:-0}" -gt 0 ] && echo y || echo n)" "driver bound=$wd, kernel log lines=$dw (log may have wrapped), build=$bi $kc, hung_task_panic=$(rd /proc/sys/kernel/hung_task_panic) softlockup_panic=$(rd /proc/sys/kernel/softlockup_panic)"
-# SoC sleep statistics: the only proof that AOSD / CXSD are reached
-st=; for f in /sys/power/soc_sleep/stats /sys/kernel/debug/qcom_stats/aosd /sys/kernel/debug/qcom_stats/cxsd /sys/kernel/debug/qcom_stats/ddr; do [ -r $f ] && st="$st ${f##*/}:$(grep -m1 -i count $f 2>/dev/null | tr -s ' \t' ' ')"; done
-C pm.soc_sleep_stats "$([ -n "$st" ] && echo PASS || echo FAIL)" kernel "stats readable: $([ -n "$st" ] && echo y || echo n)" "${st:-neither /sys/power/soc_sleep/stats (5.4) nor debugfs qcom_stats (6.12: qcom_stats.ko not loaded, or debugfs unmounted)}"
-aosd=$(grep -m1 -i -A3 aosd /sys/power/soc_sleep/stats 2>/dev/null | grep -m1 -i count | grep -oE '[0-9]+' | head -1); [ -z "$aosd" ] && aosd=$(grep -m1 -i count /sys/kernel/debug/qcom_stats/aosd 2>/dev/null | grep -oE '[0-9]+' | head -1); [ -n "$aosd" ] && M soc_aosd_count "$aosd"
+. "${0%/*}/../soc-sleep.sh"
+soc_sleep_check pm.soc_sleep_stats "${0%/*}/../modem-sleep"
 C pm.wakeup_reason "$([ -r /sys/kernel/wakeup_reasons/last_resume_reason ] && echo PASS || echo FAIL)" kernel "node readable: $([ -r /sys/kernel/wakeup_reasons/last_resume_reason ] && echo y || echo n)" "last: $(rd /sys/kernel/wakeup_reasons/last_resume_reason) | suspend time: $(rd /sys/kernel/wakeup_reasons/last_suspend_time)"
 C pm.volkey_node PASS kernel "volkey_wakeup=$([ -e /sys/power/volkey_wakeup ] && echo y || echo n)" "value $(rd /sys/power/volkey_wakeup) (5.4 SEC_PM node; 6.12: VOLKEY=1 builds)"
 C pm.cpuidle_gov PASS kernel "$(rd /sys/devices/system/cpu/cpuidle/current_governor)" "driver $(rd /sys/devices/system/cpu/cpuidle/current_driver) qcom_lpm sleep_disabled=$(rd /sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled) lpm_levels=$(rd /sys/module/lpm_levels/parameters/sleep_disabled)"

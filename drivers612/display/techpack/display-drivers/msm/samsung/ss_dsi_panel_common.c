@@ -1095,6 +1095,60 @@ void ss_wait_for_te_gpio(struct samsung_display_driver_data *vdd, int num_of_te,
 		preempt_enable();
 }
 
+/* a52sxq diag (2026-12-11, daily PANEL_DEAD during FOD unlock): memory-only dump of the last TE / wr_ptr /
+ * ctl_done timestamps and the last DSI commands. No DSI access, no sleeping: safe from the brightness path
+ * (ss_wait_for_vsync timeout) and from the commit thread (panel dead).
+ */
+void ss_dbg_dump_te_hist(struct samsung_display_driver_data *vdd, const char *why)
+{
+	struct dbg_tear_info *dbg;
+	ktime_t now = ktime_get();
+	char buf[256];
+	int i, pos, len;
+	struct gpio_desc *te_desc;
+
+	if (!vdd)
+		return;
+	dbg = &vdd->dbg_tear_info;
+	te_desc = gpio_to_desc(ss_get_te_gpio(vdd));
+
+	LCD_ERR(vdd, "a52diag %s: panel_state=%d vrr(cur %d%s adj %d%s running %d) finger_mask=%d te_gpio=%d\n", why,
+		vdd->panel_state, vdd->vrr.cur_refresh_rate, vdd->vrr.cur_sot_hs_mode ? "HS" : "NS",
+		vdd->vrr.adjusted_refresh_rate, vdd->vrr.adjusted_sot_hs_mode ? "HS" : "NS",
+		vdd->vrr.running_vrr, vdd->finger_mask,
+		te_desc && !gpiod_cansleep(te_desc) ? gpiod_get_raw_value(te_desc) : -1);
+
+	for (len = 0, i = 0; i < 12; i++) {
+		pos = (dbg->pos_frame_te - i + MAX_TS_BUF_CNT) % MAX_TS_BUF_CNT;
+		len += scnprintf(buf + len, sizeof(buf) - len, " %lld", ktime_us_delta(now, dbg->ts_frame_te[pos]));
+	}
+	LCD_ERR(vdd, "a52diag TE us ago:%s\n", buf);
+	for (len = 0, i = 0; i < 6; i++) {
+		pos = (dbg->pos_frame_start - i + MAX_TS_BUF_CNT) % MAX_TS_BUF_CNT;
+		len += scnprintf(buf + len, sizeof(buf) - len, " %lld", ktime_us_delta(now, dbg->ts_frame_start[pos]));
+	}
+	LCD_ERR(vdd, "a52diag wr_ptr us ago:%s\n", buf);
+	for (len = 0, i = 0; i < 6; i++) {
+		pos = (dbg->pos_frame_end - i + MAX_TS_BUF_CNT) % MAX_TS_BUF_CNT;
+		len += scnprintf(buf + len, sizeof(buf) - len, " %lld", ktime_us_delta(now, dbg->ts_frame_end[pos]));
+	}
+	LCD_ERR(vdd, "a52diag ctl_done us ago:%s\n", buf);
+	for (i = 0; i < 40; i++) {
+		struct cmd_evtlog *e;
+		size_t cmd_len;
+		int j;
+
+		pos = (dbg->pos_evtlog - i + MAX_CMD_EVTLOG_NUM) % MAX_CMD_EVTLOG_NUM;
+		e = &dbg->evtlog[pos];
+		cmd_len = READ_ONCE(e->cmd_len);
+		if (!cmd_len)
+			continue;
+		for (len = 0, j = 0; j < cmd_len && j < 10 && j < MAX_CMD_EVTLOG_CMDS_NUM; j++)
+			len += scnprintf(buf + len, sizeof(buf) - len, " %02X", READ_ONCE(e->cmds[j]));
+		LCD_ERR(vdd, "a52diag cmd -%lld us len %zd:%s\n", ktime_us_delta(now, READ_ONCE(e->time)), cmd_len, buf);
+	}
+}
+
 void ss_wait_for_vsync(struct samsung_display_driver_data *vdd,
 		int num_of_vsnc, int delay_after_vsync)
 {
@@ -1127,8 +1181,10 @@ void ss_wait_for_vsync(struct samsung_display_driver_data *vdd,
 	LCD_INFO(vdd, "+++ vsnyc_cnt:%d\n", atomic_read(&vdd->ss_vsync_cnt));
 	ret = wait_event_timeout(vdd->ss_vsync_wq, atomic_read(&vdd->ss_vsync_cnt) == 0,
 			msecs_to_jiffies(200));
-	if (!ret)
+	if (!ret) {
 		LCD_ERR(vdd, "Wait vsync timeout\n");
+		ss_dbg_dump_te_hist(vdd, "vsync-timeout");
+	}
 
 	for (i = 0; i < sde_enc->num_phys_encs; i++) {
 		struct sde_encoder_phys *phys = sde_enc->phys_encs[i];
@@ -3777,6 +3833,8 @@ int ss_panel_on_pre(struct samsung_display_driver_data *vdd)
 	 * To send mipi command, like mdnie setting or brightness setting,
 	 * change panel_state: PANEL_PWR_OFF -> PANEL_PWR_ON_READY, here.
 	 */
+	WRITE_ONCE(vdd->on_cmds_pending, true);
+	smp_wmb(); /* visible before PANEL_PWR_ON_READY */
 	ss_set_panel_state(vdd, PANEL_PWR_ON_READY);
 
 	vdd->display_status_dsi.disp_on_pre = 1;
@@ -4039,6 +4097,7 @@ int ss_panel_on_post(struct samsung_display_driver_data *vdd)
 {
 	if (!ss_panel_attach_get(vdd)) {
 		LCD_ERR(vdd, "ss_panel_attach_get NG\n");
+		WRITE_ONCE(vdd->on_cmds_pending, false);
 		return false;
 	}
 
@@ -4056,6 +4115,10 @@ int ss_panel_on_post(struct samsung_display_driver_data *vdd)
 			LCD_INFO(vdd, "skip send TX_DSI_CMD_SET_ON during splash booting\n");
 		}
 	}
+
+	/* The on table is out. Settings refused until now are applied below. */
+	WRITE_ONCE(vdd->on_cmds_pending, false);
+	smp_mb(); /* pairs with ss_is_ready_to_send_cmd() */
 
 	if (vdd->support_cabc && !vdd->br_info.is_hbm)
 		ss_cabc_update(vdd);

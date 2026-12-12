@@ -555,11 +555,55 @@ static void tunables_write(void)
 }
 #endif
 
+/*
+ * f2fs write-bio cap (2026-12-05, D1). 6.12 f2fs merges contiguous pages into multi-page bvecs, so a
+ * 256 MB fsync'd write went out as ~15 bios; each f2fs_write_end_io then ended writeback for
+ * thousands of folios in completion context (42-97 ms per call on one CPU) and fsync waited
+ * 35-101 ms after the last data I/O. 5.4 bios were ~1 MiB. f2fs's own max_io_bytes (sysfs, default
+ * 0 = unlimited) at 1 MiB measured: endio max ~1 ms, fsync tail ~2 ms, dd 354/406 -> 420/409 MB/s.
+ * Applied at the boost release to every f2fs mounted by then (/data), via the same kernfs store.
+ */
+static unsigned int f2fs_max_io;
+module_param(f2fs_max_io, uint, 0444);
+MODULE_PARM_DESC(f2fs_max_io, "bytes: f2fs max_io_bytes for f2fs mounted at the boost release (default 0 = leave)");
+
+#ifdef A52_TUNABLES
+static void a52_f2fs_one(struct super_block *sb, void *arg)
+{
+	struct kernfs_node *root = arg;
+	char path[96], val[16];
+	ssize_t n;
+
+	snprintf(path, sizeof(path), "/sys/fs/f2fs/%s/max_io_bytes", sb->s_id);
+	snprintf(val, sizeof(val), "%u", f2fs_max_io);
+	n = a52_attr_io(root, path, val, NULL, 0);
+	pr_info("a52sxq_dsp_boot: f2fs %s max_io_bytes %s: %zd\n", sb->s_id, val, n);
+}
+
+static void a52_f2fs_cap(void)
+{
+	struct file_system_type *t;
+	struct kernfs_node *root;
+
+	if (!f2fs_max_io)
+		return;
+	t = get_fs_type("f2fs");
+	root = a52_sysfs_root();
+	if (t && root)
+		iterate_supers_type(t, a52_f2fs_one, root);
+	else
+		pr_warn("a52sxq_dsp_boot: f2fs cap not applied (fs type %p, sysfs root %p)\n", t, root);
+	if (t)
+		module_put(t->owner);
+}
+#endif
+
 static void walt_boost_release_fn(struct work_struct *w)
 {
 #ifdef A52_TUNABLES
 	if (tunables)
 		tunables_write();
+	a52_f2fs_cap();
 #endif
 	if (l3_vote_release)
 		l3_vote_release_do();

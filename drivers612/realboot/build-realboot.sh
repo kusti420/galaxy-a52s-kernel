@@ -116,6 +116,7 @@
 #   WDT=1 QRNG=1 HALL=1 VOLKEY=1 BWCOMPAT=1 ADSPFAC=1 THERMAL_X="adctm secth qmi bclmap"
 #   ADSPFAC_KO=<file>  (default drivers612/sensors-factory/adsp_factory_dlkm.ko) the adsp_factory build ADSPFAC=1 installs
 #                     (2026-11-19, all default off until proven) parity items: see the comments at the options
+#   SAMSUNG_HID=1 adds the Samsung HID keyboard/remote module to the first stage.
 #   SOCSTATS=1 NTFS3=1 USBACC=1 ZRAM_LZ4=1 (2026-11-24, default off) qcom_stats / ntfs3 / USB Ethernet set in the first
 #                     stage, zram.ko with lz4 as the default compressor: see the comments at the options
 #   USERSPACE=samsung|aosp (default auto = nothing on the cmdline) a52sxq.userspace= on the vendor cmdline (a52sxq.ko)
@@ -237,6 +238,10 @@ ADDON=${ADDON:-vendor}; case "$ADDON" in vendor|vendor_boot) ;; *) echo "ADDON=v
 # HOLD_MS: a non-number would be a module parameter error = a52sxq_dsp_boot fails to load = FATAL first stage
 if [ -n "${HOLD_MS:-}" ]; then case "$HOLD_MS" in *[!0-9]*) echo "HOLD_MS: digits only (ms, 0..10000)" >&2; exit 2;; esac
 	[ "$HOLD_MS" -le 10000 ] || { echo "HOLD_MS: 0..10000 ms" >&2; exit 2; }; fi
+# F2FS_MAX_IO=<bytes> (2026-12-05, default unset = off): a52sxq_dsp_boot f2fs_max_io = f2fs max_io_bytes for every f2fs
+# mounted at the boost release (/data). 1048576 = 5.4-sized write bios (fsync tail 35-101 ms -> ~2 ms, white rb115hv)
+if [ -n "${F2FS_MAX_IO:-}" ]; then case "$F2FS_MAX_IO" in *[!0-9]*|'') echo "F2FS_MAX_IO: digits only (bytes)" >&2; exit 2;; esac
+	[ "$F2FS_MAX_IO" -ge 65536 ] && [ "$F2FS_MAX_IO" -le 67108864 ] || { echo "F2FS_MAX_IO: 65536..67108864" >&2; exit 2; }; fi
 SELINUX=${SELINUX:-enforcing}; USB_EXTCON=${USB_EXTCON:-samsung}; MODEM=${MODEM:-0}
 case "$MODEM" in 0|1) ;; *) echo "MODEM=0|1" >&2; exit 2;; esac
 # SDCARD=1 (default since 2026-11-15, both kernels): microSD host (cqhci + sdhci-msm), proven read-only
@@ -627,6 +632,10 @@ if [ "${USBACC:-0}" = 1 ]; then
 	for m in mii usbnet cdc_ether cdc_ncm r8152 asix ax88179_178a; do xmod powerpd "$(distko $m)"; done
 	say "USBACC=1: mii usbnet cdc_ether cdc_ncm r8152 asix ax88179_178a added to the first stage after stage powerpd"
 fi
+if [ "${SAMSUNG_HID:-0}" = 1 ]; then
+	xmod powerpd "$TOP/drivers612/samsung-oneui/hid_samsung/out/hid-samsung.ko"
+	say "SAMSUNG_HID=1: Samsung HID accessory mappings included in first stage"
+fi
 python3 -I "$HERE/tools/modplan.py" --ref "$W/ref" --first "$FIRST_STAGES" --late audio --wlan wlan \
 	--extra-after "dsp:$W/a52sxq_dsp_boot.ko" "${X_EXTRA[@]}" "${UA_EXTRA[@]}" "${BT_EXTRA[@]}" "${MODEM_EXTRA[@]}" "${SD_EXTRA[@]}" "${TH_EXTRA[@]}" --drop "seaprobe testguard hhwdt a52susp a52_modem_guard" --out "$W/plan" | tee -a "$R"
 if [ "$ADDON" = vendor_boot ]; then
@@ -640,7 +649,7 @@ if [ "$ADDON" = vendor_boot ]; then
 	[ -f "$W/plan/first/wlan.ko" ] && fail "ADDON=vendor_boot: wlan.ko already in the first stage"
 	mv "$W/plan/wlan/qca_cld3_wlan.ko" "$W/plan/first/wlan.ko"; echo wlan.ko >> "$W/plan/first.load"
 	cat "$W/plan/late.params" "$W/plan/wlan.params" 2>/dev/null >> "$W/plan/first.params" || true
-	echo "options a52sxq_dsp_boot rescan_after_adsp=1 hold_until_adsp=qcom,adsp-notify+qcom,msm-audio-apr+qcom,audio-ref-clk+qcom,msm-cdc-pinctrl+qcom,q6core-audio+qcom,adsp-loader hold_late=qcom,wcd938x-codec${HOLD_MS:+ hold_release_ms=$HOLD_MS}" >> "$W/plan/first.params"
+	echo "options a52sxq_dsp_boot rescan_after_adsp=1 hold_until_adsp=qcom,adsp-notify+qcom,msm-audio-apr+qcom,audio-ref-clk+qcom,msm-cdc-pinctrl+qcom,q6core-audio+qcom,adsp-loader hold_late=qcom,wcd938x-codec${HOLD_MS:+ hold_release_ms=$HOLD_MS}${F2FS_MAX_IO:+ f2fs_max_io=$F2FS_MAX_IO}" >> "$W/plan/first.params"
 	: > "$W/plan/late.load"; : > "$W/plan/wlan.load"; : > "$W/plan/late.params"
 	say "ADDON=vendor_boot: $(wc -l < "$W/plan/addon-late.load") audio modules + wlan.ko appended to the first stage ($(wc -l < "$W/plan/first.load") modules); a52sxq_dsp_boot rescan_after_adsp=1"
 fi
@@ -740,8 +749,11 @@ if [ "${STRIP_BTF:-0}" = 1 ]; then
 		readelf -SW "$k" | grep -qE ' \.BTF(\.base)? ' || continue
 		b0=$(stat -c %s "$k")
 		"$CLANG/llvm-objcopy" --remove-section=.BTF --remove-section=.BTF.base "$k" "$k.nobtf" || fail "STRIP_BTF: objcopy $k"
-		cmp -s <("$CLANG/llvm-objcopy" -O binary --only-section=.modinfo "$k" /dev/stdout) <("$CLANG/llvm-objcopy" -O binary --only-section=.modinfo "$k.nobtf" /dev/stdout) || fail "STRIP_BTF: modinfo changed in $k"
-		cmp -s <("$CLANG/llvm-objcopy" -O binary --only-section=.text "$k" /dev/stdout) <("$CLANG/llvm-objcopy" -O binary --only-section=.text "$k.nobtf" /dev/stdout) || fail "STRIP_BTF: .text changed in $k"
+		for section in .modinfo .text; do
+			"$CLANG/llvm-objcopy" -O binary --only-section="$section" "$k" "$W/section.before" || fail "STRIP_BTF: cannot read $section from $k"
+			"$CLANG/llvm-objcopy" -O binary --only-section="$section" "$k.nobtf" "$W/section.after" || fail "STRIP_BTF: cannot read $section from $k.nobtf"
+			cmp -s "$W/section.before" "$W/section.after" || fail "STRIP_BTF: $section changed in $k"
+		done
 		[ "$(readelf -sW "$k" | wc -l)" = "$(readelf -sW "$k.nobtf" | wc -l)" ] || fail "STRIP_BTF: symbol table changed in $k"
 		mv "$k.nobtf" "$k"; nb=$((nb + 1)); bb=$((bb + b0 - $(stat -c %s "$k")))
 	done
@@ -929,7 +941,7 @@ else
 	for m in $(cat "$W/plan/addon-late.load") wlan.ko; do grep -qx "$m" "$LM/modules.load" || fail "ADDON=vendor_boot: $m not in modules.load"; done
 	NAL=$(echo ${ASYNC_LAST:-} | wc -w)   # ASYNC_LAST modules follow wlan.ko
 	[ "$(head -n -"$NAL" "$LM/modules.load" | tail -n1)" = wlan.ko ] || fail "ADDON=vendor_boot: wlan.ko is not the last first-stage module (before ASYNC_LAST)"
-	grep -qx 'options a52sxq_dsp_boot rescan_after_adsp=1 hold_until_adsp=qcom,adsp-notify+qcom,msm-audio-apr+qcom,audio-ref-clk+qcom,msm-cdc-pinctrl+qcom,q6core-audio+qcom,adsp-loader hold_late=qcom,wcd938x-codec'"${HOLD_MS:+ hold_release_ms=$HOLD_MS}" "$LM/modules.options" || fail "ADDON=vendor_boot: no rescan_after_adsp/hold_until_adsp options"
+	grep -qx 'options a52sxq_dsp_boot rescan_after_adsp=1 hold_until_adsp=qcom,adsp-notify+qcom,msm-audio-apr+qcom,audio-ref-clk+qcom,msm-cdc-pinctrl+qcom,q6core-audio+qcom,adsp-loader hold_late=qcom,wcd938x-codec'"${HOLD_MS:+ hold_release_ms=$HOLD_MS}${F2FS_MAX_IO:+ f2fs_max_io=$F2FS_MAX_IO}" "$LM/modules.options" || fail "ADDON=vendor_boot: no rescan_after_adsp/hold_until_adsp options"
 	modinfo -p "$W/a52sxq_dsp_boot.ko" | grep -q '^rescan_after_adsp:' || fail "a52sxq_dsp_boot.ko has no rescan_after_adsp"
 	modinfo -p "$W/a52sxq_dsp_boot.ko" | grep -q '^tunables:' || fail "a52sxq_dsp_boot.ko has no built-in tunables"
 	if [ "${WALT:-0}" = 1 ]; then modinfo -p "$W/a52sxq_dsp_boot.ko" | grep -q '^walt_guard_s:' || fail "WALT=1: a52sxq_dsp_boot.ko has no walt_guard_s"; modinfo -p "$W/a52sxq_dsp_boot.ko" | grep -q '^walt_guard_rearm:' || fail "WALT=1: a52sxq_dsp_boot.ko has no walt_guard_rearm"; fi
@@ -1423,7 +1435,7 @@ sed -i "s/\$/ usbaudio=${USBAUDIO:-0} wdt=${WDT:-0} qrng=${QRNG:-0} hall=${HALL:
 sed -i "s/\$/ argos=${ARGOS:-0} proca_magic=${PROCA_MAGIC:-0} shm_bridge_off=${SHM_BRIDGE_OFF:-0}/" "$O/BUILDINFO"
 sed -i "s/\$/ ksu_builtin=${KSU_BUILTIN:-0}/" "$O/BUILDINFO"
 sed -i "s/\$/ walt=${WALT:-0}/" "$O/BUILDINFO"
-sed -i "s/\$/ socstats=${SOCSTATS:-0} ntfs3=${NTFS3:-0} usbacc=${USBACC:-0} zram_lz4=${ZRAM_LZ4:-0} userspace=${USERSPACE:-auto}/" "$O/BUILDINFO"
+sed -i "s/\$/ socstats=${SOCSTATS:-0} ntfs3=${NTFS3:-0} usbacc=${USBACC:-0} samsung_hid=${SAMSUNG_HID:-0} zram_lz4=${ZRAM_LZ4:-0} userspace=${USERSPACE:-auto}/" "$O/BUILDINFO"
 [ "${A52SXQ_FIRST:-0}" = 1 ] && sed -i "s/\$/ a52sxq_first=1/" "$O/BUILDINFO"   # only when set: default BUILDINFO unchanged
 if [ "$DIAG_KERNEL" = 1 ]; then cp "$(dirname "$IMAGE")/BUILDINFO" "$O/diag-kernel.BUILDINFO"; fi
 say "== summary"

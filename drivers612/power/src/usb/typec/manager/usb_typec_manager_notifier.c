@@ -9,6 +9,7 @@
 
 #define pr_fmt(fmt) "TCM: " fmt
 
+#include "../../notify/a52_usb_lockrestrict.h"	/* runtime lock-screen USB restriction (SPEC/05 P1-2) */
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/slab.h>
@@ -435,7 +436,7 @@ static void manager_usb_enum_state_check_work(struct work_struct *work)
 	dwc3_link_check= dwc3_gadget_get_cmply_link_state_wrapper();
 
 #if IS_ENABLED(CONFIG_USB_NOTIFY_LAYER) && !IS_ENABLED(CONFIG_DISABLE_LOCKSCREEN_USB_RESTRICTION)
-	if (is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_CLIENT)) {
+	if (a52_usb_lockrestrict() && is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_CLIENT)) {
 		pr_info("%s usb device is blocked. skip.\n", __func__);
 		return;
 	}
@@ -477,7 +478,8 @@ __visible_for_testing void manager_usb_enum_state_check(uint time_ms)
 	struct otg_notify *o_notify = get_otg_notify();
 	int enum_check_skip = 0;
 
-	if ((o_notify && o_notify->booting_delay_sec) || is_blocked(o_notify, NOTIFY_BLOCK_TYPE_CLIENT))
+	if (a52_usb_lockrestrict() &&
+	    ((o_notify && o_notify->booting_delay_sec) || is_blocked(o_notify, NOTIFY_BLOCK_TYPE_CLIENT)))
 		enum_check_skip = 1;
 #endif
 

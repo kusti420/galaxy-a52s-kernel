@@ -34,6 +34,7 @@ static void et7xx_reset(struct et7xx_data *etspi)
 		gpio_set_value(etspi->sleepPin, 0);
 		usleep_range(1050, 1100);
 		gpio_set_value(etspi->sleepPin, 1);
+		etspi->reset_count++;
 	}
 }
 
@@ -881,6 +882,27 @@ static ssize_t et7xx_rb_show(struct device *dev,
 	return snprintf(buf, PAGE_SIZE, "%s\n", etspi->rb);
 }
 
+static ssize_t resetcnt_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct et7xx_data *etspi = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", etspi->reset_count);
+}
+
+static ssize_t resetcnt_store(struct device *dev,
+				struct device_attribute *attr, const char *buf,
+				size_t size)
+{
+	struct et7xx_data *etspi = dev_get_drvdata(dev);
+
+	if (sysfs_streq(buf, "c")) {
+		etspi->reset_count = 0;
+		pr_info("initialization is done\n");
+	}
+	return size;
+}
+
 static DEVICE_ATTR(bfs_values, 0444, et7xx_bfs_values_show, NULL);
 static DEVICE_ATTR(type_check, 0444, et7xx_type_check_show, NULL);
 static DEVICE_ATTR(vendor, 0444, et7xx_vendor_show, NULL);
@@ -888,6 +910,7 @@ static DEVICE_ATTR(name, 0444, et7xx_name_show, NULL);
 static DEVICE_ATTR(adm, 0444, et7xx_adm_show, NULL);
 static DEVICE_ATTR(position, 0444, et7xx_position_show, NULL);
 static DEVICE_ATTR(rb, 0444, et7xx_rb_show, NULL);
+static DEVICE_ATTR_RW(resetcnt);
 
 static struct device_attribute *fp_attrs[] = {
 	&dev_attr_bfs_values,
@@ -897,6 +920,7 @@ static struct device_attribute *fp_attrs[] = {
 	&dev_attr_adm,
 	&dev_attr_position,
 	&dev_attr_rb,
+	&dev_attr_resetcnt,
 	NULL,
 };
 

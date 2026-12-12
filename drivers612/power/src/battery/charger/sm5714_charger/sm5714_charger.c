@@ -1560,11 +1560,11 @@ static void sm5714_charger_free_irqs(struct sm5714_charger_data *charger)
 }
 
 static int sm5714_charger_parse_dt(struct device *dev,
-	struct sm5714_charger_platform_data *pdata)
+	struct sm5714_charger_data *charger)
 {
+	struct sm5714_charger_platform_data *pdata = charger->pdata;
 	struct device_node *np = of_find_node_by_name(NULL, "sm5714-charger");
 	struct device_node *spss_region_dn;
-	struct sm5714_charger_data *charger = container_of(&pdata, struct sm5714_charger_data, pdata);
 	int ret = 0;
 
 	spss_region_dn = of_find_node_by_name(NULL, "qcom,spcom");
@@ -1708,7 +1708,7 @@ static int sm5714_charger_probe(struct platform_device *pdev)
 		ret = -ENOMEM;
 		goto err_parse_dt_nomem;
 	}
-	ret = sm5714_charger_parse_dt(&pdev->dev, charger->pdata);
+	ret = sm5714_charger_parse_dt(&pdev->dev, charger);
 	if (ret < 0)
 		goto err_parse_dt;
 

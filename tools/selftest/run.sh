@@ -26,7 +26,18 @@ reg() { IDS+=("$1"); NEED[$1]=$2; QK[$1]=$3; TITLE[$1]=$4; }
 for f in "$HERE"/tests/*.sh; do . "$f"; done
 if [ $LIST = 1 ]; then for i in "${IDS[@]}"; do printf '%-14s needs=%-10s quick=%s  %s\n' "$i" "${NEED[$i]}" "${QK[$i]}" "${TITLE[$i]}"; done; exit 0; fi
 case "$S" in DAILYPHONE|OTHERPHONE) [ "${OWNER_OK:-}" = 1 ] || { echo "refusing $S (protected phones) without OWNER_OK=1"; exit 3; };; esac
-adb -s "$S" get-state 2>/dev/null | grep -q device || { adb kill-server >/dev/null 2>&1; sleep 2; adb -s "$S" get-state 2>/dev/null | grep -q device || { echo "$S not on adb"; exit 4; }; }
+if [ "$S" = PHONE1 ]; then
+    mkdir -p /tmp/claude-1000 || exit 5
+    exec 9>/tmp/claude-1000/a52-bs.lock || exit 5
+    flock -w "${LOCK_WAIT:-240}" 9 || { echo "phone lock busy: $S" >&2; exit 5; }
+fi
+# The parent holds the lease through setup, the optional One UI sweep and cleanup.
+# Closing its descriptor in the worker keeps adb and background helpers from inheriting it.
+(
+if ! timeout 5 adb -s "$S" wait-for-device; then
+    echo "$S did not become available on adb" >&2
+    exit 4
+fi
 RUN=$REPO/logs/selftest/$S-$(date +%Y%m%d-%H%M%S); mkdir -p "$RUN"; : > "$RUN/avc-seen.txt"; : > "$RUN/hands-on.txt"
 # privilege + kernel log source
 ROOT=none; [ "$(A id -u)" = 0 ] && ROOT=adbd
@@ -73,11 +84,10 @@ for id in "${IDS[@]}"; do
 	elif [[ "$need" == *sim* ]] && [ $SIM = 0 ]; then res=SKIP; det="needs a SIM"
 	elif [[ "$need" == *hands* ]]; then res=SKIP; det="hands-on (see checklist)"; t_$id >> "$L.log" 2>&1
 	else
-		adb -s "$S" get-state 2>/dev/null | grep -q device || { sleep 20; adb -s "$S" get-state 2>/dev/null | grep -q device || { adb kill-server >/dev/null 2>&1; sleep 5; adb -s "$S" wait-for-device; }; }
-		[ "$S" = PHONE1 ] && { exec 9>/tmp/claude-1000/a52-bs.lock; flock -w ${LOCK_WAIT:-240} 9 || echo "NOTE: phone lock busy > ${LOCK_WAIT:-240} s before $id: ran anyway" | tee -a "$RUN/summary.txt"; }   # broken screen is shared between sessions
+		adb -s "$S" wait-for-device || { echo "adb failed while waiting for $S before $id" >&2; exit 4; }
 		t0=$(date +%s); guard_begin
 		{ echo "== $id: ${TITLE[$id]} ($(date +%T))"; t_$id; guard_end "$L"; } >> "$L.log" 2>&1
-		el=$(( $(date +%s) - t0 )); [ "$S" = PHONE1 ] && flock -u 9
+		el=$(( $(date +%s) - t0 ))
 		if [ $T_FAIL -gt 0 ]; then res=FAIL; det=$T_FMSG; elif [ $T_OK -eq 0 ] && [ $T_SKIP -gt 0 ]; then res=SKIP; det=$T_SMSG; elif [ $T_OK -eq 0 ]; then res=SKIP; det="no check ran"; else res=PASS; det="$T_MSG${T_SMSG:+ [skipped: $T_SMSG]}"; fi
 		det="$det (${el}s)"
 	fi
@@ -91,3 +101,4 @@ klog > "$RUN/kmsg-after.txt"; A 'logcat -d' > "$RUN/logcat-after.txt" 2>&1; A 'l
 cat "$RUN/table.txt" >> "$RUN/summary.txt" 2>/dev/null
 python3 "$HERE/mkjson.py" "$RUN" 2>/dev/null && echo "results: $RUN/results.json  (compare: tools/selftest/compare.py <baseline run> $RUN)"
 [ $NF = 0 ]
+) 9>&-

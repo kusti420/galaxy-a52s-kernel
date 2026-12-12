@@ -17,6 +17,9 @@
  * (no VFS: a kernel-side open would be checked against the caller's SELinux domain).
  * min_freq is converted from the 5.4 unit (MB/s of the devfreq-icc OPP table: MHz * width / 1.048576,
  * width 16 for CPU-LLCC, 4 for LLCC-DDR) to bus_dcvs kHz, rounded to a MHz.
+ * available_frequencies lists the bus_dcvs table in the same 5.4 unit: libqti-perfd picks the value of
+ * its min_freq requests from it. Before every such request it also reads max_freq (its upper limit)
+ * and drops the request when that file is missing. max_freq is the bwmon max_freq, both ways.
  * Not real devfreq devices: only the files above exist (no governor, cur_freq, ...).
  * Load any time after the soc platform device exists; the bwmon nodes are looked up per write.
  *
@@ -91,6 +94,8 @@ struct bw_file {
 };
 
 struct bw_node {
+	struct kobj_attribute avail;	/* available_frequencies */
+	struct kobj_attribute max;	/* max_freq */
 	const char *name;		/* 5.4 device name */
 	const char *target;		/* 6.12 bwmon directory, relative to /sys */
 	unsigned int width;		/* bus width (bytes) of the 5.4 OPP table */
@@ -148,14 +153,16 @@ static struct kernfs_node *kn_lookup(const char *path)
 	return kn;
 }
 
-/* store() of a regular sysfs attribute, as sysfs_kf_write() calls it */
-static ssize_t attr_store(const char *path, const char *val)
+/*
+ * show() (val NULL: result in page, PAGE_SIZE) or store() of a regular sysfs attribute, as sysfs_kf_*
+ * call them. page is a zeroed page-aligned PAGE_SIZE buffer.
+ */
+static ssize_t attr_io(const char *path, const char *val, char *page)
 {
 	struct kernfs_node *kn = kn_lookup(path), *parent;
 	const struct sysfs_ops *ops;
 	struct kobject *kobj;
 	ssize_t n = -EIO;
-	char *buf;
 
 	if (!kn)
 		return -ENOENT;
@@ -170,14 +177,101 @@ static ssize_t attr_store(const char *path, const char *val)
 		return -ENODEV;
 	}
 	ops = kobj->ktype ? kobj->ktype->sysfs_ops : NULL;
-	buf = kzalloc(PAGE_SIZE, GFP_KERNEL);
-	if (!buf)
-		n = -ENOMEM;
-	else if (ops && ops->store)
-		n = ops->store(kobj, kn->priv, buf, strscpy(buf, val, PAGE_SIZE));
-	kfree(buf);
+	if (val && ops && ops->store)
+		n = ops->store(kobj, kn->priv, page, strscpy(page, val, PAGE_SIZE));
+	else if (!val && ops && ops->show)
+		n = ops->show(kobj, kn->priv, page);
 	kobject_put(kobj);
 	kernfs_put(kn);
+	return n;
+}
+
+static ssize_t attr_store(const char *path, const char *val)
+{
+	char *page = kzalloc(PAGE_SIZE, GFP_KERNEL);
+	ssize_t n = page ? attr_io(path, val, page) : -ENOMEM;
+
+	kfree(page);
+	return n;
+}
+
+/* bus_dcvs kHz -> 5.4 MB/s, rounded down as the 5.4 OPP tables (BW_OPP_ENTRY) */
+static unsigned int khz_to_mbps(unsigned int khz, unsigned int width)
+{
+	return (unsigned int)div_u64((u64)khz * width * 1000U, 1048576U);
+}
+
+/* 5.4 MB/s -> bus_dcvs kHz, rounded to a MHz (mbps <= 100000: no overflow) */
+static unsigned int mbps_to_khz(unsigned int mbps, unsigned int width)
+{
+	u64 khz = div_u64((u64)mbps * 1048576ULL, width * 1000U);
+
+	return (unsigned int)div_u64(khz + 500, 1000) * 1000U;
+}
+
+static ssize_t max_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	struct bw_node *b = container_of(attr, struct bw_node, max);
+	char path[160], *page = kzalloc(PAGE_SIZE, GFP_KERNEL);
+	unsigned int khz;
+	ssize_t n;
+
+	if (!page)
+		return -ENOMEM;
+	snprintf(path, sizeof(path), "%s/max_freq", b->target);
+	n = attr_io(path, NULL, page);
+	if (n >= 0)
+		n = kstrtouint(strim(page), 10, &khz) ?:
+			sysfs_emit(buf, "%u\n", khz_to_mbps(khz, b->width));
+	kfree(page);
+	return n;
+}
+
+static ssize_t max_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t n)
+{
+	struct bw_node *b = container_of(attr, struct bw_node, max);
+	char path[160], val[16];
+	unsigned int v;
+	ssize_t ret;
+
+	if (kstrtouint(buf, 10, &v) < 0)
+		return -EINVAL;
+	if (!(forward & G_BW))
+		return n;
+	snprintf(path, sizeof(path), "%s/max_freq", b->target);
+	snprintf(val, sizeof(val), "%u", mbps_to_khz(min(v, 100000U), b->width));
+	ret = attr_store(path, val);
+	if (ret < 0)
+		pr_warn_ratelimited("%s <- %s: %zd (not applied)\n", path, val, ret);
+	return n;
+}
+
+/* .target is <bus_dcvs>/<HW>/<bwmon>: the frequency table belongs to <HW> */
+static ssize_t avail_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	struct bw_node *b = container_of(attr, struct bw_node, avail);
+	const char *slash = strrchr(b->target, '/');
+	char path[160], *page, *p, *tok;
+	unsigned int khz;
+	ssize_t n;
+	int len = 0;
+
+	if (!slash)
+		return -EINVAL;
+	page = kzalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!page)
+		return -ENOMEM;
+	snprintf(path, sizeof(path), "%.*s/available_frequencies", (int)(slash - b->target), b->target);
+	n = attr_io(path, NULL, page);
+	if (n < 0)
+		goto out;
+	p = strim(page);
+	while ((tok = strsep(&p, " ")))
+		if (*tok && !kstrtouint(tok, 10, &khz))
+			len += sysfs_emit_at(buf, len, "%s%u", len ? " " : "", khz_to_mbps(khz, b->width));
+	n = len ? len + sysfs_emit_at(buf, len, "\n") : -ENODATA;
+out:
+	kfree(page);
 	return n;
 }
 
@@ -211,12 +305,8 @@ static ssize_t bw_store(struct kobject *kobj, struct kobj_attribute *attr, const
 	if (!(forward & G_BW))
 		return n;
 	out = v;
-	if (i == 0) {
-		/* MB/s -> kHz: MHz = MBps * 1.048576 / width, rounded to a MHz (v <= 100000: no overflow) */
-		u64 khz = div_u64((u64)v * 1048576ULL, f->node->width * 1000U);
-
-		out = (unsigned int)div_u64(khz + 500, 1000) * 1000U;
-	}
+	if (i == 0)
+		out = mbps_to_khz(v, f->node->width);
 	snprintf(path, sizeof(path), "%s/%s", f->node->target, attr->attr.name);
 	snprintf(val, sizeof(val), "%u", out);
 	ret = attr_store(path, val);
@@ -277,6 +367,21 @@ static int bw_add(struct bw_node *b, struct device *soc)
 		if (ret)
 			return ret;
 	}
+	sysfs_attr_init(&b->avail.attr);
+	b->avail.attr.name = "available_frequencies";
+	b->avail.attr.mode = 0444;
+	b->avail.show = avail_show;
+	ret = sysfs_create_file(b->dev, &b->avail.attr);
+	if (ret)
+		return ret;
+	sysfs_attr_init(&b->max.attr);
+	b->max.attr.name = "max_freq";
+	b->max.attr.mode = 0644;
+	b->max.show = max_show;
+	b->max.store = max_store;
+	ret = sysfs_create_file(b->dev, &b->max.attr);
+	if (ret)
+		return ret;
 	if (devfreq_class_kobj && !sysfs_create_link(devfreq_class_kobj, b->dev, b->name))
 		b->link = true;
 	else
@@ -363,6 +468,12 @@ static void su_sync(bool remove)
 		if (slot == SU_MAXPOL)
 			goto put;
 		su_cpu[slot] = first;
+		/*
+		 * The governor frees the kobject behind its directory on a governor change or when the
+		 * policy goes offline, both under policy->rwsem (write). sysfs_add_file_to_group() holds a
+		 * reference on the kernfs node only and reads that kobject: keep the governor in place.
+		 */
+		down_read(&policy->rwsem);
 		for (i = 0; i < 2; i++) {
 			struct governor_attr *ga = &su_attr[slot][i];
 			int st = su_file_state(policy, ga);
@@ -376,6 +487,7 @@ static void su_sync(bool remove)
 					pr_info("policy%u/%s/%s added\n", first, su_dir, ga->attr.name);
 			}
 		}
+		up_read(&policy->rwsem);
 put:
 		cpufreq_cpu_put(policy);
 	}
@@ -455,7 +567,7 @@ static const char * const wf_names[] = {
 	"sched_coloc_downmigrate_ns", "sched_force_lb_enable", "sched_init_task_load", "sched_many_wakeup_threshold",
 	"sched_min_task_util_for_boost", "sched_min_task_util_for_colocation", "sched_ravg_window_nr_ticks",
 	"sched_sync_hint_enable", "sched_user_hint", "sched_window_stats_policy", "walt_low_latency_task_threshold",
-	"walt_rtg_cfs_boost_prio",
+	"walt_rtg_cfs_boost_prio", "sched_lib_name", "sched_lib_mask_force",
 };
 #define WF_N ARRAY_SIZE(wf_names)
 static struct path wf_path[WF_N];

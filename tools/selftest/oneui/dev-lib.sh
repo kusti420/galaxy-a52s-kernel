@@ -14,6 +14,12 @@ C() { local st=$2 d=${5:-}; if [ "$ROOT" = 0 ] && [ "$st" = FAIL ]; then st=SKIP
 	printf 'CHECK\t%s\t%s\t%s\t%s\t%s\n' "$1" "$st" "$3" "$(printf '%s' "$4" | _scr 4000)" "$(printf '%s' "$d" | _scr 700)"; }
 M() { printf 'METRIC\t%s\t%s\n' "$1" "$2"; }
 rd() { head -c 400 "$1" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//'; }
+# THERMAL_TEMP_INVALID is -274000 in both kernels.
+valid_thermal_reading() {
+    case "$1" in -274000|-2147483648) return 1 ;; esac
+    case "${1#-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+}
+
 lz() { ls -dZ "$1" 2>/dev/null | cut -d' ' -f1 | sed -e 's/^u:object_r://' -e 's/:s0$//'; }
 h12() { printf '%s' "$1" | sha256sum | cut -c1-12; }
 num() { printf '%s' "${1:-}" | grep -oE -- '-?[0-9]+' | head -1; }

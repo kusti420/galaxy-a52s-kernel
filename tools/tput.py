@@ -2,9 +2,10 @@
 """Copy a file from the PC into the test kernel's RAM through its telnet shell (base64 heredoc).
 Works with nothing but busybox on the phone and needs no connection from the phone to the PC.
 Usage: tput.py <local file> <remote path>   (env TSH_IP, default 172.16.42.1)"""
-import base64, os, select, socket, sys, time
+from harness_socket import connect_harness
+import base64, select, sys, time
 src, dst = sys.argv[1], sys.argv[2]
-s = socket.create_connection((os.environ.get('TSH_IP', '172.16.42.1'), 23), timeout=5)
+s = connect_harness()
 s.setblocking(False)
 def drain(t=0.0):
     buf = b''

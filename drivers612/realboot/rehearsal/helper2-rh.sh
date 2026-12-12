@@ -407,7 +407,7 @@ fi
 
 # ---- MODEM=1 builds (rb12): the phone's own modem under the ROM's radio userspace, EFS in RAM
 if [ "${MODEM:-0}" = 1 ]; then
-	BB=/proc/$$/root/bin/busybox		# our busybox, reachable from init's namespace
+	HELPER_ROOT=/proc/$$/root		# the stage-B shell stays alive until reboot
 	SUB=; for d in /sys/bus/msm_subsys/devices/subsys*; do [ "$(cat $d/name 2>/dev/null)" = modem ] && SUB=$d; done
 	# 1. rollback guard (2026-11-13 incident class): refuse first, allow only once the image is
 	#    known to carry the ADSP image's anti-rollback version (TZ accepts that one on this phone;
@@ -438,23 +438,71 @@ if [ "${MODEM:-0}" = 1 ]; then
 	#    Android's first stage creates only the block nodes it mounts: wait for ueventd's coldboot
 	#    (second stage, early-init) to create the four, long before "on boot" starts rmt_storage.
 	( E=/tmp/efs; ER=/tmp/efs-rw; NE=0
-	mkdir -p $E $ER
-	if mount -t tmpfs -o size=96m,mode=0700 tmpfs $E && mount -t tmpfs -o size=96m,mode=0700 tmpfs $ER \
-			&& /a52/rh/efsdump copy $E > /tmp/efs-copy.txt 2>&1; then
-		i=0
+	# Only stderr contains diagnostics. efsdump's stdout includes per-partition hashes.
+	efs_step() {
+		step=$1; shift
+		if "$@" >/dev/null 2>/tmp/rh-efs-step.err; then return 0; else rc=$?; fi
+		detail=$(tail -1 /tmp/rh-efs-step.err | cut -c1-240)
+		log "rh: FAIL efs: $step (exit $rc): ${detail:-no diagnostic}"
+		return "$rc"
+	}
+	# Stage B mounted its private /tmp before Android changed root. Keep the two
+	# copies there, within the previous 96 MiB per-copy budget.
+	efs_plan() {
+		fs=$(stat -f -c '%t %a %S' /tmp) || return 1
+		set -- $fs
+		if [ "$#" != 3 ] || [ "$1" != 1021994 ]; then
+			echo "helper /tmp is not tmpfs" >&2; return 1
+		fi
+		avail=$2; block=$3
+		case "$avail/$block" in *[!0-9/]*|/*|*/) echo "invalid tmpfs geometry" >&2; return 1;; esac
+		[ "$block" -gt 0 ] || return 1
+		total=0; blocks=0; devices=
+		for part in modemst1 modemst2 fsg fsc; do
+			dev=
+			for u in /sys/class/block/sd*/uevent; do
+				grep -qx "PARTNAME=$part" "$u" || continue
+				[ -z "$dev" ] || { echo "duplicate UFS partition $part" >&2; return 1; }
+				path=${u%/uevent}; dev=${path##*/}
+			done
+			case "$dev" in sd[a-z]*[0-9]) ;; *) echo "missing UFS partition $part" >&2; return 1;; esac
+			sectors=$(cat "$path/size") || return 1
+			case "$sectors" in ''|*[!0-9]*|0*) echo "invalid partition size for $part" >&2; return 1;; esac
+			# efsdump independently caps a partition at 64 MiB via BLKGETSIZE64.
+			[ "$sectors" -le 131072 ] || { echo "$part exceeds 64 MiB" >&2; return 1; }
+			bytes=$((sectors * 512))
+			total=$((total + bytes)); blocks=$((blocks + (bytes + block - 1) / block))
+			devices="$devices $dev"
+		done
+		[ "$total" -le 100663296 ] || { echo "EFS copy exceeds 96 MiB" >&2; return 1; }
+		[ "$avail" -ge "$((2 * blocks))" ] || { echo "insufficient tmpfs space for both copies" >&2; return 1; }
+	}
+	umask 077
+	if efs_step "check private tmpfs capacity" efs_plan &&
+			efs_step "create fresh RAM directories" mkdir -m 0700 "$E" "$ER" &&
+			efs_step "capture pristine RAM copies" /a52/rh/efsdump copy "$E" &&
+			efs_step "mark complete baseline" touch /tmp/rh-efs-baseline; then
+		i=0; set -- $devices
 		for pf in modemst1:modem_fs1 modemst2:modem_fs2 fsg:modem_fsg fsc:modem_fsc; do
-			p=${pf%%:*}; f=${pf#*:}; dev=
-			for u in /sys/class/block/sd*/uevent; do grep -qx "PARTNAME=$p" $u && dev=$(sed -n 's/^DEVNAME=//p' $u); done
-			case "$dev" in sd[a-z]*[0-9]) ;; *) log "rh: FAIL efs: $p: no UFS partition ('$dev')"; i=$((i + 1)); continue;; esac
-			cp $E/$f $ER/$f
-			j=0; while [ ! -b /proc/1/root/dev/block/$dev ] && [ $j -lt 600 ]; do usleep 100000; j=$((j + 1)); done
+			p=${pf%%:*}; f=${pf#*:}; dev=$1; shift
 			idx=$((240 + i)); i=$((i + 1))
-			if nsenter -t 1 -m -- $BB sh -c "B=$BB; \$B mkdir -p /dev/.a52efs && { [ -b /dev/.a52efs/loop$idx ] || \$B mknod /dev/.a52efs/loop$idx b 7 $((idx * 8)); } \
-					&& [ -b /dev/block/$dev ] && \$B losetup /dev/.a52efs/loop$idx /proc/$$/root$ER/$f && \$B mount -o bind /dev/.a52efs/loop$idx /dev/block/$dev" 2>/tmp/efs-$p.err; then
+			efs_step "$p copy to writable RAM" cp "$E/$f" "$ER/$f" || continue
+			efs_step "$p compare writable RAM copy" cmp "$E/$f" "$ER/$f" || continue
+			j=0; while [ ! -b /proc/1/root/dev/block/$dev ] && [ $j -lt 600 ]; do usleep 100000; j=$((j + 1)); done
+			# setns adopts init's root. Both the musl loader and RAM backing
+			# must remain reachable through the helper's private root.
+			if nsenter -t 1 -m -- "$HELPER_ROOT/lib/ld-musl-aarch64.so.1" "$HELPER_ROOT/bin/busybox" sh -c '
+				root=$1; loop=$2; minor=$3; backing=$4; target=$5
+				bb() { "$root/lib/ld-musl-aarch64.so.1" "$root/bin/busybox" "$@"; }
+				bb mkdir -p /dev/.a52efs &&
+					{ [ -b "$loop" ] || bb mknod "$loop" b 7 "$minor"; } &&
+					[ -b "$target" ] && bb losetup "$loop" "$root$backing" &&
+					bb mount -o bind "$loop" "$target"
+			' sh "$HELPER_ROOT" "/dev/.a52efs/loop$idx" "$((idx * 8))" "$ER/$f" "/dev/block/$dev" 2>/tmp/efs-$p.err; then
 				NE=$((NE + 1)); log "rh: efs: $p (/dev/block/$dev, node after $((j / 10)) s) -> RAM copy on loop$idx"
 			else log "rh: FAIL efs: $p (/dev/block/$dev, waited $((j / 10)) s): $(tr '\n' ' ' < /tmp/efs-$p.err)"; fi
 		done
-	else log "rh: FAIL efs: tmpfs/efsdump copy: $(tail -3 /tmp/efs-copy.txt 2>/dev/null | tr '\n' ' ')"; fi
+	fi
 	[ $NE = 4 ] && touch /tmp/rh-efs-ok
 	log "rh: efs: $NE of 4 partitions on RAM copies ($(dmesg | grep -c "starting service 'vendor.rmt_storage'") rmt_storage start line(s) in dmesg before this one)" ) &
 fi

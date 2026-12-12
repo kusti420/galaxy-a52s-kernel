@@ -1,0 +1,195 @@
+/dts-v1/; /plugin/;
+&soc {
+ fastrpc_iova: fastrpc_iommu_region_partition {
+  iommu-addresses = <&fastrpc_cb1 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb1 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb2 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb2 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb3 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb3 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb4 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb4 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb5 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb5 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb6 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb6 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb7 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb7 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb8 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb8 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb10 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb10 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb11 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb11 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb12 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb12 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb13 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb13 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb14 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb14 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb15 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb15 0x0 0xf8000000 0x0 0x8000000>,
+      <&fastrpc_cb16 0x0 0x0 0x0 0x80000000>,
+      <&fastrpc_cb16 0x0 0xf8000000 0x0 0x8000000>;
+ };
+ fastrpc_secure_iova: fastrpc_secure_iommu_region_partition {
+  iommu-addresses = <&fastrpc_cb9 0x0 0x0 0x0 0x60000000>,
+      <&fastrpc_cb9 0x0 0xd8000000 0x0 0x28000000>;
+ };
+ msm_fastrpc: qcom,msm_fastrpc {
+  compatible = "qcom,msm-fastrpc-compute";
+  #address-cells = <2>;
+  #size-cells = <2>;
+  qcom,adsp-remoteheap-vmid = <22 37>;
+  qcom,fastrpc-adsp-audio-pdr;
+  qcom,fastrpc-adsp-sensors-pdr;
+  qcom,rpc-latency-us = <235>;
+  qcom,secure-domains = <0x0f>;
+  qcom,fastrpc-gids = <2908>;
+  qcom,qos-cores = <0 1 2 3>;
+  fastrpc_cb1: qcom,msm_fastrpc_compute_cb1 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a1 0x0420>,
+     <&apps_smmu 0x1181 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb2: qcom,msm_fastrpc_compute_cb2 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a2 0x0420>,
+     <&apps_smmu 0x1182 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb3: qcom,msm_fastrpc_compute_cb3 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a3 0x0420>,
+     <&apps_smmu 0x1183 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb4: qcom,msm_fastrpc_compute_cb4 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a4 0x0420>,
+     <&apps_smmu 0x1184 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb5: qcom,msm_fastrpc_compute_cb5 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a5 0x0420>,
+     <&apps_smmu 0x1185 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb6: qcom,msm_fastrpc_compute_cb6 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a6 0x0420>,
+     <&apps_smmu 0x1186 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb7: qcom,msm_fastrpc_compute_cb7 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a7 0x0420>,
+     <&apps_smmu 0x1187 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb8: qcom,msm_fastrpc_compute_cb8 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11a8 0x0420>,
+     <&apps_smmu 0x1188 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb9: qcom,msm_fastrpc_compute_cb9 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   qcom,secure-context-bank;
+   iommus = <&apps_smmu 0x11a9 0x0420>,
+     <&apps_smmu 0x1189 0x0420>;
+   memory-region = <&fastrpc_secure_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   qcom,iommu-vmid = <0xa>;
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb10: qcom,msm_fastrpc_compute_cb10 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "adsprpc-smd";
+   iommus = <&apps_smmu 0x1803 0x0>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb11: qcom,msm_fastrpc_compute_cb11 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "adsprpc-smd";
+   iommus = <&apps_smmu 0x1804 0x0>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb12: qcom,msm_fastrpc_compute_cb12 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "adsprpc-smd";
+   iommus = <&apps_smmu 0x1805 0x0>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+   shared-cb = <5>;
+  };
+  fastrpc_cb13: qcom,msm_fastrpc_compute_cb13 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11ab 0x0420>,
+     <&apps_smmu 0x118b 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb14: qcom,msm_fastrpc_compute_cb14 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11ac 0x0420>,
+     <&apps_smmu 0x118c 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb15: qcom,msm_fastrpc_compute_cb15 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11ad 0x0420>,
+     <&apps_smmu 0x118d 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+  fastrpc_cb16: qcom,msm_fastrpc_compute_cb16 {
+   compatible = "qcom,msm-fastrpc-compute-cb";
+   label = "cdsprpc-smd";
+   iommus = <&apps_smmu 0x11ae 0x0420>,
+     <&apps_smmu 0x118e 0x0420>;
+   memory-region = <&fastrpc_iova>;
+   qcom,iommu-faults = "stall-disable", "HUPCF";
+   dma-coherent-hint-cached;
+  };
+ };
+};

@@ -1387,6 +1387,15 @@
  };
  
  /**
+@@ -845,5 +882,8 @@
+  * Return: error code.
+  */
+ int dsi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd);
++/* A zero return can also indicate a skipped transfer during recovery. */
++int dsi_host_transfer_status(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd,
++			     bool *attempted);
+ 
+ #endif /* _DSI_DEFS_H_ */
 --- a/msm/dsi/dsi_display.c
 +++ b/msm/dsi/dsi_display.c
 @@ -24,6 +24,9 @@
@@ -1642,9 +1651,13 @@
  {
  	int rc = 0;
  	int i;
-@@ -3404,6 +3515,9 @@
+@@ -3402,12 +3513,19 @@
+ 	return 0;
+ }
  
- int dsi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd)
+-int dsi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd)
++int dsi_host_transfer_status(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd,
++			     bool *attempted)
  {
 +#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
 +	struct samsung_display_driver_data *vdd;
@@ -1652,7 +1665,24 @@
  	struct dsi_display *display;
  	struct dsi_display_ctrl *ctrl;
  	int i, rc = 0;
-@@ -3466,8 +3580,21 @@
+ 
++	if (attempted)
++		*attempted = false;
++
+ 	if (!host || !cmd) {
+ 		DSI_ERR("Invalid params\n");
+ 		return 0;
+@@ -3434,6 +3552,9 @@
+ 		return 0;
+ 	}
+ 
++	if (attempted)
++		*attempted = true;
++
+ 	rc = dsi_display_wake_up(display);
+ 	if (rc) {
+ 		DSI_ERR("[%s] failed to wake up display, rc=%d\n", display->name, rc);
+@@ -3466,8 +3587,21 @@
  		}
  
  		rc = dsi_ctrl_cmd_transfer(display->ctrl[idx].ctrl, cmd);
@@ -1674,7 +1704,19 @@
  
  		dsi_ctrl_transfer_unprepare(display->ctrl[idx].ctrl, cmd->ctrl_flags);
  	}
-@@ -3578,6 +3705,10 @@
+@@ -3476,6 +3610,11 @@
+ 	return rc;
+ }
+ 
++int dsi_host_transfer_sub(struct mipi_dsi_host *host, struct dsi_cmd_desc *cmd)
++{
++	return dsi_host_transfer_status(host, cmd, NULL);
++}
++
+ static ssize_t dsi_host_transfer(struct mipi_dsi_host *host, const struct mipi_dsi_msg *msg)
+ {
+ 	int rc = 0;
+@@ -3578,6 +3717,10 @@
  		dsi_clock_name = "qcom,dsi-select-sec-clocks";
  
  	num_clk = dsi_display_get_clocks_count(display, dsi_clock_name);
@@ -1685,7 +1727,7 @@
  
  	for (i = 0; i < num_clk; i++) {
  		dsi_display_get_clock_name(display, dsi_clock_name, i,
-@@ -4214,6 +4345,21 @@
+@@ -4214,6 +4357,21 @@
  
  static bool dsi_display_validate_panel_resources(struct dsi_display *display)
  {
@@ -1707,7 +1749,7 @@
  	if (!is_sim_panel(display)) {
  		if (!display->panel->host_config.ext_bridge_mode &&
  				!gpio_is_valid(display->panel->reset_config.reset_gpio)) {
-@@ -5120,6 +5266,16 @@
+@@ -5120,6 +5278,16 @@
  	u32 cur_fps, to_fps;
  	u32 cur_h_active, to_h_active;
  	u32 cur_v_active, to_v_active;
@@ -1724,7 +1766,7 @@
  
  	cur_fps = cur_mode->timing.refresh_rate;
  	to_fps = to_mode->timing.refresh_rate;
-@@ -5129,7 +5285,11 @@
+@@ -5129,7 +5297,11 @@
  	to_v_active = to_mode->timing.v_active;
  
  	if ((cur_h_active == to_h_active) && (cur_v_active == to_v_active) &&
@@ -1736,7 +1778,7 @@
  		to_mode->dsi_mode_flags |= DSI_MODE_FLAG_DMS_FPS;
  		DSI_DEBUG("DMS Modeset with FPS change\n");
  	} else {
-@@ -5389,6 +5549,10 @@
+@@ -5389,6 +5561,10 @@
  	return rc;
  }
  
@@ -1747,7 +1789,7 @@
  /**
   * dsi_display_cont_splash_config() - Initialize resources for continuous splash
   * @dsi_display:    Pointer to dsi display
-@@ -5398,6 +5562,12 @@
+@@ -5398,6 +5574,12 @@
  {
  	struct dsi_display *display = dsi_display;
  	int rc = 0;
@@ -1760,7 +1802,7 @@
  
  	/* Vote for gdsc required to read register address space */
  	if (!display) {
-@@ -5416,6 +5586,14 @@
+@@ -5416,6 +5598,14 @@
  
  	display->is_cont_splash_enabled = true;
  
@@ -1775,7 +1817,7 @@
  	/* Update splash status for clock manager */
  	dsi_display_clk_mngr_update_splash_status(display->clk_mngr,
  				display->is_cont_splash_enabled);
-@@ -5440,6 +5618,63 @@
+@@ -5440,6 +5630,63 @@
  	/* Set the current brightness level */
  	dsi_panel_bl_handoff(display->panel);
  
@@ -1839,7 +1881,7 @@
  	return rc;
  
  clk_manager_update:
-@@ -5487,6 +5722,27 @@
+@@ -5487,6 +5734,27 @@
  	int rc = 0, i = 0;
  	struct dsi_display_ctrl *ctrl;
  
@@ -1867,7 +1909,7 @@
  	/*
  	 * The force update dsi clock, is the only clock update function that toggles the state of
  	 * DSI clocks without any ref count protection. With the addition of ASYNC command wait,
-@@ -5503,11 +5759,21 @@
+@@ -5503,11 +5771,21 @@
  
  	rc = dsi_display_link_clk_force_update_ctrl(display->dsi_clk_handle);
  
@@ -1889,7 +1931,7 @@
  	} else {
  		DSI_ERR("Failed to configure dsi bit clock '%d'. rc = %d\n",
  			display->cached_clk_rate, rc);
-@@ -5761,6 +6027,22 @@
+@@ -5761,6 +6039,22 @@
  		}
  		display_ctrl->ctrl->horiz_index = i;
  
@@ -1912,7 +1954,7 @@
  		rc = dsi_phy_drv_init(display_ctrl->phy);
  		if (rc) {
  			DSI_ERR("[%s] Failed to initialize phy[%d], rc=%d\n",
-@@ -5943,6 +6225,51 @@
+@@ -5943,6 +6237,51 @@
  	.unbind = dsi_display_unbind,
  };
  
@@ -1964,7 +2006,7 @@
  static struct platform_driver dsi_display_driver = {
  	.probe = dsi_display_dev_probe,
  	.remove = dsi_display_dev_remove,
-@@ -5950,6 +6277,9 @@
+@@ -5950,6 +6289,9 @@
  		.name = "msm-dsi-display",
  		.of_match_table = dsi_display_dt_match,
  		.suppress_bind_attrs = true,
@@ -1974,7 +2016,7 @@
  	},
  };
  
-@@ -6052,6 +6382,9 @@
+@@ -6052,6 +6394,9 @@
  		goto end;
  	}
  
@@ -1984,7 +2026,7 @@
  	display->post_cmd_tx_workq = create_singlethread_workqueue(
  			"dsi_post_cmd_tx_workq");
  	if (!display->post_cmd_tx_workq)  {
-@@ -6091,6 +6424,11 @@
+@@ -6091,6 +6436,11 @@
  		if (!panel_node)
  			DSI_WARN("%s panel_node %s not found\n", display->display_type,
  					boot_disp->name);
@@ -1996,7 +2038,7 @@
  	} else {
  		panel_node = of_parse_phandle(node,
  				"qcom,dsi-default-panel", 0);
-@@ -6140,6 +6478,9 @@
+@@ -6140,6 +6490,9 @@
  			goto end;
  	}
  
@@ -2006,7 +2048,7 @@
  	return 0;
  end:
  	if (display)
-@@ -7109,6 +7450,22 @@
+@@ -7109,6 +7462,22 @@
  		return -EINVAL;
  	}
  
@@ -2029,7 +2071,7 @@
  	/* avoid updating bit_clk for dyn clk feature disbaled usecase */
  	if (!display->panel->dyn_clk_caps.dyn_clk_support)
  		return 0;
-@@ -7602,6 +7959,10 @@
+@@ -7602,6 +7971,10 @@
  				mode1->timing.h_skew == mode2->timing.h_skew &&
  				mode1->timing.v_back_porch == mode2->timing.v_back_porch &&
  				mode1->timing.v_front_porch == mode2->timing.v_front_porch &&
@@ -2040,7 +2082,7 @@
  				mode1->timing.v_sync_width == mode2->timing.v_sync_width;
  
  end:
-@@ -8011,6 +8372,10 @@
+@@ -8011,6 +8384,10 @@
  {
  	int rc = 0;
  
@@ -2051,7 +2093,7 @@
  	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
  			DSI_CORE_CLK, DSI_CLK_ON);
  	if (rc) {
-@@ -8197,6 +8562,55 @@
+@@ -8197,6 +8574,55 @@
  	u32 version = 0;
  
  	display = container_of(work, struct dsi_display, lp_rx_timeout_work);
@@ -2107,7 +2149,7 @@
  	if (!display || !display->panel ||
  	    (display->panel->panel_mode != DSI_OP_VIDEO_MODE) ||
  	    atomic_read(&display->panel->esd_recovery_pending)) {
-@@ -8350,6 +8764,9 @@
+@@ -8350,6 +8776,9 @@
  	int rc = 0;
  	struct dsi_display_mode *mode;
  
@@ -2117,7 +2159,7 @@
  	if (!display) {
  		DSI_ERR("Invalid params\n");
  		return -EINVAL;
-@@ -8360,6 +8777,11 @@
+@@ -8360,6 +8789,11 @@
  		return -EINVAL;
  	}
  
@@ -2129,7 +2171,7 @@
  	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
  	mutex_lock(&display->display_lock);
  
-@@ -8484,6 +8906,17 @@
+@@ -8484,6 +8918,17 @@
  			}
  		}
  	}
@@ -2147,7 +2189,7 @@
  	goto error;
  
  error_ctrl_link_off:
-@@ -8503,6 +8936,10 @@
+@@ -8503,6 +8948,10 @@
  error:
  	mutex_unlock(&display->display_lock);
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -2158,7 +2200,7 @@
  	return rc;
  }
  
-@@ -8567,6 +9004,9 @@
+@@ -8567,6 +9016,9 @@
  	mutex_lock(&display->display_lock);
  	display->queue_cmd_waits = true;
  
@@ -2168,7 +2210,7 @@
  	display_for_each_ctrl(i, display) {
  		if (enable) {
  			/* send the commands to enable qsync */
-@@ -8588,6 +9028,11 @@
+@@ -8588,6 +9040,11 @@
  	}
  
  exit:
@@ -2180,7 +2222,7 @@
  	display->queue_cmd_waits = false;
  	SDE_EVT32(enable, display->panel->qsync_caps.qsync_min_fps, rc);
  	mutex_unlock(&display->display_lock);
-@@ -8657,14 +9102,33 @@
+@@ -8657,14 +9114,33 @@
  {
  	int rc = 0, ret = 0;
  	int i;
@@ -2214,7 +2256,7 @@
  		/*
  		 * acquire panel_lock to make sure no commands are in progress
  		 */
-@@ -8693,9 +9157,15 @@
+@@ -8693,9 +9169,15 @@
  wait_failure:
  		/* release panel_lock */
  		dsi_panel_release_panel_lock(display->panel);
@@ -2230,7 +2272,7 @@
  	if (!ret)
  		rc = dsi_display_set_roi(display, params->rois);
  
-@@ -8778,6 +9248,9 @@
+@@ -8778,6 +9260,9 @@
  {
  	int rc = 0;
  	struct dsi_display_mode *mode;
@@ -2240,7 +2282,7 @@
  
  	if (!display || !display->panel) {
  		DSI_ERR("Invalid params\n");
-@@ -8805,13 +9278,57 @@
+@@ -8805,13 +9290,57 @@
  			return -EINVAL;
  		}
  
@@ -2298,7 +2340,7 @@
  	mutex_lock(&display->display_lock);
  
  	mode = display->panel->cur_mode;
-@@ -8836,7 +9353,13 @@
+@@ -8836,7 +9365,13 @@
  	if ((mode->priv_info->dsc_enabled ||
  			mode->priv_info->vdc_enabled) &&
  		!(mode->dsi_mode_flags & DSI_MODE_FLAG_DMS_FPS)) {
@@ -2312,7 +2354,7 @@
  		if (rc) {
  			DSI_ERR("[%s] panel pps cmd update failed, rc=%d\n",
  				display->name, rc);
-@@ -8882,12 +9405,21 @@
+@@ -8882,12 +9417,21 @@
  error:
  	mutex_unlock(&display->display_lock);
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -2334,7 +2376,7 @@
  
  	if (!display) {
  		DSI_ERR("Invalid params\n");
-@@ -8909,18 +9441,36 @@
+@@ -8909,18 +9453,36 @@
  				display->name, rc);
  	}
  
@@ -2371,7 +2413,7 @@
  
  	if (!display) {
  		DSI_ERR("Invalid params\n");
-@@ -8929,10 +9479,21 @@
+@@ -8929,10 +9491,21 @@
  
  	mutex_lock(&display->display_lock);
  
@@ -2393,7 +2435,7 @@
  	if (display->poms_pending) {
  		if (display->config.panel_mode == DSI_OP_CMD_MODE)
  			dsi_panel_switch_cmd_mode_out(display->panel);
-@@ -8983,12 +9544,18 @@
+@@ -8983,12 +9556,18 @@
  int dsi_display_disable(struct dsi_display *display)
  {
  	int rc = 0;
@@ -2412,7 +2454,7 @@
  	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
  	mutex_lock(&display->display_lock);
  
-@@ -9043,6 +9610,9 @@
+@@ -9043,6 +9622,9 @@
  	}
  	mutex_unlock(&display->display_lock);
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -2422,7 +2464,7 @@
  	return rc;
  }
  
-@@ -9158,12 +9728,19 @@
+@@ -9158,12 +9740,19 @@
  int dsi_display_unprepare(struct dsi_display *display)
  {
  	int rc = 0;
@@ -2442,7 +2484,7 @@
  	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
  	mutex_lock(&display->display_lock);
  
-@@ -9224,6 +9801,9 @@
+@@ -9224,6 +9813,9 @@
  	dsi_display_unregister_error_handler(display);
  
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -3095,7 +3137,7 @@
  
  	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
  		gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
-@@ -419,23 +813,89 @@
+@@ -419,23 +813,99 @@
  		       rc);
  	}
  
@@ -3134,13 +3176,19 @@
 +#if !IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
  	struct dsi_display_mode *mode;
 +#endif
- 
++
 +#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
 +	struct samsung_display_driver_data *vdd;
 +	struct dsi_panel_cmd_set *set;
 +	struct dsi_display *display = container_of(panel->host, struct dsi_display, host);
 +	size_t tot_tx_len = 0;
 +	int retry = 5;
++	bool attempted;
++	bool measure = type == DSI_CMD_SET_ON;
++	u64 begin = measure ? ktime_get_ns() : 0, lock_at = 0, locked = 0;
++	u64 tx_ns = 0, sleep_ns = 0, stamp = 0, longest = 0;
++	unsigned int wait_ms = 0, slowest = 0;
++	unsigned int attempts = 0, skips = 0, retries = 0;
 +
 +	/* Null check before use*/
 +	if (!panel->panel_private)
@@ -3178,14 +3226,18 @@
 +		LCD_INFO(vdd, "[SDE] %s: pass, cmd[%d]=%s\n", __func__,
 +				type, ss_get_cmd_name(type));
 +	}
-+
+ 
 +	SDE_EVT32(type, state, count);
++	if (measure)
++		lock_at = ktime_get_ns();
 +	mutex_lock(&vdd->cmd_lock);
++	if (measure)
++		locked = ktime_get_ns();
 +#else
  	if (!panel || !panel->cur_mode)
  		return -EINVAL;
  
-@@ -445,6 +905,23 @@
+@@ -445,6 +915,23 @@
  	count = mode->priv_info->cmd_sets[type].count;
  	state = mode->priv_info->cmd_sets[type].state;
  	SDE_EVT32(type, state, count);
@@ -3209,7 +3261,7 @@
  
  	if (count == 0) {
  		DSI_DEBUG("[%s] No commands to be sent for state(%d)\n",
-@@ -455,24 +932,95 @@
+@@ -455,24 +942,136 @@
  	for (i = 0; i < count; i++) {
  		cmds->ctrl_flags = 0;
  
@@ -3264,9 +3316,25 @@
  			cmds->msg.flags |= MIPI_DSI_MSG_ASYNC_OVERRIDE;
  
 +#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
++		if (measure)
++			stamp = ktime_get_ns();
 +		while (retry-- >= 0) {
-+#endif
++			len = dsi_host_transfer_status(panel->host, cmds, &attempted);
++			if (measure) {
++				if (attempted) {
++					attempts++;
++					if (rc)
++						retries++;
++				} else {
++					skips++;
++				}
++			}
++			/* A skipped retry cannot clear the original transfer error. */
++			if (rc && !attempted)
++				goto error;
++#else
  		len = dsi_host_transfer_sub(panel->host, cmds);
++#endif
  		if (len < 0) {
  			rc = len;
  			DSI_ERR("failed to set cmds(%d), rc=%d\n", type, rc);
@@ -3278,6 +3346,7 @@
  		}
 +#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
 +			else {
++				rc = 0;
 +				retry = 5;
 +				break;
 +			}
@@ -3287,6 +3356,21 @@
 +				SDE_DBG_DUMP(SDE_DBG_BUILT_IN_ALL, "panic");
 +			else
 +				DSI_ERR("Skip dump register in ESD\n");
++			goto error;
++		}
++
++		if (measure) {
++			u64 elapsed = ktime_get_ns() - stamp;
++
++			tx_ns += elapsed;
++			if (elapsed > longest) {
++				longest = elapsed;
++				slowest = i + 1;
++			}
++			if (cmds->post_wait_ms) {
++				wait_ms += cmds->post_wait_ms;
++				stamp = ktime_get_ns();
++			}
 +		}
 +
 +		/* reset lp_rx_fail_cnt if mipi read is successful */
@@ -3296,16 +3380,25 @@
  		if (cmds->post_wait_ms)
  			usleep_range(cmds->post_wait_ms*1000,
  					((cmds->post_wait_ms*1000)+10));
++#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
++		if (measure && cmds->post_wait_ms)
++			sleep_ns += ktime_get_ns() - stamp;
++#endif
  		cmds++;
  	}
  error:
 +#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
 +	mutex_unlock(&vdd->cmd_lock);
++	if (measure)
++		pr_info("a52on inner ns pre=%llu lock=%llu tx=%llu max=%llu idx=%u wait=%llu plan_ms=%u total=%llu count=%u rc=%d attempts=%u retries=%u skips=%u\n",
++			lock_at - begin, locked - lock_at, tx_ns, longest, slowest,
++			sleep_ns, wait_ms, ktime_get_ns() - begin, count, rc,
++			attempts, retries, skips);
 +#endif
  	return rc;
  }
  
-@@ -511,6 +1059,13 @@
+@@ -511,6 +1110,13 @@
  		goto error;
  	}
  
@@ -3319,7 +3412,7 @@
  	panel->pinctrl.suspend =
  		pinctrl_lookup_state(panel->pinctrl.pinctrl, "panel_suspend");
  
-@@ -554,6 +1109,9 @@
+@@ -554,6 +1160,9 @@
  	int rc = 0;
  	unsigned long mode_flags = 0;
  	struct mipi_dsi_device *dsi = NULL;
@@ -3329,7 +3422,7 @@
  
  	if (!panel || (bl_lvl > 0xffff)) {
  		DSI_ERR("invalid params\n");
-@@ -569,9 +1127,16 @@
+@@ -569,9 +1178,16 @@
  	if (panel->bl_config.bl_inverted_dbv)
  		bl_lvl = (((bl_lvl & 0xff) << 8) | (bl_lvl >> 8));
  
@@ -3346,7 +3439,7 @@
  
  	if (unlikely(panel->bl_config.lp_mode))
  		dsi->mode_flags = mode_flags;
-@@ -656,9 +1221,50 @@
+@@ -656,9 +1272,50 @@
  		rc = -ENOTSUPP;
  	}
  
@@ -3397,7 +3490,7 @@
  static u32 dsi_panel_get_brightness(struct dsi_backlight_config *bl)
  {
  	u32 cur_bl_level;
-@@ -935,6 +1541,10 @@
+@@ -935,6 +1592,10 @@
  		mode->v_active, mode->v_front_porch, mode->v_back_porch,
  		mode->v_sync_width);
  
@@ -3408,7 +3501,7 @@
  error:
  	return rc;
  }
-@@ -1978,6 +2588,9 @@
+@@ -1978,6 +2639,9 @@
  			goto error_free_payloads;
  		}
  
@@ -3418,7 +3511,7 @@
  		for (j = 0; j < cmd[i].msg.tx_len; j++)
  			payload[j] = data[7 + j];
  
-@@ -2045,7 +2658,9 @@
+@@ -2045,7 +2709,9 @@
  
  	DSI_DEBUG("type=%d, name=%s, length=%d\n", type, cmd_set_prop_map[type], length);
  
@@ -3428,7 +3521,7 @@
  
  	rc = dsi_panel_get_cmd_pkt_count(data, length, &packet_count);
  	if (rc) {
-@@ -2088,6 +2703,91 @@
+@@ -2088,6 +2754,91 @@
  
  }
  
@@ -3520,7 +3613,7 @@
  static int dsi_panel_parse_cmd_sets(
  		struct dsi_display_mode_priv_info *priv_info,
  		struct dsi_parser_utils *utils)
-@@ -2350,14 +3050,51 @@
+@@ -2350,14 +3101,51 @@
  	return 0;
  }
  
@@ -3572,7 +3665,7 @@
  	if (!strcmp(panel->type, "primary"))
  		supply_name = "qcom,panel-supply-entries";
  	else
-@@ -2544,6 +3281,9 @@
+@@ -2544,6 +3332,9 @@
  
  	panel->bl_config.bl_scale = MAX_BL_SCALE_LEVEL;
  	panel->bl_config.bl_scale_sv = MAX_SV_BL_SCALE_LEVEL;
@@ -3582,7 +3675,7 @@
  	panel->bl_config.dimming_min_bl = 0;
  	panel->bl_config.dimming_status = DIMMING_ENABLE;
  	panel->bl_config.user_disable_notification = false;
-@@ -2577,6 +3317,17 @@
+@@ -2577,6 +3368,17 @@
  		panel->bl_config.brightness_max_level = val;
  	}
  
@@ -3600,7 +3693,7 @@
  	panel->bl_config.bl_inverted_dbv = utils->read_bool(utils->data,
  		"qcom,mdss-dsi-bl-inverted-dbv");
  
-@@ -3562,6 +4313,11 @@
+@@ -3562,6 +4364,11 @@
  			esd_config->status_mode = ESD_MODE_SW_BTA;
  		} else if (!strcmp(string, "reg_read")) {
  			esd_config->status_mode = ESD_MODE_REG_READ;
@@ -3612,7 +3705,7 @@
  		} else if (!strcmp(string, "te_signal_check")) {
  			if (panel->panel_mode == DSI_OP_CMD_MODE) {
  				esd_config->status_mode = ESD_MODE_PANEL_TE;
-@@ -3591,6 +4347,10 @@
+@@ -3591,6 +4398,10 @@
  		esd_mode = "register_read";
  	} else if (panel->esd_config.status_mode == ESD_MODE_SW_BTA) {
  		esd_mode = "bta_trigger";
@@ -3623,7 +3716,7 @@
  	} else if (panel->esd_config.status_mode ==  ESD_MODE_PANEL_TE) {
  		esd_mode = "te_check";
  	}
-@@ -3608,6 +4368,12 @@
+@@ -3608,6 +4419,12 @@
  				  struct device_node *parser_node)
  {
  	struct dsi_parser_utils *utils = &panel->utils;
@@ -3636,7 +3729,7 @@
  
  	if (parser_node) {
  		*utils = *dsi_parser_get_parser_utils();
-@@ -3622,6 +4388,20 @@
+@@ -3622,6 +4439,20 @@
  	utils->data = panel->panel_of_node;
  end:
  	utils->node = panel->panel_of_node;
@@ -3657,7 +3750,7 @@
  }
  
  static int dsi_panel_vm_stub(struct dsi_panel *panel)
-@@ -3665,6 +4445,12 @@
+@@ -3665,6 +4496,12 @@
  	struct dsi_parser_utils *utils;
  	const char *panel_physical_type;
  	int rc = 0;
@@ -3670,7 +3763,7 @@
  
  	panel = kzalloc(sizeof(*panel), GFP_KERNEL);
  	if (!panel)
-@@ -3673,6 +4459,12 @@
+@@ -3673,6 +4510,12 @@
  	dsi_panel_setup_vm_ops(panel, trusted_vm_env);
  
  	panel->panel_of_node = of_node;
@@ -3683,7 +3776,7 @@
  	panel->parent = parent;
  	panel->type = type;
  
-@@ -3768,6 +4560,14 @@
+@@ -3768,6 +4611,14 @@
  	if (rc)
  		DSI_DEBUG("failed to parse esd config, rc=%d\n", rc);
  
@@ -3698,7 +3791,7 @@
  	rc = dsi_panel_vreg_get(panel);
  	if (rc) {
  		DSI_ERR("[%s] failed to get panel regulators, rc=%d\n",
-@@ -3849,6 +4649,9 @@
+@@ -3849,6 +4700,9 @@
  		goto error_gpio_release;
  	}
  
@@ -3708,7 +3801,7 @@
  	goto exit;
  
  error_gpio_release:
-@@ -4217,6 +5020,9 @@
+@@ -4217,6 +5071,9 @@
  	int rc = 0, num_timings;
  	int traffic_mode;
  	void *utils_data = NULL;
@@ -3718,7 +3811,7 @@
  
  	if (!panel || !mode) {
  		DSI_ERR("invalid params\n");
-@@ -4330,6 +5136,16 @@
+@@ -4330,6 +5187,16 @@
  		if (rc)
  			DSI_ERR("failed to partial update caps, rc=%d\n", rc);
  	}
@@ -3735,7 +3828,7 @@
  
  parse_fail:
  	utils->data = utils_data;
-@@ -4343,6 +5159,9 @@
+@@ -4343,6 +5210,9 @@
  {
  	int rc = 0;
  	struct dsi_dyn_clk_caps *dyn_clk_caps = &panel->dyn_clk_caps;
@@ -3745,7 +3838,7 @@
  
  	if (!panel || !mode || !config) {
  		DSI_ERR("invalid params\n");
-@@ -4379,6 +5198,13 @@
+@@ -4379,6 +5249,13 @@
  		config->bit_clk_rate_hz_override = mode->priv_info->clk_rate_hz;
  
  	config->esc_clk_rate_hz = 19200000;
@@ -3759,7 +3852,7 @@
  	mutex_unlock(&panel->panel_lock);
  	return rc;
  }
-@@ -4414,6 +5240,10 @@
+@@ -4414,6 +5291,10 @@
  	int rc = 0;
  	struct dsi_panel_cmd_set *set = NULL;
  	struct dsi_display_mode_priv_info *priv_info = NULL;
@@ -3770,7 +3863,7 @@
  
  	if (!panel || !panel->cur_mode) {
  		DSI_ERR("invalid params\n");
-@@ -4484,6 +5314,9 @@
+@@ -4484,6 +5365,9 @@
  	if (rc)
  		DSI_ERR("[%s] failed to send DSI_CMD_SET_LP1 cmd, rc=%d\n",
  		       panel->name, rc);
@@ -3780,7 +3873,7 @@
  exit:
  	mutex_unlock(&panel->panel_lock);
  	return rc;
-@@ -4506,6 +5339,9 @@
+@@ -4506,6 +5390,9 @@
  	if (rc)
  		DSI_ERR("[%s] failed to send DSI_CMD_SET_LP2 cmd, rc=%d\n",
  		       panel->name, rc);
@@ -3790,7 +3883,7 @@
  exit:
  	mutex_unlock(&panel->panel_lock);
  	return rc;
-@@ -4536,20 +5372,152 @@
+@@ -4536,20 +5423,152 @@
  	if (rc)
  		DSI_ERR("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
  		       panel->name, rc);
@@ -3943,7 +4036,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	if (panel->lp11_init) {
-@@ -4561,6 +5529,23 @@
+@@ -4561,6 +5580,23 @@
  		}
  	}
  
@@ -3967,7 +4060,7 @@
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_PRE_ON);
  	if (rc) {
  		DSI_ERR("[%s] failed to send DSI_CMD_SET_PRE_ON cmds, rc=%d\n",
-@@ -4570,6 +5555,12 @@
+@@ -4570,6 +5606,12 @@
  
  error:
  	mutex_unlock(&panel->panel_lock);
@@ -3980,7 +4073,7 @@
  	return rc;
  }
  
-@@ -4653,21 +5644,42 @@
+@@ -4653,21 +5695,42 @@
  		int ctrl_idx)
  {
  	int rc = 0;
@@ -4023,7 +4116,7 @@
  	return rc;
  }
  
-@@ -4675,21 +5687,41 @@
+@@ -4675,21 +5738,41 @@
  		int ctrl_idx)
  {
  	int rc = 0;
@@ -4065,7 +4158,7 @@
  	return rc;
  }
  
-@@ -4718,6 +5750,9 @@
+@@ -4718,6 +5801,9 @@
  			roi->x, roi->y, roi->w, roi->h);
  	SDE_EVT32(roi->x, roi->y, roi->w, roi->h);
  
@@ -4075,7 +4168,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ROI);
-@@ -4726,6 +5761,9 @@
+@@ -4726,6 +5812,9 @@
  				panel->name, rc);
  
  	mutex_unlock(&panel->panel_lock);
@@ -4085,7 +4178,7 @@
  
  	dsi_panel_destroy_cmd_packets(set);
  	dsi_panel_dealloc_cmd_packets(set);
-@@ -4742,6 +5780,9 @@
+@@ -4742,6 +5831,9 @@
  		return -EINVAL;
  	}
  
@@ -4095,7 +4188,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_CMD_SWITCH_OUT);
-@@ -4750,6 +5791,9 @@
+@@ -4750,6 +5842,9 @@
  		       panel->name, rc);
  
  	mutex_unlock(&panel->panel_lock);
@@ -4105,7 +4198,7 @@
  	return rc;
  }
  
-@@ -4762,6 +5806,9 @@
+@@ -4762,6 +5857,9 @@
  		return -EINVAL;
  	}
  
@@ -4115,7 +4208,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_VID_SWITCH_OUT);
-@@ -4770,6 +5817,9 @@
+@@ -4770,6 +5868,9 @@
  		       panel->name, rc);
  
  	mutex_unlock(&panel->panel_lock);
@@ -4125,7 +4218,7 @@
  	return rc;
  }
  
-@@ -4782,6 +5832,9 @@
+@@ -4782,6 +5883,9 @@
  		return -EINVAL;
  	}
  
@@ -4135,7 +4228,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_VID_SWITCH_IN);
-@@ -4790,6 +5843,9 @@
+@@ -4790,6 +5894,9 @@
  		       panel->name, rc);
  
  	mutex_unlock(&panel->panel_lock);
@@ -4145,7 +4238,7 @@
  	return rc;
  }
  
-@@ -4802,6 +5858,9 @@
+@@ -4802,6 +5909,9 @@
  		return -EINVAL;
  	}
  
@@ -4155,7 +4248,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_CMD_SWITCH_IN);
-@@ -4810,6 +5869,9 @@
+@@ -4810,6 +5920,9 @@
  		       panel->name, rc);
  
  	mutex_unlock(&panel->panel_lock);
@@ -4165,7 +4258,7 @@
  	return rc;
  }
  
-@@ -4822,6 +5884,38 @@
+@@ -4822,6 +5935,38 @@
  		return -EINVAL;
  	}
  
@@ -4204,7 +4297,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH);
-@@ -4830,6 +5924,12 @@
+@@ -4830,6 +5975,12 @@
  		       panel->name, rc);
  
  	mutex_unlock(&panel->panel_lock);
@@ -4217,7 +4310,7 @@
  	return rc;
  }
  
-@@ -4842,6 +5942,9 @@
+@@ -4842,6 +5993,9 @@
  		return -EINVAL;
  	}
  
@@ -4227,7 +4320,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_POST_TIMING_SWITCH);
-@@ -4850,12 +5953,18 @@
+@@ -4850,12 +6004,18 @@
  		       panel->name, rc);
  
  	mutex_unlock(&panel->panel_lock);
@@ -4246,7 +4339,7 @@
  
  	if (!panel) {
  		DSI_ERR("Invalid params\n");
-@@ -4864,7 +5973,50 @@
+@@ -4864,7 +6024,50 @@
  
  	mutex_lock(&panel->panel_lock);
  
@@ -4297,7 +4390,7 @@
  	if (rc) {
  		DSI_ERR("[%s] failed to send DSI_CMD_SET_ON cmds, rc=%d\n",
  		       panel->name, rc);
-@@ -4889,6 +6041,12 @@
+@@ -4889,6 +6092,12 @@
  	panel->panel_initialized = true;
  
  error:
@@ -4310,7 +4403,7 @@
  	mutex_unlock(&panel->panel_lock);
  	return rc;
  }
-@@ -4902,6 +6060,9 @@
+@@ -4902,6 +6111,9 @@
  		return -EINVAL;
  	}
  
@@ -4320,7 +4413,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_POST_ON);
-@@ -4912,6 +6073,9 @@
+@@ -4912,6 +6124,9 @@
  	}
  error:
  	mutex_unlock(&panel->panel_lock);
@@ -4330,7 +4423,7 @@
  	return rc;
  }
  
-@@ -4924,11 +6088,17 @@
+@@ -4924,11 +6139,17 @@
  		return -EINVAL;
  	}
  
@@ -4348,7 +4441,7 @@
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_PRE_OFF);
  	if (rc) {
  		DSI_ERR("[%s] failed to send DSI_CMD_SET_PRE_OFF cmds, rc=%d\n",
-@@ -4938,20 +6108,37 @@
+@@ -4938,20 +6159,37 @@
  
  error:
  	mutex_unlock(&panel->panel_lock);
@@ -4386,7 +4479,7 @@
  	/* Avoid sending panel off commands when ESD recovery is underway */
  	if (!atomic_read(&panel->esd_recovery_pending)) {
  		/*
-@@ -4976,10 +6163,18 @@
+@@ -4976,10 +6214,18 @@
  			rc = 0;
  		}
  	}
@@ -4405,7 +4498,7 @@
  	return rc;
  }
  
-@@ -4992,6 +6187,9 @@
+@@ -4992,6 +6238,9 @@
  		return -EINVAL;
  	}
  
@@ -4415,7 +4508,7 @@
  	mutex_lock(&panel->panel_lock);
  
  	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_POST_OFF);
-@@ -5003,6 +6201,9 @@
+@@ -5003,6 +6252,9 @@
  
  error:
  	mutex_unlock(&panel->panel_lock);
@@ -5680,7 +5773,7 @@
  	}
  }
  
-@@ -2807,6 +3055,14 @@
+@@ -2807,6 +3055,15 @@
  
  	SDE_EVT32(SDE_EVTLOG_ERROR);
  	conn->panel_dead = true;
@@ -5690,12 +5783,13 @@
 +		struct samsung_display_driver_data *vdd = display->panel->panel_private;
 +
 +		vdd->panel_dead = true;
++		ss_dbg_dump_te_hist(vdd, skip_pre_kickoff ? "panel-dead(esd)" : "panel-dead(commit)");
 +	}
 +#endif
  	sde_encoder_display_failure_notification(conn->encoder,
  		skip_pre_kickoff);
  
-@@ -2863,8 +3119,13 @@
+@@ -2863,8 +3120,13 @@
  		mutex_unlock(&sde_conn->lock);
  		return -ETIMEDOUT;
  	}
@@ -5709,7 +5803,7 @@
  	mutex_unlock(&sde_conn->lock);
  
  	if (ret <= 0) {
-@@ -2916,8 +3177,10 @@
+@@ -2916,8 +3178,10 @@
  		/* If debugfs property is not set then take default value */
  		interval = conn->esd_status_interval ?
  			conn->esd_status_interval : STATUS_CHECK_INTERVAL_MS;
@@ -5720,7 +5814,7 @@
  		return;
  	}
  
-@@ -3300,6 +3563,13 @@
+@@ -3300,6 +3564,13 @@
  		0x0, 0, MAX_BL_SCALE_LEVEL, MAX_BL_SCALE_LEVEL,
  		CONNECTOR_PROP_BL_SCALE);
  

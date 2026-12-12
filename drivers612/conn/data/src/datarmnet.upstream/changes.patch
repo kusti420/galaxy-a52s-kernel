@@ -1,0 +1,107 @@
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -1317,78 +1317,50 @@
+ }
+ EXPORT_SYMBOL(qmi_rmnet_set_powersave_mode);
+ 
++/*
++ * Nothing may be sent to the modem from PM_SUSPEND_PREPARE: a QMAP command
++ * activates the "rmnet_ctl" IPA PM client (ipa3_rmnet_ctl_xmit() ->
++ * ipa_pm_activate() -> __pm_stay_awake()) and the modem answers it, and both
++ * are wakeup events that abort the very suspend being prepared. Only stop the
++ * powersave work here and continue it after resume, like the freezable
++ * workqueue of the 5.4 driver did.
++ */
+ static int qmi_rmnet_pm_notify_cb(struct notifier_block *notifier,
+ 		unsigned long pm_event, void *unused)
+ {
+-	struct rmnet_port *port = NULL;
+-	struct qmi_info *qmi = NULL;
+-	u8 num_bearers, notify_ps_on = 0;
++	struct qmi_info *qmi;
+ 	int srcu_idx;
+ 
+ 	trace_dfc_pm_event(pm_event);
+ 
+-	if (PM_SUSPEND_PREPARE == pm_event) {
+-
+-		if (rmnet_work && !rmnet_work_quit && rmnet_work_inited) {
++	if (pm_event == PM_SUSPEND_PREPARE) {
++		if (rmnet_work && !rmnet_work_quit && rmnet_work_inited)
+ 			cancel_delayed_work_sync(&rmnet_work->work);
+-		}
+-
++	} else if (pm_event == PM_POST_SUSPEND) {
++		/* qmi_rmnet_work_exit() waits for this section before it
++		 * cancels the work and frees it
++		 */
+ 		srcu_idx = srcu_read_lock(&qmi_info_srcu);
+-
+ 		qmi = srcu_dereference(qmi_info_srcu_ptr, &qmi_info_srcu);
+-
+ 		if (!qmi) {
+-			pr_err("%s() QMI client is NULL, Ignoring \n", __func__);
+ 			srcu_read_unlock(&qmi_info_srcu, srcu_idx);
+-			goto done;
++			return NOTIFY_DONE;
+ 		}
+ 
+-		port = qmi->port;
+-		if (!qmi->ps_enabled) {
+-
+-			qmi->ps_ignore_grant = true;
+-			qmi->ps_enabled = true;
+-			rmnet_module_hook_aps_data_inactive();
+-			/* Needed Memory barrier */
+-			smp_mb();
+-
+-			num_bearers = sizeof(ps_bearer_id);
+-			memset(ps_bearer_id, 0, sizeof(ps_bearer_id));
+-			rmnet_prepare_ps_bearers(port, &num_bearers,
+-						 ps_bearer_id);
+-			/* Enter powersave */
+-			if (dfc_qmap)
+-				dfc_qmap_set_powersave(1, num_bearers, ps_bearer_id);
+-			else
+-				qmi_rmnet_set_powersave_mode(port, 1,
+-							     num_bearers, ps_bearer_id);
+-
+-			notify_ps_on = 1;
++		if (qmi->ps_enabled) {
++			/* Let the next packet trigger the work again */
++			clear_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active);
++		} else if (!rmnet_work_quit && rmnet_work_inited) {
++			/* Still out of powersave: the work was stopped above.
++			 * Run it now, it enters powersave if no data moved.
++			 */
++			set_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active);
++			queue_delayed_work(rmnet_ps_wq, &rmnet_work->work,
++					   NO_DELAY);
+ 		}
+ 		srcu_read_unlock(&qmi_info_srcu, srcu_idx);
+-
+-	} else if (PM_POST_SUSPEND  == pm_event) {
+-		srcu_idx = srcu_read_lock(&qmi_info_srcu);
+-		qmi = srcu_dereference(qmi_info_srcu_ptr, &qmi_info_srcu);
+-
+-		if (!qmi) {
+-			pr_err("%s() QMI client is NULL, Ignoring\n", __func__);
+-			srcu_read_unlock(&qmi_info_srcu, srcu_idx);
+-			goto done;
+-		}
+-
+-		/* Clear the bit before enabling flow so pending packets
+-		 * can trigger the work again
+-		 */
+-		clear_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active);
+-		srcu_read_unlock(&qmi_info_srcu, srcu_idx);
+ 	}
+ 
+-	if (port && rmnet_get_powersave_notif(port) && notify_ps_on) {
+-		pr_err("%s() Notify PS ON to clients\n", __func__);
+-		qmi_rmnet_ps_on_notify(port);
+-	}
+-done:
+ 	return NOTIFY_DONE;
+ }
+ 

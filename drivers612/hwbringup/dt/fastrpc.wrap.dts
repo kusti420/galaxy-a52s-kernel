@@ -1,0 +1,2 @@
+/dts-v1/; /plugin/;
+#include "./drivers612/secure/adsprpc/a52sxq-fastrpc.dtsi"

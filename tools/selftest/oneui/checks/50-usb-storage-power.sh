@@ -20,7 +20,26 @@ C usb.config_links PASS kernel+ROM "bound: $bound" "links: $links"
 case ",$cfg," in *,mtp,*|*,ptp,*) if printf '%s' "$bound" | grep -q 'ss_mon\.'; then C usb.ss_mon_bound PASS kernel "ss_mon bound in $cfg mode"; else C usb.ss_mon_bound FAIL kernel "ss_mon not bound in $cfg mode" "$bound"; fi;;
 	*) C usb.ss_mon_bound SKIP kernel "not in MTP mode" "sys.usb.config=$cfg (the selftest usb test switches to MTP and checks from the PC side)";; esac
 for n in /dev/usb_mtp_gadget /dev/android_ssusbcon; do if [ -e $n ]; then C "usb.dev.${n#/dev/}" PASS kernel "present $(lz $n)" "$(ls -l $n | cut -d' ' -f1,3,4)"; else C "usb.dev.${n#/dev/}" FAIL kernel absent; fi; done
-C usb.typec PASS kernel "port0=$([ -d /sys/class/typec/port0 ] && echo y || echo n)" "power_role=$(rd /sys/class/typec/port0/power_role) data_role=$(rd /sys/class/typec/port0/data_role)"
+check_typec_port() {
+    local port=$1 data power type result
+    if [ ! -d "$port" ]; then
+        C usb.typec FAIL kernel absent "$port"
+        return
+    fi
+    data=$(rd "$port/data_role")
+    power=$(rd "$port/power_role")
+    type=$(rd "$port/port_type")
+    result=PASS
+    case "$data" in '[host] device'|'host [device]') ;; *) result=FAIL ;; esac
+    case "$power" in '[source] sink'|'source [sink]') ;; *) result=FAIL ;; esac
+    case "$type" in '[dual] source sink'|'dual [source] sink'|'dual source [sink]') ;; *) result=FAIL ;; esac
+    if [ "$result" = PASS ]; then
+        C usb.typec PASS kernel "dual-role port" "port_type=$type power_role=$power data_role=$data"
+    else
+        C usb.typec FAIL kernel "missing or invalid roles" "port_type=$type power_role=$power data_role=$data"
+    fi
+}
+check_typec_port /sys/class/typec/port0
 nodes usb.notify kernel /sys/class/usb_notify/usb_control/usb_data_enabled /sys/class/usb_notify/usb_control/disable
 setl sec.class_dirs kernel 8 "$(ls /sys/class/sec 2>/dev/null | tr '\n' ' ')"
 # ---- storage
@@ -50,6 +69,8 @@ v=$(num "$(rd $PS/battery/voltage_now)"); cap=$(num "$(rd $PS/battery/capacity)"
 [ "${v:-0}" -gt 100000 ] && v=$((v/1000))
 C battery.values "$([ "${v:-0}" -ge 3300 ] && [ "${v:-0}" -le 4500 ] && [ "${cap:-0}" -ge 1 ] && [ "${t:-0}" -ge 50 ] && [ "${t:-0}" -le 500 ] && echo PASS || echo FAIL)" kernel "sane" "status=$(rd $PS/battery/status) $cap % $v mV temp $t (0.1 C) current_now=$(rd $PS/battery/current_now) online=$(rd $PS/battery/online) batt_type=$(rd $PS/battery/batt_type) slate=$(rd $PS/battery/batt_slate_mode) full_capacity=$(rd $PS/battery/batt_full_capacity)"
 bd=$(D battery); C battery.framework "$(printf '%s' "$bd" | grep -qE 'level: [0-9]+' && echo PASS || echo FAIL)" kernel+ROM "BatteryService reports" "$(printf '%s\n' "$bd" | grep -E '^ *(AC|USB|Wireless) powered: true|^ *status:|^ *health:|^ *level:|^ *voltage:|^ *temperature:' | tr -s ' ' | tr '\n' ';')"
+. "${0%/*}/../battery-current.sh"
+
 C battery.switch_class PASS kernel "switch=$([ -d /sys/class/sec/switch ] && echo y || echo n) muic=$([ -d /sys/class/sec/muic ] && echo y || echo n) ccic=$([ -d /sys/class/sec/ccic ] && echo y || echo n) typec_manager=$([ -d /sys/class/sec/typec_manager ] && echo y || echo n)" "attached_dev=$(rd /sys/class/sec/switch/attached_dev) afc_disable=$(rd /sys/class/sec/switch/afc_disable) water=$(rd /sys/class/sec/ccic/water) usbpd_type=$(rd /sys/class/sec/ccic/usbpd_type)"
 C battery.rtc_status PASS kernel "sec/rtc/rtc_status=$([ -e /sys/class/sec/rtc/rtc_status ] && echo y || echo n) power/rtc_status=$([ -e /sys/power/rtc_status ] && echo y || echo n)" "rtc0 $(rd /sys/class/rtc/rtc0/name) since_epoch $([ -r /sys/class/rtc/rtc0/since_epoch ] && echo readable || echo unreadable)"
 C vibrator.nodes PASS kernel "timed_output=$([ -e /sys/class/timed_output/vibrator/enable ] && echo y || echo n) motor_type=$([ -e /sys/class/timed_output/vibrator/motor_type ] && echo y || echo n) leds_vibrator=$([ -d /sys/class/leds/vibrator ] && echo y || echo n)" "presence only: the sweep never drives the vibrator; HAL $(svc sec-vibrator-aidl)"

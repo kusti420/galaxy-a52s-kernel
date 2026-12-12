@@ -68,8 +68,9 @@ also has `cpu_cluster_policy "7,4,0"`, which 5.4 never used either.
   release. This uses the 5.4 `set_hmp()` level tracking and comes from `sched-walt.ko` (first.load
   line 34), looked up lazily with `symbol_get()` because the export is GPL. On 6.12, WALT conservative
   boost also feeds `should_boost_bus_dcvs()`, which gives an indirect DDR/bus vote.
-- **DDR (no-op):** 5.4 used `icc_get(dev, MASTER_APPSS_PROC, SLAVE_EBI1)`. GKI 6.12 exports only
-  `of_icc_get()`, which needs a DT `interconnects` property on a device. The value stays in sysfs.
+- **DDR (real):** 5.4 used `icc_get(dev, MASTER_APPSS_PROC, SLAVE_EBI1)` with ab 0, ib MHz x 4. GKI 6.12
+  does not export `icc_get()`, so this registers the voter "input_booster" on the DDR slow path of
+  `qcom-dcvs.ko`, which owns the same interconnect path. Without that module the DDR boost is skipped.
 - **LPM bias (no-op):** `PM_QOS_BIAS_HYST` was a Qualcomm 5.4 pm_qos class and does not exist on
   6.12.
 - **Timing and aggregation (same as 5.4):** head values for head_time. Then the tail values, held

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run one shell command on the test kernel's telnet shell (TSH_IP, default 172.16.42.1, port 23) and print its output.
 Usage: tsh.py [-t seconds] 'command'   (exit 0 if the end marker was seen)"""
-import os, socket, sys, time
+from harness_socket import connect_harness
+import socket, sys, time
 args = sys.argv[1:]; tmo = 20.0
 if args and args[0] == '-t': tmo = float(args[1]); args = args[2:]
 cmd = ' '.join(args); M = '__TSH_END__'
-s = socket.create_connection((os.environ.get('TSH_IP', '172.16.42.1'), 23), timeout=5); s.settimeout(0.5)
+s = connect_harness(); s.settimeout(0.5)
 def strip_iac(b):
     out = bytearray(); i = 0
     while i < len(b):

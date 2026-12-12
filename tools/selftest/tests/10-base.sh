@@ -149,6 +149,27 @@ t_memory() {
 	wake
 }
 
+reg ice_kat - 1 "storage: boot-time UFS inline encryption known-answer test"
+t_ice_kat() {
+    local params=/sys/module/ufshcd_crypto_qti/parameters
+    local kernel state injected
+    kernel=$(A uname -r)
+    case "$kernel" in
+        6.12.*) ;;
+        5.4.*) skip "5.4 has no A52s port ICE test"; return ;;
+        *) skip "ICE test coverage unknown for kernel $kernel"; return ;;
+    esac
+    state=$(rd "$params/a52_kat_state")
+    injected=$(rd "$params/a52_kat_fail")
+    if [ -z "$state" ] || [ -z "$injected" ]; then
+        if have_root; then fail "ICE test state unavailable on $kernel"
+        else skip "ICE test state unavailable to shell on $kernel"; fi
+        return
+    fi
+    chk "boot ICE AES-256-XTS known-answer test (state=$state, fault injection=$injected)" \
+        test "$state/$injected" = "1/0"
+}
+
 reg storage - 1 "storage: 256 MB write+fsync, direct read back with checksum, 4k sync writes, encryption state, microSD"
 t_storage() {
 	local mb=256; [ "$QUICK" = 1 ] && mb=64; local D=/data/local/tmp/st

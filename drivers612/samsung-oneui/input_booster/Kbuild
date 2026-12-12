@@ -1,1 +1,3 @@
 obj-m := input_booster.o
+# soc/qcom/dcvs.h (DDR slow path voter of qcom-dcvs)
+ccflags-y += -I$(src)/../../../bsp612/soc-repo/include

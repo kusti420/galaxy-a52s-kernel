@@ -310,12 +310,8 @@ static int adc_gain[16] = { 0, 1, 2, 3, 4, 5, 6, 7, -8, -7, -6, -5, -4, -3, -2, 
 #define PCA9468_DISABLE_DELAY_T	200		// 200ms
 #define PCA9468_IIN_CFG_WAIT_T	150		// 150ms
 
-/* Battery Threshold */
-#if IS_ENABLED(CONFIG_BATTERY_SAMSUNG)
-#define PCA9468_DC_VBAT_MIN		3500000	// 3500000uV (5.4 3.4.16S value; donor had 3100000)
-#else
-#define PCA9468_DC_VBAT_MIN		3500000	// 3500000uV (5.4 3.4.16S value; donor had 3100000)
-#endif
+/* The port uses 3.5 V. Samsung's 5.4 configuration uses 3.1 V. */
+#define PCA9468_DC_VBAT_MIN		3500000
 /* Input Current Limit default value */
 #define PCA9468_IIN_CFG_DFT		2000000	// 2000000uA
 /* Charging Current default value */

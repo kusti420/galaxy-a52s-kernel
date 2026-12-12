@@ -613,20 +613,29 @@ int sec_bat_parse_dt(struct device *dev,
 		}
 
 		for_each_child_of_node(np, child) {
-			ret = of_property_read_u32(child, "input_current", &input_current);
-			ret = of_property_read_u32(child, "charging_current", &charging_current);
-			p = of_get_property(child, "cable_number", &len);
-			if (!p)
+			u32 cable;
+			int count = of_property_count_u32_elems(child, "cable_number");
+
+			if (count <= 0 ||
+			    of_property_read_u32(child, "input_current", &input_current) ||
+			    of_property_read_u32(child, "charging_current", &charging_current)) {
+				pr_err("%s: incomplete cable settings in %pOF\n", __func__, child);
+				of_node_put(child);
+				of_node_put(np);
 				return 1;
+			}
 
-			len = len / sizeof(u32);
-
-			for (i = 0; i <= len; i++) {
-				ret = of_property_read_u32_index(child, "cable_number", i, &temp);
-				pdata->charging_current[temp].input_current_limit = (unsigned int)input_current;
-				pdata->charging_current[temp].fast_charging_current = (unsigned int)charging_current;
+			for (i = 0; i < count; i++) {
+				if (of_property_read_u32_index(child, "cable_number", i, &cable) ||
+				    cable >= SEC_BATTERY_CABLE_MAX) {
+					pr_err("%s: invalid cable_number[%u] in %pOF\n", __func__, i, child);
+					continue;
+				}
+				pdata->charging_current[cable].input_current_limit = input_current;
+				pdata->charging_current[cable].fast_charging_current = charging_current;
 			}
 		}
+		of_node_put(np);
 	}
 
 	for (i = 0; i < SEC_BATTERY_CABLE_MAX; i++) {

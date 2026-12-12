@@ -248,7 +248,7 @@ else
 	[ "$(head -n -"$NAL" "$VR/lib/modules/modules.load" | tail -n1)" = wlan.ko ] || fail "addon=vendor_boot: wlan.ko not last in modules.load (before ASYNC_LAST)"
 	MPS="python3 -I $HERE/tools/modprobesim.py"
 	$MPS --label first-stage --dir "$VR/lib/modules" --as /lib/modules --load-file modules.load > "$W/mps.txt" || { cat "$W/mps.txt"; fail "libmodprobe dry run: first stage"; }
-	grep -qE '^options a52sxq_dsp_boot rescan_after_adsp=1 hold_until_adsp=qcom,adsp-notify\+qcom,msm-audio-apr\+qcom,audio-ref-clk\+qcom,msm-cdc-pinctrl\+qcom,q6core-audio\+qcom,adsp-loader hold_late=qcom,wcd938x-codec( hold_release_ms=[0-9]+)?$' "$VR/lib/modules/modules.options" || fail "addon=vendor_boot: no rescan_after_adsp in modules.options"
+	grep -qE '^options a52sxq_dsp_boot rescan_after_adsp=1 hold_until_adsp=qcom,adsp-notify\+qcom,msm-audio-apr\+qcom,audio-ref-clk\+qcom,msm-cdc-pinctrl\+qcom,q6core-audio\+qcom,adsp-loader hold_late=qcom,wcd938x-codec( hold_release_ms=[0-9]+)?( f2fs_max_io=[0-9]+)?$' "$VR/lib/modules/modules.options" || fail "addon=vendor_boot: no rescan_after_adsp in modules.options"
 	cp "$TOP/tools/tone/tone.dex" "$OV/a52/rh/tone.dex"
 fi
 FWPATH=$(sed -n 's/.*firmware_class\.path=\([^ ]*\).*/\1/p' "$RB/vendor-cmdline.txt")
@@ -420,9 +420,9 @@ on) echo "RH_SD=on: sdhci-msm probes and vold MOUNTS the inserted microSD (exFAT
    harness-extra.txt in the log dir must say RH_CMDLINE_OK.
 2. results (the helper runs the checks itself ~20 s after boot_completed):
    adb -s $S shell dmesg | grep -E 'a52rh:|a52sxq-init: rh:'
-   or TSH_IP=$TSHIP tools/tsh.py -t 10 'cat /tmp/rh-checks.txt'
+   or, with PORT_FROM_KX_HOLD set to the port printed by kx-cycle, TSH_USB_PORT=\${PORT_FROM_KX_HOLD:?} TSH_IP=$TSHIP tools/tsh.py -t 10 'cat /tmp/rh-checks.txt'
    last line: "a52rh: SUMMARY $RBNAME: pass=N fail=M"
-3. end: TSH_IP=$TSHIP tools/tsh.py /leave; PHONE=$PHONE kexec/kx-finish.sh $NAME
+3. end: TSH_USB_PORT=\${PORT_FROM_KX_HOLD:?} TSH_IP=$TSHIP tools/tsh.py /leave; PHONE=$PHONE KX_PORT=\${PORT_FROM_KX_HOLD:?} kexec/kx-finish.sh $NAME
    (or let the dead-man do it: ${DEADMAN} s after the kexec the helper restarts the phone; sec_core is
    loaded, so the bootloader boots phone $PHONE's own LineageOS directly)
    Afterwards, in LineageOS (read-only, as root): adb -s $S shell cat /sys/fs/pstore/console-ramoops-0 | grep -E 'a52rh:|rh:' 
@@ -473,7 +473,7 @@ say ""
 say "kx-cycle (phone $PHONE = $S, explicit OK for the run; nothing flashed):"
 say "  $KXCMD"
 say "results: adb -s $S shell dmesg | grep -E 'a52rh:|a52sxq-init: rh:'   (checks list + USB-failure behaviour: $O/HOWTO.txt)"
-say "end:     TSH_IP=$TSHIP tools/tsh.py /leave; PHONE=$PHONE kexec/kx-finish.sh $NAME"
+say "end:     TSH_USB_PORT=\${PORT_FROM_KX_HOLD:?} TSH_IP=$TSHIP tools/tsh.py /leave; PHONE=$PHONE KX_PORT=\${PORT_FROM_KX_HOLD:?} kexec/kx-finish.sh $NAME"
 if [ "${RUN:-0}" = 1 ]; then cd "$TOP"; D=$D; PHONE=$PHONE HARNESS_IMG=$HIMG \
 	KEXEC_BASE=$D/rh-base.dtb KEXEC_OVERLAY=none KX_PACK=$D/pack.tgz HARNESS_EXTRA="$(cat "$D/harness-extra.sh")" \
 	KX_HOLD=1 KX_WAIT=$KXW exec kexec/kx-cycle.sh "$NAME" "$D/Image" "$D/rd.cpio.gz" gen -; fi

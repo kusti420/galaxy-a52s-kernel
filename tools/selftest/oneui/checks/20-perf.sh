@@ -16,12 +16,25 @@ if needroot perf.cpufreq_limit.react kernel; then
 	else
 		last=$(ls -d /sys/devices/system/cpu/cpufreq/policy* | tail -1); prev=$(rd $P/cpufreq_max_limit); b=$(rd $last/scaling_max_freq)
 		lim=1324800; grep -qw $lim $P/cpufreq_table 2>/dev/null || lim=$(tr ' ' '\n' < $P/cpufreq_table | grep . | sed -n 8p)
-		trap 'echo ${prev:--1} > $P/cpufreq_max_limit 2>/dev/null' EXIT INT TERM
-		echo "$lim" > $P/cpufreq_max_limit 2>/dev/null; sleep 0.4; m=$(rd $last/scaling_max_freq); seen=$(rd $P/cpufreq_max_limit)
-		echo "${prev:--1}" > $P/cpufreq_max_limit 2>/dev/null; sleep 0.4; a=$(rd $last/scaling_max_freq); trap - EXIT INT TERM
-		if [ "${m:-0}" -le "$lim" ] 2>/dev/null && [ "${m:-0}" -lt "${b:-0}" ] && [ "$a" = "$b" ]; then C perf.cpufreq_limit.react PASS kernel "limit applied and released" "${last##*/} scaling_max_freq $b -> $m (limit $lim, node read $seen) -> $a"
-		elif [ "${b:-0}" -le "$lim" ] 2>/dev/null; then C perf.cpufreq_limit.react SKIP kernel "policy already limited" "${last##*/} max $b <= $lim before the test (thermal or SSRM limit active)"
-		else C perf.cpufreq_limit.react FAIL kernel "limit not applied" "${last##*/} scaling_max_freq $b -> $m (limit $lim) -> $a, restored to '$prev'"; fi
+		if ! printf '%s\n' "$prev" | grep -Eq '^(-1|[0-9]+)$' || ! [ "$b" -gt 0 ] 2>/dev/null || ! [ "$lim" -gt 0 ] 2>/dev/null; then
+			C perf.cpufreq_limit.react SKIP kernel "missing initial state" "prior vote='$prev', policy max='$b', target='$lim'"
+		elif [ "$b" -le "$lim" ]; then
+			C perf.cpufreq_limit.react SKIP kernel "policy already limited" "${last##*/} max $b <= $lim before the test"
+		else
+			trap 'echo "$prev" > "$P/cpufreq_max_limit"' EXIT
+			trap 'exit 1' INT TERM
+			applied=0; echo "$lim" > "$P/cpufreq_max_limit" && applied=1
+			sleep 0.4; m=$(rd "$last/scaling_max_freq"); seen=$(rd "$P/cpufreq_max_limit")
+			restored=0; echo "$prev" > "$P/cpufreq_max_limit" && restored=1
+			sleep 0.4; a=$(rd "$last/scaling_max_freq"); final=$(rd "$P/cpufreq_max_limit")
+			if [ "$restored" = 1 ] && [ "$final" = "$prev" ]; then trap - EXIT INT TERM; fi
+			if [ "$applied" = 1 ] && [ "$restored" = 1 ] && [ "$seen" = "$lim" ] && [ "$final" = "$prev" ] &&
+			   [ "$m" -gt 0 ] 2>/dev/null && [ "$m" -le "$lim" ] && [ "$a" = "$b" ]; then
+				C perf.cpufreq_limit.react PASS kernel "limit applied and released" "${last##*/} scaling_max_freq $b -> $m (limit $lim, node read $seen) -> $a"
+			else
+				C perf.cpufreq_limit.react FAIL kernel "apply or restore not verified" "${last##*/} max '$b' -> '$m' -> '$a'; vote '$prev' -> '$seen' (target '$lim') -> '$final'"
+			fi
+		fi
 	fi
 fi
 # input booster (HYPER HAL + framework boosts)
@@ -45,8 +58,8 @@ C perf.hyper_misc PASS kernel+ROM "kswapd_perftune=$([ -e /proc/sys/vm/kswapd_pe
 # thermal
 ok=0; t=; for n in ap pa wf; do v=$(rd /sys/class/sec/sec-$n-thermistor/temperature); t="$t $n=$v"; x=$(num "$v"); [ -n "$x" ] && [ "$x" -gt -200 ] && [ "$x" -lt 900 ] && ok=$((ok+1)); done
 C thermal.sec_thermistor "$([ $ok = 3 ] && echo PASS || echo FAIL)" kernel "$ok/3 readable and sane" "$t (0.1 C)"
-n=0; bad=0; for z in /sys/class/thermal/thermal_zone*; do n=$((n+1)); v=$(cat $z/temp 2>/dev/null); [ -z "$v" ] && bad=$((bad+1)); done
-M thermal_zones $n; C thermal.zones "$([ $n -ge 20 ] && echo PASS || echo FAIL)" kernel "zones readable" "$n zones, $bad unreadable"
+n=0; bad=0; for z in /sys/class/thermal/thermal_zone*; do [ -d "$z" ] || continue; n=$((n+1)); v=$(rd "$z/temp"); valid_thermal_reading "$v" || bad=$((bad+1)); done
+M thermal_zones $n; C thermal.zones "$([ $((n-bad)) -ge 20 ] && echo PASS || echo FAIL)" kernel "at least 20 readable zones" "$n zones, $bad unreadable"
 setl thermal.zone_types kernel 20 "$(cat /sys/class/thermal/thermal_zone*/type 2>/dev/null | tr '\n' ' ')"
 setl thermal.cooling_types kernel 3 "$(cat /sys/class/thermal/cooling_device*/type 2>/dev/null | tr '\n' ' ')"
 th=$(D thermalservice); hr=$(printf '%s\n' "$th" | grep -m1 -oE 'HAL Ready: *[a-z]+'); sk=$(printf '%s\n' "$th" | grep -cE 'mType=3|SKIN')

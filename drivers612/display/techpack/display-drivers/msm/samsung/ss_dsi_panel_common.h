@@ -2562,6 +2562,8 @@ struct samsung_display_driver_data {
 	int cmd_type;
 
 	bool panel_dead;
+	/* a52sxq: powered (PANEL_PWR_ON_READY), but the on (sleep-out) table is not sent yet */
+	bool on_cmds_pending;
 	int read_panel_status_from_lk;
 	bool is_factory_mode;
 	bool is_factory_pretest; // to change PD(pretest)/NP(not pretest) config of UB_CON gpio
@@ -3255,6 +3257,7 @@ int ub_con_det_status(int index);
 void ss_event_frame_update_pre(struct samsung_display_driver_data *vdd);
 void ss_event_frame_update_post(struct samsung_display_driver_data *vdd);
 void ss_event_rd_ptr_irq(struct samsung_display_driver_data *vdd);
+void ss_dbg_dump_te_hist(struct samsung_display_driver_data *vdd, const char *why);
 
 void ss_delay(s64 delay, ktime_t from);
 
@@ -3578,9 +3581,20 @@ static inline bool ss_is_panel_on_ready(struct samsung_display_driver_data *vdd)
 
 static inline bool ss_is_ready_to_send_cmd(struct samsung_display_driver_data *vdd)
 {
-	return ((vdd->panel_state == PANEL_PWR_ON) ||
-			(vdd->panel_state == PANEL_PWR_LPM) ||
-			(vdd->panel_state == PANEL_PWR_ON_READY));
+	enum ss_panel_pwr_state state = READ_ONCE(vdd->panel_state);
+
+	/*
+	 * a52sxq: 5.4 refused PANEL_PWR_ON_READY completely. Here a sysfs write (mDNIe night mode,
+	 * lux) could take cmd_lock ahead of DSI_CMD_SET_ON: the DDI got mDNIe data before sleep-out
+	 * and the on table waited for it. The mDNIe and lux stores save their value first, and
+	 * ss_panel_on_post() applies it after the on table. Pairs with the barrier in ss_panel_on_post().
+	 */
+	if (state == PANEL_PWR_ON_READY) {
+		smp_mb();
+		return !READ_ONCE(vdd->on_cmds_pending);
+	}
+
+	return state == PANEL_PWR_ON || state == PANEL_PWR_LPM;
 }
 
 static inline bool ss_is_panel_off(struct samsung_display_driver_data *vdd)

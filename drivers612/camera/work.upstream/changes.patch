@@ -4162,17 +4162,7 @@
  
  	cam_icp_mgr_ipe_bps_clk_update(hw_mgr, ctx_data, idx);
  	ctx_data->hfi_frame_process.fw_process_flag[idx] = true;
-@@ -4178,8 +4161,7 @@
- 					packet->io_configs_offset/4);
- 
- 	for (i = 0 ; i < packet->num_io_configs; i++)
--		if ((io_cfg_ptr[i].direction == CAM_BUF_OUTPUT) ||
--			(io_cfg_ptr[i].direction == CAM_BUF_IN_OUT))
-+		if (io_cfg_ptr[i].direction == CAM_BUF_OUTPUT)
- 			num_out_map_entries++;
- 
- 	if (num_out_map_entries <= CAM_MAX_OUT_RES) {
-@@ -4207,13 +4189,13 @@
+@@ -4207,13 +4190,13 @@
  		return -EINVAL;
  	}
  
@@ -4188,7 +4178,7 @@
  		CAM_ERR(CAM_ICP, "Invalid number of cmd buffers: %d %d",
  			CAM_ICP_CTX_MAX_CMD_BUFFERS, packet->num_cmd_buf);
  		return -EINVAL;
-@@ -4268,7 +4250,7 @@
+@@ -4268,7 +4251,7 @@
  				((len - cmd_desc[i].offset) <
  				cmd_desc[i].size)){
  				CAM_ERR(CAM_ICP,
@@ -4197,7 +4187,7 @@
  					i, cmd_desc[i].offset,
  					len, cmd_desc[i].size);
  				return -EINVAL;
-@@ -4276,7 +4258,7 @@
+@@ -4276,7 +4259,7 @@
  
  			*fw_cmd_buf_iova_addr =
  				(*fw_cmd_buf_iova_addr + cmd_desc[i].offset);
@@ -4206,7 +4196,7 @@
  			rc = cam_mem_get_cpu_buf(cmd_desc[i].mem_handle,
  				&cpu_addr, &len);
  			if (rc || !cpu_addr) {
-@@ -4297,7 +4279,6 @@
+@@ -4297,7 +4280,6 @@
  				return -EINVAL;
  			}
  			cpu_addr = cpu_addr + cmd_desc[i].offset;
@@ -4214,26 +4204,7 @@
  			cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
  		}
  	}
-@@ -4330,17 +4311,10 @@
- 		if (io_cfg_ptr[i].direction == CAM_BUF_INPUT) {
- 			sync_in_obj[j++] = io_cfg_ptr[i].fence;
- 			prepare_args->num_in_map_entries++;
--		} else if ((io_cfg_ptr[i].direction == CAM_BUF_OUTPUT) ||
--			(io_cfg_ptr[i].direction == CAM_BUF_IN_OUT)) {
-+		} else {
- 			prepare_args->out_map_entries[k++].sync_id =
- 				io_cfg_ptr[i].fence;
- 			prepare_args->num_out_map_entries++;
--		} else {
--			CAM_ERR(CAM_ICP, "dir: %d, max_out:%u, out %u",
--				io_cfg_ptr[i].direction,
--				prepare_args->max_out_map_entries,
--				prepare_args->num_out_map_entries);
--			return -EINVAL;
- 		}
- 		CAM_DBG(CAM_REQ,
- 			"ctx_id: %u req_id: %llu dir[%d]: %u, fence: %u resource_type = %u memh %x",
-@@ -4701,10 +4675,6 @@
+@@ -4701,10 +4683,6 @@
  	cmd_desc = (struct cam_cmd_buf_desc *)
  		((uint32_t *) &packet->payload + packet->cmd_buf_offset/4);
  	for (i = 0; i < packet->num_cmd_buf; i++) {
@@ -4244,7 +4215,7 @@
  		if (!cmd_desc[i].length)
  			continue;
  
-@@ -4890,10 +4860,6 @@
+@@ -4890,10 +4868,6 @@
  	cmd_desc = (struct cam_cmd_buf_desc *)
  		((uint32_t *) &packet->payload + packet->cmd_buf_offset/4);
  
@@ -4255,7 +4226,7 @@
  	if (!cmd_desc[0].length ||
  		cmd_desc[0].meta_data != CAM_ICP_CMD_META_GENERIC_BLOB) {
  		CAM_ERR(CAM_ICP, "Invalid cmd buffer length/metadata");
-@@ -5255,7 +5221,7 @@
+@@ -5255,7 +5229,7 @@
  	req_ts = ktime_to_timespec64(frm_process->submit_timestamp[i]);
  
  	if (diff < CAM_ICP_CTX_RESPONSE_TIME_THRESHOLD) {
@@ -4264,7 +4235,7 @@
  			dump_args->request_id,
  			req_ts.tv_sec,
  			req_ts.tv_nsec/NSEC_PER_USEC,
-@@ -5264,13 +5230,12 @@
+@@ -5264,13 +5238,12 @@
  		return 0;
  	}
  
@@ -4279,7 +4250,7 @@
  	rc  = cam_mem_get_cpu_buf(dump_args->buf_handle,
  		&icp_dump_args.cpu_addr, &icp_dump_args.buf_len);
  	if (rc) {
-@@ -5312,13 +5277,11 @@
+@@ -5312,13 +5285,11 @@
  	/* Dumping the fw image*/
  	icp_dump_args.offset = dump_args->offset;
  	icp_dev_intf = hw_mgr->icp_dev_intf;
@@ -4293,7 +4264,7 @@
  	rc = icp_dev_intf->hw_ops.process_cmd(
  		icp_dev_intf->hw_priv,
  		CAM_ICP_CMD_HW_DUMP, &icp_dump_args,
-@@ -5326,7 +5289,6 @@
+@@ -5326,7 +5297,6 @@
  	CAM_DBG(CAM_ICP, "Offset before %zu after %zu",
  		dump_args->offset, icp_dump_args.offset);
  	dump_args->offset = icp_dump_args.offset;
@@ -12632,7 +12603,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -315,54 +340,48 @@
+@@ -315,54 +340,66 @@
  		return -EINVAL;
  
  	idx = CAM_MEM_MGR_GET_HDL_IDX(buf_handle);
@@ -12686,6 +12657,24 @@
  }
  EXPORT_SYMBOL(cam_mem_get_cpu_buf);
  
++static int cam_mem_util_sync_dma_buf(struct dma_buf *dmabuf,
++	enum dma_data_direction dir)
++{
++	int rc;
++
++	rc = dma_buf_begin_cpu_access(dmabuf, dir);
++	if (rc) {
++		CAM_ERR(CAM_MEM, "dma begin access failed rc=%d", rc);
++		return rc;
++	}
++
++	rc = dma_buf_end_cpu_access(dmabuf, dir);
++	if (rc)
++		CAM_ERR(CAM_MEM, "dma end access failed rc=%d", rc);
++
++	return rc;
++}
++
  int cam_mem_mgr_cache_ops(struct cam_mem_cache_ops_cmd *cmd)
  {
  	int rc = 0, idx;
@@ -12698,7 +12687,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -374,37 +393,48 @@
+@@ -374,261 +411,139 @@
  	if (idx >= CAM_MEM_BUFQ_MAX || idx <= 0)
  		return -EINVAL;
  
@@ -12711,13 +12700,11 @@
  			idx);
 -		mutex_unlock(&tbl.m_lock);
 -		return -EINVAL;
-+		rc = -EINVAL;
-+		goto end;
- 	}
+-	}
 -	mutex_unlock(&tbl.m_lock);
- 
+-
 -	mutex_lock(&tbl.bufq[idx].q_lock);
- 	if (cmd->buf_handle != tbl.bufq[idx].buf_handle) {
+-	if (cmd->buf_handle != tbl.bufq[idx].buf_handle) {
  		rc = -EINVAL;
  		goto end;
  	}
@@ -12735,13 +12722,25 @@
 -	default:
 -		CAM_ERR(CAM_MEM,
 -			"invalid cache ops :%d", cmd->mem_cache_ops);
--		rc = -EINVAL;
++	if (cmd->buf_handle != tbl.bufq[idx].buf_handle) {
+ 		rc = -EINVAL;
+ 		goto end;
+ 	}
+-	rc = dma_buf_begin_cpu_access(tbl.bufq[idx].dma_buf,
+-		(cmd->mem_cache_ops == CAM_MEM_CLEAN_INV_CACHE) ?
+-		DMA_BIDIRECTIONAL : DMA_TO_DEVICE);
++
 +	rc = dma_buf_get_flags(tbl.bufq[idx].dma_buf, &dmabuf_flag);
-+	if (rc) {
+ 	if (rc) {
+-		CAM_ERR(CAM_MEM, "dma begin access failed rc=%d", rc);
 +		CAM_ERR(CAM_MEM, "cache get flags failed %d", rc);
  		goto end;
  	}
-+
+ 
+-	rc = dma_buf_end_cpu_access(tbl.bufq[idx].dma_buf,
+-		cache_dir);
+-	if (rc) {
+-		CAM_ERR(CAM_MEM, "dma end access failed rc=%d", rc);
 +	if (1) { /* 6.12: see port612.py */
 +		switch (cmd->mem_cache_ops) {
 +		case CAM_MEM_CLEAN_CACHE:
@@ -12761,13 +12760,30 @@
 +		}
 +	} else {
 +		CAM_DBG(CAM_MEM, "BUF is not cached");
-+		goto end;
+ 		goto end;
+ 	}
+ 
++	/*
++	 * a52sxq 6.12: arm64 sync_for_device only cleans since 6.1 (5.4 also
++	 * invalidated for DMA_FROM_DEVICE), so begin(TO_DEVICE) +
++	 * end(FROM_DEVICE) invalidated nothing: the CPU read statistics and
++	 * images from stale lines. 5.4 hid it behind dma-coherent-hint-cached,
++	 * which 6.12 does not implement. Clean with a TO_DEVICE pair,
++	 * invalidate with a FROM_DEVICE pair, in that order.
++	 */
++	if (cache_dir != DMA_FROM_DEVICE) {
++		rc = cam_mem_util_sync_dma_buf(tbl.bufq[idx].dma_buf,
++			DMA_TO_DEVICE);
++		if (rc)
++			goto end;
 +	}
++	if (cache_dir != DMA_TO_DEVICE)
++		rc = cam_mem_util_sync_dma_buf(tbl.bufq[idx].dma_buf,
++			DMA_FROM_DEVICE);
 +
- 	rc = dma_buf_begin_cpu_access(tbl.bufq[idx].dma_buf,
- 		(cmd->mem_cache_ops == CAM_MEM_CLEAN_INV_CACHE) ?
- 		DMA_BIDIRECTIONAL : DMA_TO_DEVICE);
-@@ -426,209 +456,73 @@
+ end:
+ 	mutex_unlock(&tbl.bufq[idx].q_lock);
+ 	return rc;
  }
  EXPORT_SYMBOL(cam_mem_mgr_cache_ops);
  
@@ -12942,15 +12958,15 @@
 -	CAM_DBG(CAM_MEM, "Using heaps : try=%pK, heap=%pK", try_heap, heap);
 -
 -	*buf = NULL;
--
++	if (tbl.force_cache_allocs && (!(flags & ION_FLAG_SECURE)))
++		flags |= ION_FLAG_CACHED;
+ 
 -	if (!try_heap && !heap) {
 -		CAM_ERR(CAM_MEM,
 -			"No heap available for allocation, cant allocate");
 -		return -EINVAL;
 -	}
-+	if (tbl.force_cache_allocs && (!(flags & ION_FLAG_SECURE)))
-+		flags |= ION_FLAG_CACHED;
- 
+-
 -	if (try_heap) {
 -		*buf = dma_heap_buffer_alloc(try_heap, len, O_RDWR, 0);
 -		if (IS_ERR(*buf)) {
@@ -12988,11 +13004,11 @@
 -			rc = -EINVAL;
 -			goto end;
 -		}
- 
+-
 -		arg.nr_acl_entries = num_vmids;
 -		arg.vmids = vmids;
 -		arg.perms = perms;
--
+ 
 -		rc = mem_buf_lend(*buf, &arg);
 -		if (rc) {
 -			CAM_ERR(CAM_MEM,
@@ -13016,7 +13032,7 @@
  	if (tbl.alloc_profile_enable) {
  		CAM_GET_TIMESTAMP(ts2);
  		CAM_GET_TIMESTAMP_DIFF_IN_MICRO(ts1, ts2, microsec);
-@@ -637,36 +531,26 @@
+@@ -637,36 +552,26 @@
  	}
  
  	return rc;
@@ -13037,12 +13053,12 @@
 -	int32_t ion_flag = 0;
 -	struct timespec64 ts1, ts2;
 -	long microsec = 0;
- 
+-
 -	if (!buf) {
 -		CAM_ERR(CAM_MEM, "Invalid params");
 -		return -EINVAL;
 -	}
--
+ 
 -	if (tbl.alloc_profile_enable)
 -		CAM_GET_TIMESTAMP(ts1);
 +static int cam_mem_util_ion_alloc(struct cam_mem_mgr_alloc_cmd *cmd,
@@ -13065,7 +13081,7 @@
  		heap_id = ION_HEAP(ION_SECURE_DISPLAY_HEAP_ID);
  		ion_flag |= ION_FLAG_SECURE | ION_FLAG_CP_CAMERA;
  	} else {
-@@ -674,82 +558,23 @@
+@@ -674,82 +579,23 @@
  			ION_HEAP(ION_CAMERA_HEAP_ID);
  	}
  
@@ -13125,11 +13141,11 @@
 -		rc = -EINVAL;
 -		goto put_buf;
 -	}
--
--	CAM_DBG(CAM_MEM, "Alloc success : len=%zu, *dmabuf=%pK, fd=%d, i_ino=%lu",
--		cmd->len, *dmabuf, *fd, *i_ino);
 +		fd);
  
+-	CAM_DBG(CAM_MEM, "Alloc success : len=%zu, *dmabuf=%pK, fd=%d, i_ino=%lu",
+-		cmd->len, *dmabuf, *fd, *i_ino);
+-
 -	/*
 -	 * increment the ref count so that ref count becomes 2 here
 -	 * when we close fd, refcount becomes 1 and when we do
@@ -13155,7 +13171,7 @@
  {
  	if (cmd->num_hdl > CAM_MEM_MMU_MAX_HANDLE) {
  		CAM_ERR(CAM_MEM, "Num of mmu hdl exceeded maximum(%d)",
-@@ -766,7 +591,7 @@
+@@ -766,7 +612,7 @@
  	return 0;
  }
  
@@ -13164,7 +13180,7 @@
  {
  	if (!cmd->flags) {
  		CAM_ERR(CAM_MEM, "Invalid flags");
-@@ -799,7 +624,7 @@
+@@ -799,7 +645,7 @@
  static int cam_mem_util_map_hw_va(uint32_t flags,
  	int32_t *mmu_hdls,
  	int32_t num_hdls,
@@ -13173,7 +13189,7 @@
  	dma_addr_t *hw_vaddr,
  	size_t *len,
  	enum cam_smmu_region_id region,
-@@ -828,8 +653,7 @@
+@@ -828,8 +674,7 @@
  				fd,
  				dir,
  				hw_vaddr,
@@ -13183,7 +13199,7 @@
  
  			if (rc < 0) {
  				CAM_ERR(CAM_MEM,
-@@ -847,8 +671,7 @@
+@@ -847,8 +692,7 @@
  				(dma_addr_t *)hw_vaddr,
  				len,
  				region,
@@ -13193,7 +13209,7 @@
  
  			if (rc < 0) {
  				CAM_ERR(CAM_MEM,
-@@ -863,17 +686,17 @@
+@@ -863,17 +707,17 @@
  multi_map_fail:
  	if (flags & CAM_MEM_FLAG_PROTECTED_MODE)
  		for (--i; i >= 0; i--)
@@ -13214,7 +13230,7 @@
  {
  	int rc;
  	int32_t idx;
-@@ -883,9 +706,8 @@
+@@ -883,9 +727,8 @@
  	size_t len;
  	uintptr_t kvaddr = 0;
  	size_t klen;
@@ -13225,7 +13241,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -903,10 +725,9 @@
+@@ -903,10 +746,9 @@
  		return rc;
  	}
  
@@ -13238,7 +13254,7 @@
  	if (rc) {
  		CAM_ERR(CAM_MEM,
  			"Ion Alloc failed, len=%llu, align=%llu, flags=0x%x, num_hdl=%d",
-@@ -914,24 +735,14 @@
+@@ -914,24 +756,14 @@
  		cam_mem_mgr_print_tbl();
  		return rc;
  	}
@@ -13263,7 +13279,7 @@
  	if ((cmd->flags & CAM_MEM_FLAG_HW_READ_WRITE) ||
  		(cmd->flags & CAM_MEM_FLAG_HW_SHARED_ACCESS) ||
  		(cmd->flags & CAM_MEM_FLAG_PROTECTED_MODE)) {
-@@ -952,7 +763,6 @@
+@@ -952,7 +784,6 @@
  			cmd->mmu_hdls,
  			cmd->num_hdl,
  			fd,
@@ -13271,7 +13287,7 @@
  			&hw_vaddr,
  			&len,
  			region,
-@@ -960,7 +770,7 @@
+@@ -960,7 +791,7 @@
  
  		if (rc) {
  			CAM_ERR(CAM_MEM,
@@ -13280,7 +13296,7 @@
  				len, cmd->flags,
  				fd, region, cmd->num_hdl, rc);
  			if (rc == -EALREADY) {
-@@ -974,7 +784,6 @@
+@@ -974,7 +805,6 @@
  
  	mutex_lock(&tbl.bufq[idx].q_lock);
  	tbl.bufq[idx].fd = fd;
@@ -13288,7 +13304,7 @@
  	tbl.bufq[idx].dma_buf = NULL;
  	tbl.bufq[idx].flags = cmd->flags;
  	tbl.bufq[idx].buf_handle = GET_MEM_HANDLE(idx, fd);
-@@ -1002,14 +811,8 @@
+@@ -1002,14 +832,8 @@
  	memcpy(tbl.bufq[idx].hdls, cmd->mmu_hdls,
  		sizeof(int32_t) * cmd->num_hdl);
  	tbl.bufq[idx].is_imported = false;
@@ -13304,7 +13320,7 @@
  	mutex_unlock(&tbl.bufq[idx].q_lock);
  
  	cmd->out.buf_handle = tbl.bufq[idx].buf_handle;
-@@ -1017,9 +820,9 @@
+@@ -1017,9 +841,9 @@
  	cmd->out.vaddr = 0;
  
  	CAM_DBG(CAM_MEM,
@@ -13316,7 +13332,7 @@
  
  	return rc;
  
-@@ -1032,14 +835,14 @@
+@@ -1032,14 +856,14 @@
  	return rc;
  }
  
@@ -13333,7 +13349,7 @@
  			is_internal = tbl.bufq[i].is_internal;
  			break;
  		}
-@@ -1049,7 +852,7 @@
+@@ -1049,7 +873,7 @@
  	return is_internal;
  }
  
@@ -13342,7 +13358,7 @@
  {
  	int32_t idx;
  	int rc;
-@@ -1057,9 +860,8 @@
+@@ -1057,9 +881,8 @@
  	dma_addr_t hw_vaddr = 0;
  	size_t len = 0;
  	bool is_internal = false;
@@ -13353,7 +13369,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -1087,35 +889,29 @@
+@@ -1087,35 +910,29 @@
  		return -EINVAL;
  	}
  
@@ -13391,7 +13407,7 @@
  				cmd->flags, cmd->fd, len,
  				CAM_SMMU_REGION_IO, cmd->num_hdl, rc);
  			if (rc == -EALREADY) {
-@@ -1130,13 +926,9 @@
+@@ -1130,13 +947,9 @@
  
  	mutex_lock(&tbl.bufq[idx].q_lock);
  	tbl.bufq[idx].fd = cmd->fd;
@@ -13405,7 +13421,7 @@
  	if (cmd->flags & CAM_MEM_FLAG_PROTECTED_MODE)
  		CAM_MEM_MGR_SET_SECURE_HDL(tbl.bufq[idx].buf_handle, true);
  	tbl.bufq[idx].kmdvaddr = 0;
-@@ -1153,20 +945,17 @@
+@@ -1153,20 +966,17 @@
  		sizeof(int32_t) * cmd->num_hdl);
  	tbl.bufq[idx].is_imported = true;
  	tbl.bufq[idx].is_internal = is_internal;
@@ -13429,7 +13445,7 @@
  
  	return rc;
  map_fail:
-@@ -1185,8 +974,6 @@
+@@ -1185,8 +995,6 @@
  	int32_t *mmu_hdls;
  	int num_hdls;
  	int fd;
@@ -13438,7 +13454,7 @@
  	int rc = 0;
  
  	if (idx >= CAM_MEM_BUFQ_MAX || idx <= 0) {
-@@ -1198,20 +985,18 @@
+@@ -1198,20 +1006,18 @@
  	mmu_hdls = tbl.bufq[idx].hdls;
  	num_hdls = tbl.bufq[idx].num_hdl;
  	fd = tbl.bufq[idx].fd;
@@ -13464,7 +13480,7 @@
  				goto unmap_end;
  			}
  		}
-@@ -1219,7 +1004,7 @@
+@@ -1219,7 +1025,7 @@
  		for (i = 0; i < num_hdls; i++) {
  			if (client == CAM_SMMU_MAPPING_USER) {
  				rc = cam_smmu_unmap_user_iova(mmu_hdls[i],
@@ -13473,7 +13489,7 @@
  			} else if (client == CAM_SMMU_MAPPING_KERNEL) {
  				rc = cam_smmu_unmap_kernel_iova(mmu_hdls[i],
  					tbl.bufq[idx].dma_buf, region);
-@@ -1231,8 +1016,8 @@
+@@ -1231,8 +1037,8 @@
  			}
  			if (rc < 0) {
  				CAM_ERR(CAM_MEM,
@@ -13484,7 +13500,7 @@
  				goto unmap_end;
  			}
  		}
-@@ -1266,29 +1051,23 @@
+@@ -1266,29 +1072,23 @@
  	int i;
  
  	for (i = 1; i < CAM_MEM_BUFQ_MAX; i++) {
@@ -13515,7 +13531,7 @@
  		tbl.bufq[i].flags = 0;
  		tbl.bufq[i].buf_handle = -1;
  		tbl.bufq[i].vaddr = 0;
-@@ -1298,71 +1077,71 @@
+@@ -1298,71 +1098,71 @@
  		tbl.bufq[i].num_hdl = 0;
  		tbl.bufq[i].dma_buf = NULL;
  		tbl.bufq[i].active = false;
@@ -13607,7 +13623,7 @@
  
  	if (tbl.bufq[idx].flags & CAM_MEM_FLAG_KMD_ACCESS) {
  		if (tbl.bufq[idx].dma_buf && tbl.bufq[idx].kmdvaddr) {
-@@ -1390,66 +1169,44 @@
+@@ -1390,66 +1190,44 @@
  		if (cam_mem_util_unmap_hw_va(idx, region, client))
  			CAM_ERR(CAM_MEM, "Failed, dmabuf=%pK",
  				tbl.bufq[idx].dma_buf);
@@ -13687,7 +13703,7 @@
  
  	if (!buf_handle) {
  		CAM_ERR(CAM_MEM, "Invalid buf_handle");
-@@ -1462,111 +1219,33 @@
+@@ -1462,111 +1240,33 @@
  		return;
  	}
  
@@ -13808,7 +13824,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -1582,63 +1261,26 @@
+@@ -1582,63 +1282,26 @@
  			idx);
  		return -EINVAL;
  	}
@@ -13879,7 +13895,7 @@
  	return rc;
  }
  
-@@ -1648,6 +1290,8 @@
+@@ -1648,6 +1311,8 @@
  	struct dma_buf *buf = NULL;
  	int ion_fd = -1;
  	int rc = 0;
@@ -13888,7 +13904,7 @@
  	uintptr_t kvaddr;
  	dma_addr_t iova = 0;
  	size_t request_len = 0;
-@@ -1655,11 +1299,10 @@
+@@ -1655,11 +1320,10 @@
  	int32_t idx;
  	int32_t smmu_hdl = 0;
  	int32_t num_hdl = 0;
@@ -13901,7 +13917,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -1676,14 +1319,22 @@
+@@ -1676,14 +1340,22 @@
  		return -EINVAL;
  	}
  
@@ -13928,7 +13944,7 @@
  	} else {
  		CAM_DBG(CAM_MEM, "Got dma_buf = %pK", buf);
  	}
-@@ -1732,7 +1383,6 @@
+@@ -1732,7 +1404,6 @@
  	if (idx < 0) {
  		CAM_ERR(CAM_MEM, "Failed in getting mem slot, idx=%d", idx);
  		rc = -ENOMEM;
@@ -13936,7 +13952,7 @@
  		goto slot_fail;
  	}
  
-@@ -1740,11 +1390,8 @@
+@@ -1740,11 +1411,8 @@
  	mem_handle = GET_MEM_HANDLE(idx, ion_fd);
  	tbl.bufq[idx].dma_buf = buf;
  	tbl.bufq[idx].fd = -1;
@@ -13948,7 +13964,7 @@
  	tbl.bufq[idx].kmdvaddr = kvaddr;
  
  	tbl.bufq[idx].vaddr = iova;
-@@ -1765,9 +1412,6 @@
+@@ -1765,9 +1433,6 @@
  	out->len = inp->size;
  	out->region = region;
  
@@ -13958,7 +13974,7 @@
  	return rc;
  slot_fail:
  	cam_smmu_unmap_kernel_iova(inp->smmu_hdl,
-@@ -1786,7 +1430,7 @@
+@@ -1786,7 +1451,7 @@
  	int32_t idx;
  	int rc = 0;
  
@@ -13967,7 +13983,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -1801,35 +1445,30 @@
+@@ -1801,35 +1466,30 @@
  		CAM_ERR(CAM_MEM, "Incorrect index extracted from mem handle");
  		return -EINVAL;
  	}
@@ -14008,7 +14024,7 @@
  	return rc;
  }
  EXPORT_SYMBOL(cam_mem_mgr_release_mem);
-@@ -1841,15 +1480,15 @@
+@@ -1841,15 +1501,15 @@
  	struct dma_buf *buf = NULL;
  	int rc = 0;
  	int ion_fd = -1;
@@ -14026,7 +14042,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -1869,14 +1508,16 @@
+@@ -1869,14 +1529,16 @@
  		return -EINVAL;
  	}
  
@@ -14047,7 +14063,7 @@
  	} else {
  		CAM_DBG(CAM_MEM, "Got dma_buf = %pK", buf);
  	}
-@@ -1898,19 +1539,15 @@
+@@ -1898,19 +1560,15 @@
  	if (idx < 0) {
  		CAM_ERR(CAM_MEM, "Failed in getting mem slot, idx=%d", idx);
  		rc = -ENOMEM;
@@ -14067,7 +14083,7 @@
  	tbl.bufq[idx].kmdvaddr = 0;
  
  	tbl.bufq[idx].vaddr = iova;
-@@ -1948,7 +1585,7 @@
+@@ -1948,7 +1606,7 @@
  	int rc;
  	int32_t smmu_hdl;
  
@@ -14076,7 +14092,7 @@
  		CAM_ERR(CAM_MEM, "failed. mem_mgr not initialized");
  		return -EINVAL;
  	}
-@@ -1969,29 +1606,25 @@
+@@ -1969,29 +1627,25 @@
  		return -EINVAL;
  	}
  
@@ -14109,7 +14125,7 @@
  	}
  
  	memcpy(&smmu_hdl, tbl.bufq[idx].hdls,
-@@ -1999,28 +1632,24 @@
+@@ -1999,28 +1653,24 @@
  	if (inp->smmu_hdl != smmu_hdl) {
  		CAM_ERR(CAM_MEM,
  			"Passed SMMU handle doesn't match with internal hdl");
@@ -21952,75 +21968,7 @@
  	rc = cam_eeprom_update_i2c_info(e_ctrl,
  		&soc_private->i2c_info);
  	CAM_DBG(CAM_EEPROM, "Slave addr: 0x%x Freq Mode: %d",
-@@ -424,7 +3608,6 @@
- 	int32_t                            rc = 0;
- 	int32_t                            cnt = 0;
- 	int32_t                            processed_size = 0;
--	int32_t                            payload_count;
- 	uint8_t                            generic_op_code;
- 	struct cam_eeprom_memory_map_t    *map = data->map;
- 	struct common_header              *cmm_hdr =
-@@ -454,25 +3637,24 @@
- 	switch (cmm_hdr->cmd_type) {
- 	case CAMERA_SENSOR_CMD_TYPE_I2C_RNDM_WR:
- 		i2c_random_wr = (struct cam_cmd_i2c_random_wr *)cmd_buf;
--		payload_count = i2c_random_wr->header.count;
- 
--		if (payload_count == 0 ||
--		    payload_count >= MSM_EEPROM_MAX_MEM_MAP_CNT ||
-+		if (i2c_random_wr->header.count == 0 ||
-+		    i2c_random_wr->header.count >= MSM_EEPROM_MAX_MEM_MAP_CNT ||
- 		    (size_t)*num_map >= ((MSM_EEPROM_MAX_MEM_MAP_CNT *
- 				MSM_EEPROM_MEMORY_MAP_MAX_SIZE) -
--				payload_count)) {
-+				i2c_random_wr->header.count)) {
- 			CAM_ERR(CAM_EEPROM, "OOB Error");
- 			return -EINVAL;
- 		}
- 		cmd_length_in_bytes   = sizeof(struct cam_cmd_i2c_random_wr) +
--			((payload_count - 1) *
-+			((i2c_random_wr->header.count - 1) *
- 			sizeof(struct i2c_random_wr_payload));
- 
- 		if (cmd_length_in_bytes > remain_buf_len) {
- 			CAM_ERR(CAM_EEPROM, "Not enough buffer remaining");
- 			return -EINVAL;
- 		}
--		for (cnt = 0; cnt < (payload_count);
-+		for (cnt = 0; cnt < (i2c_random_wr->header.count);
- 			cnt++) {
- 			map[*num_map + cnt].page.addr =
- 				i2c_random_wr->random_wr_payload[cnt].reg_addr;
-@@ -485,7 +3667,7 @@
- 			map[*num_map + cnt].page.valid_size = 1;
- 		}
- 
--		*num_map += (payload_count - 1);
-+		*num_map += (i2c_random_wr->header.count - 1);
- 		cmd_buf += cmd_length_in_bytes / sizeof(int32_t);
- 		processed_size +=
- 			cmd_length_in_bytes;
-@@ -493,9 +3675,8 @@
- 	case CAMERA_SENSOR_CMD_TYPE_I2C_CONT_RD:
- 		i2c_cont_rd = (struct cam_cmd_i2c_continuous_rd *)cmd_buf;
- 		cmd_length_in_bytes = sizeof(struct cam_cmd_i2c_continuous_rd);
--		payload_count = i2c_cont_rd->header.count;
- 
--		if (payload_count >= U32_MAX - data->num_data) {
-+		if (i2c_cont_rd->header.count >= U32_MAX - data->num_data) {
- 			CAM_ERR(CAM_EEPROM,
- 				"int overflow on eeprom memory block");
- 			return -EINVAL;
-@@ -504,7 +3685,7 @@
- 		map[*num_map].mem.addr_type = i2c_cont_rd->header.addr_type;
- 		map[*num_map].mem.data_type = i2c_cont_rd->header.data_type;
- 		map[*num_map].mem.valid_size =
--			payload_count;
-+			i2c_cont_rd->header.count;
- 		cmd_buf += cmd_length_in_bytes / sizeof(int32_t);
- 		processed_size +=
- 			cmd_length_in_bytes;
-@@ -737,10 +3918,6 @@
+@@ -737,10 +3921,6 @@
  		int                            master;
  		struct cam_sensor_cci_client   *cci;
  
@@ -22031,7 +21979,7 @@
  		total_cmd_buf_in_bytes = cmd_desc[i].length;
  		processed_cmd_buf_in_bytes = 0;
  
-@@ -907,13 +4084,61 @@
+@@ -907,13 +4087,61 @@
  		cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
  	}
  	return rc;
@@ -22094,7 +22042,7 @@
   * cam_eeprom_init_pkt_parser - Parse eeprom packet
   * @e_ctrl:       ctrl structure
   * @csl_packet:	  csl packet received
-@@ -958,10 +4183,6 @@
+@@ -958,10 +4186,6 @@
  
  	/* Loop through multiple command buffers */
  	for (i = 0; i < csl_packet->num_cmd_buf; i++) {
@@ -22105,7 +22053,7 @@
  		total_cmd_buf_in_bytes = cmd_desc[i].length;
  		processed_cmd_buf_in_bytes = 0;
  		if (!total_cmd_buf_in_bytes)
-@@ -1013,9 +4234,10 @@
+@@ -1013,9 +4237,10 @@
  					goto end;
  				}
  
@@ -22119,50 +22067,15 @@
  					rc = -EINVAL;
  					goto end;
  				}
-@@ -1091,8 +4313,6 @@
- {
- 	struct cam_buf_io_cfg *io_cfg;
- 	uint32_t              i = 0;
--	size_t                plane_offset;
--	int32_t               mem_handle;
- 	int                   rc = 0;
- 	uintptr_t              buf_addr;
- 	size_t                buf_size;
-@@ -1102,8 +4322,6 @@
- 	io_cfg = (struct cam_buf_io_cfg *) ((uint8_t *)
- 		&csl_packet->payload +
- 		csl_packet->io_configs_offset);
--	plane_offset = io_cfg->offsets[0];
--	mem_handle   = io_cfg->mem_handle[0];
- 
- 	CAM_DBG(CAM_EEPROM, "number of IO configs: %d:",
- 		csl_packet->num_io_configs);
-@@ -1111,21 +4329,20 @@
- 	for (i = 0; i < csl_packet->num_io_configs; i++) {
- 		CAM_DBG(CAM_EEPROM, "Direction: %d:", io_cfg->direction);
- 		if (io_cfg->direction == CAM_BUF_OUTPUT) {
--			rc = cam_mem_get_cpu_buf(mem_handle,
-+			rc = cam_mem_get_cpu_buf(io_cfg->mem_handle[0],
- 				&buf_addr, &buf_size);
- 			if (rc) {
- 				CAM_ERR(CAM_EEPROM, "Fail in get buffer: %d",
- 					rc);
- 				return rc;
+@@ -1120,7 +4345,6 @@
  			}
--			if (buf_size <= plane_offset) {
-+			if (buf_size <= io_cfg->offsets[0]) {
+ 			if (buf_size <= plane_offset) {
  				CAM_ERR(CAM_EEPROM, "Not enough buffer");
 -				cam_mem_put_cpu_buf(mem_handle);
  				rc = -EINVAL;
  				return rc;
  			}
- 
--			remain_len = buf_size - plane_offset;
-+			remain_len = buf_size - io_cfg->offsets[0];
- 			CAM_DBG(CAM_EEPROM, "buf_addr : %pK, buf_size : %zu\n",
- 				(void *)buf_addr, buf_size);
- 
-@@ -1133,16 +4350,14 @@
+@@ -1133,7 +4357,6 @@
  			if (!read_buffer) {
  				CAM_ERR(CAM_EEPROM,
  					"invalid buffer to copy data");
@@ -22170,9 +22083,7 @@
  				rc = -EINVAL;
  				return rc;
  			}
--			read_buffer += plane_offset;
-+			read_buffer += io_cfg->offsets[0];
- 
+@@ -1142,7 +4365,6 @@
  			if (remain_len < e_ctrl->cal_data.num_data) {
  				CAM_ERR(CAM_EEPROM,
  					"failed to copy, Invalid size");
@@ -22180,21 +22091,10 @@
  				rc = -EINVAL;
  				return rc;
  			}
-@@ -1151,7 +4366,214 @@
- 				e_ctrl->cal_data.num_data);
- 			memcpy(read_buffer, e_ctrl->cal_data.mapdata,
- 					e_ctrl->cal_data.num_data);
--			cam_mem_put_cpu_buf(mem_handle);
-+			cam_mem_put_cpu_buf(io_cfg->mem_handle[0]);
-+		} else {
-+			CAM_ERR(CAM_EEPROM, "Invalid direction");
-+			rc = -EINVAL;
-+		}
-+	}
-+
-+	return rc;
-+}
-+
+@@ -1161,6 +4383,412 @@
+ 	return rc;
+ }
+ 
 +static int32_t cam_eeprom_fill_configInfo(char *configString, uint32_t value, ConfigInfo_t *ConfigInfo)
 +{
 +	int32_t i, ret = 1;
@@ -22393,13 +22293,15 @@
 +#endif
 +
 +			memset(read_buffer, 0x00, e_ctrl->cal_data.num_data);
- 		} else {
- 			CAM_ERR(CAM_EEPROM, "Invalid direction");
- 			rc = -EINVAL;
-@@ -1161,6 +4583,205 @@
- 	return rc;
- }
- 
++		} else {
++			CAM_ERR(CAM_EEPROM, "Invalid direction");
++			rc = -EINVAL;
++		}
++	}
++
++	return rc;
++}
++
 +/**
 + * cam_eeprom_get_phone_ver - parse the userspace IO config and
 + *                            read phone version at eebindriver.bin
@@ -22602,7 +22504,7 @@
  static int32_t delete_eeprom_request(struct i2c_settings_array *i2c_array)
  {
  	struct i2c_settings_list *i2c_list = NULL, *i2c_next = NULL;
-@@ -1235,6 +4856,7 @@
+@@ -1235,6 +4863,7 @@
  	struct cam_eeprom_soc_private  *soc_private =
  		(struct cam_eeprom_soc_private *)e_ctrl->soc_info.soc_private;
  	struct cam_sensor_power_ctrl_t *power_info = &soc_private->power_info;
@@ -22610,7 +22512,7 @@
  
  	ioctl_ctrl = (struct cam_control *)arg;
  
-@@ -1250,6 +4872,10 @@
+@@ -1250,6 +4879,10 @@
  		return rc;
  	}
  
@@ -22621,7 +22523,7 @@
  	remain_len = pkt_len;
  	if ((sizeof(struct cam_packet) > pkt_len) ||
  		((size_t)dev_config.offset >= pkt_len -
-@@ -1258,7 +4884,6 @@
+@@ -1258,7 +4891,6 @@
  			"Inval cam_packet strut size: %zu, len_of_buff: %zu",
  			 sizeof(struct cam_packet), pkt_len);
  		rc = -EINVAL;
@@ -22629,7 +22531,7 @@
  		return rc;
  	}
  
-@@ -1269,19 +4894,19 @@
+@@ -1269,19 +4901,19 @@
  	if (cam_packet_util_validate_packet(csl_packet,
  		remain_len)) {
  		CAM_ERR(CAM_EEPROM, "Invalid packet params");
@@ -22651,7 +22553,7 @@
  				return rc;
  			}
  			rc = cam_eeprom_get_cal_data(e_ctrl, csl_packet);
-@@ -1297,10 +4922,24 @@
+@@ -1297,10 +4929,24 @@
  		if (rc) {
  			CAM_ERR(CAM_EEPROM,
  				"Failed in parsing the pkt");
@@ -22677,7 +22579,7 @@
  		e_ctrl->cal_data.mapdata =
  			vzalloc(e_ctrl->cal_data.num_data);
  		if (!e_ctrl->cal_data.mapdata) {
-@@ -1309,6 +4948,14 @@
+@@ -1309,6 +4955,14 @@
  			goto error;
  		}
  
@@ -22692,7 +22594,7 @@
  		if (e_ctrl->eeprom_device_type == MSM_CAMERA_SPI_DEVICE) {
  			rc = cam_eeprom_match_id(e_ctrl);
  			if (rc) {
-@@ -1318,19 +4965,107 @@
+@@ -1318,19 +4972,107 @@
  			}
  		}
  
@@ -22812,7 +22714,7 @@
  		}
  
  		rc = cam_eeprom_get_cal_data(e_ctrl, csl_packet);
-@@ -1347,6 +5082,7 @@
+@@ -1347,6 +5089,7 @@
  		e_ctrl->cal_data.num_data = 0;
  		e_ctrl->cal_data.num_map = 0;
  		break;
@@ -22820,7 +22722,7 @@
  	case CAM_EEPROM_WRITE: {
  		struct i2c_settings_array *i2c_reg_settings =
  			&e_ctrl->wr_settings;
-@@ -1356,7 +5092,6 @@
+@@ -1356,7 +5099,6 @@
  			csl_packet, e_ctrl);
  		if (rc < 0) {
  			CAM_ERR(CAM_EEPROM, "Failed: rc : %d", rc);
@@ -22828,7 +22730,7 @@
  			return rc;
  		}
  
-@@ -1378,7 +5113,6 @@
+@@ -1378,7 +5120,6 @@
  			e_ctrl->eebin_info.size);
  		if (rc < 0) {
  			CAM_ERR(CAM_EEPROM, "Failed in erase : %d", rc);
@@ -22836,7 +22738,7 @@
  			return rc;
  		}
  
-@@ -1388,7 +5122,6 @@
+@@ -1388,7 +5129,6 @@
  		rc = cam_eeprom_write(e_ctrl);
  		if (rc < 0) {
  			CAM_ERR(CAM_EEPROM, "Failed: rc : %d", rc);
@@ -22844,7 +22746,7 @@
  			return rc;
  		}
  
-@@ -1400,21 +5133,24 @@
+@@ -1400,21 +5140,24 @@
  
  		break;
  	}
@@ -22871,7 +22773,7 @@
  	kfree(power_info->power_setting);
  	kfree(power_info->power_down_setting);
  	power_info->power_setting = NULL;
-@@ -1498,6 +5234,8 @@
+@@ -1498,6 +5241,8 @@
  
  		eeprom_cap.is_multimodule_mode =
  			e_ctrl->is_multimodule_mode;
@@ -30192,7 +30094,7 @@
  #include "cam_sensor_util.h"
  #include "cam_mem_mgr.h"
  #include "cam_res_mgr_api.h"
-@@ -193,13 +191,13 @@
+@@ -193,13 +191,14 @@
  	struct cam_cmd_i2c_random_wr *cam_cmd_i2c_random_wr,
  	struct i2c_settings_array *i2c_reg_settings,
  	uint32_t *cmd_length_in_bytes, int32_t *offset,
@@ -30200,20 +30102,22 @@
 +	struct list_head **list)
  {
  	struct i2c_settings_list  *i2c_list;
- 	int32_t rc = 0, cnt;
+-	int32_t rc = 0, cnt;
++	int32_t rc = 0, cnt, payload_count;
  
++	payload_count = cam_cmd_i2c_random_wr->header.count;
  	i2c_list = cam_sensor_get_i2c_ptr(i2c_reg_settings,
 -						payload_count);
-+		cam_cmd_i2c_random_wr->header.count);
++		payload_count);
  	if (i2c_list == NULL ||
  		i2c_list->i2c_settings.reg_setting == NULL) {
  		CAM_ERR(CAM_SENSOR, "Failed in allocating i2c_list");
-@@ -208,14 +206,15 @@
+@@ -208,14 +207,15 @@
  
  	*cmd_length_in_bytes = (sizeof(struct i2c_rdwr_header) +
  		sizeof(struct i2c_random_wr_payload) *
 -		payload_count);
-+		(cam_cmd_i2c_random_wr->header.count));
++		(payload_count));
  	i2c_list->op_code = CAM_SENSOR_I2C_WRITE_RANDOM;
  	i2c_list->i2c_settings.addr_type =
  		cam_cmd_i2c_random_wr->header.addr_type;
@@ -30221,12 +30125,12 @@
  		cam_cmd_i2c_random_wr->header.data_type;
  
 -	for (cnt = 0; cnt < payload_count; cnt++) {
-+	for (cnt = 0; cnt < (cam_cmd_i2c_random_wr->header.count);
++	for (cnt = 0; cnt < (payload_count);
 +		cnt++) {
  		i2c_list->i2c_settings.reg_setting[cnt].reg_addr =
  			cam_cmd_i2c_random_wr->random_wr_payload[cnt].reg_addr;
  		i2c_list->i2c_settings.reg_setting[cnt].reg_data =
-@@ -232,13 +231,13 @@
+@@ -232,13 +232,14 @@
  	struct cam_cmd_i2c_continuous_wr *cam_cmd_i2c_continuous_wr,
  	struct i2c_settings_array *i2c_reg_settings,
  	uint32_t *cmd_length_in_bytes, int32_t *offset,
@@ -30234,37 +30138,26 @@
 +	struct list_head **list)
  {
  	struct i2c_settings_list *i2c_list;
- 	int32_t rc = 0, cnt;
+-	int32_t rc = 0, cnt;
++	int32_t rc = 0, cnt, payload_count;
  
++	payload_count = cam_cmd_i2c_continuous_wr->header.count;
  	i2c_list = cam_sensor_get_i2c_ptr(i2c_reg_settings,
 -						payload_count);
-+		cam_cmd_i2c_continuous_wr->header.count);
++		payload_count);
  	if (i2c_list == NULL ||
  		i2c_list->i2c_settings.reg_setting == NULL) {
  		CAM_ERR(CAM_SENSOR, "Failed in allocating i2c_list");
-@@ -248,7 +247,7 @@
- 	*cmd_length_in_bytes = (sizeof(struct i2c_rdwr_header) +
- 		sizeof(cam_cmd_i2c_continuous_wr->reg_addr) +
- 		sizeof(struct cam_cmd_read) *
--		(payload_count));
-+		(cam_cmd_i2c_continuous_wr->header.count));
- 	if (cam_cmd_i2c_continuous_wr->header.op_code ==
- 		CAMERA_SENSOR_I2C_OP_CONT_WR_BRST)
- 		i2c_list->op_code = CAM_SENSOR_I2C_WRITE_BURST;
-@@ -263,9 +262,10 @@
- 	i2c_list->i2c_settings.data_type =
- 		cam_cmd_i2c_continuous_wr->header.data_type;
+@@ -265,7 +266,7 @@
  	i2c_list->i2c_settings.size =
--		payload_count;
-+		cam_cmd_i2c_continuous_wr->header.count;
+ 		payload_count;
  
 -	for (cnt = 0; cnt < payload_count; cnt++) {
-+	for (cnt = 0; cnt < (cam_cmd_i2c_continuous_wr->header.count);
-+		cnt++) {
++	for (cnt = 0; cnt < payload_count;cnt++) {
  		i2c_list->i2c_settings.reg_setting[cnt].reg_addr =
  			cam_cmd_i2c_continuous_wr->reg_addr;
  		i2c_list->i2c_settings.reg_setting[cnt].reg_data =
-@@ -297,7 +297,7 @@
+@@ -297,7 +298,7 @@
  			&buf_addr, &buf_size);
  		if ((rc < 0) || (!buf_addr)) {
  			CAM_ERR(CAM_SENSOR,
@@ -30273,7 +30166,7 @@
  				rc, buf_addr);
  			return -EINVAL;
  		}
-@@ -306,21 +306,20 @@
+@@ -306,21 +307,20 @@
  			(void *)buf_addr, buf_size, io_cfg->offsets[0]);
  		if (io_cfg->offsets[0] >= buf_size) {
  			CAM_ERR(CAM_SENSOR,
@@ -30297,7 +30190,7 @@
  	return rc;
  }
  
-@@ -343,7 +342,7 @@
+@@ -343,7 +343,7 @@
  			&buf_addr, &buf_size);
  		if ((rc < 0) || (!buf_addr)) {
  			CAM_ERR(CAM_SENSOR,
@@ -30306,7 +30199,7 @@
  				rc, buf_addr);
  			return -EINVAL;
  		}
-@@ -352,9 +351,8 @@
+@@ -352,9 +352,8 @@
  			(void *)buf_addr, buf_size, io_cfg->offsets[0]);
  		if (io_cfg->offsets[0] >= buf_size) {
  			CAM_ERR(CAM_SENSOR,
@@ -30317,7 +30210,7 @@
  			return -EINVAL;
  		}
  
-@@ -363,25 +361,24 @@
+@@ -363,25 +362,24 @@
  
  		if (target_size < sizeof(uint64_t)) {
  			CAM_ERR(CAM_SENSOR,
@@ -30346,7 +30239,7 @@
  	return rc;
  }
  
-@@ -391,13 +388,13 @@
+@@ -391,13 +389,13 @@
  	uint16_t *cmd_length_in_bytes,
  	int32_t *offset,
  	struct list_head **list,
@@ -30362,7 +30255,7 @@
  	if ((i2c_list == NULL) ||
  		(i2c_list->i2c_settings.reg_setting == NULL)) {
  		CAM_ERR(CAM_SENSOR,
-@@ -412,16 +409,17 @@
+@@ -412,16 +410,17 @@
  	} else {
  		*cmd_length_in_bytes = sizeof(struct i2c_rdwr_header) +
  			(sizeof(struct cam_cmd_read) *
@@ -30383,7 +30276,7 @@
  			i2c_list->i2c_settings.reg_setting[cnt].reg_addr =
  				cmd_i2c_random_rd->data_read[cnt].reg_data;
  		}
-@@ -544,7 +542,7 @@
+@@ -544,7 +543,7 @@
  		uint32_t                  byte_cnt = 0;
  		uint32_t                  j = 0;
  		struct list_head          *list = NULL;
@@ -30392,7 +30285,7 @@
  		/*
  		 * It is not expected the same settings to
  		 * be spread across multiple cmd buffers
-@@ -569,7 +567,6 @@
+@@ -569,7 +568,6 @@
  			(cmd_desc[i].offset >
  			(len_of_buff - sizeof(struct common_header)))) {
  			CAM_ERR(CAM_SENSOR, "buffer provided too small");
@@ -30400,7 +30293,7 @@
  			return -EINVAL;
  		}
  		cmd_buf = (uint32_t *)generic_ptr;
-@@ -578,7 +575,6 @@
+@@ -578,7 +576,6 @@
  		remain_len -= cmd_desc[i].offset;
  		if (remain_len < cmd_desc[i].length) {
  			CAM_ERR(CAM_SENSOR, "buffer provided too small");
@@ -30408,7 +30301,7 @@
  			return -EINVAL;
  		}
  
-@@ -597,7 +593,6 @@
+@@ -597,7 +594,6 @@
  				struct cam_cmd_i2c_random_wr
  					*cam_cmd_i2c_random_wr =
  					(struct cam_cmd_i2c_random_wr *)cmd_buf;
@@ -30416,7 +30309,7 @@
  
  				if ((remain_len - byte_cnt) <
  					sizeof(struct cam_cmd_i2c_random_wr)) {
-@@ -608,7 +603,7 @@
+@@ -608,7 +604,7 @@
  				}
  				tot_size = sizeof(struct i2c_rdwr_header) +
  					(sizeof(struct i2c_random_wr_payload) *
@@ -30425,7 +30318,7 @@
  
  				if (tot_size > (remain_len - byte_cnt)) {
  					CAM_ERR(CAM_SENSOR,
-@@ -620,7 +615,7 @@
+@@ -620,7 +616,7 @@
  				rc = cam_sensor_handle_random_write(
  					cam_cmd_i2c_random_wr,
  					i2c_reg_settings,
@@ -30434,7 +30327,7 @@
  				if (rc < 0) {
  					CAM_ERR(CAM_SENSOR,
  					"Failed in random write %d", rc);
-@@ -639,7 +634,6 @@
+@@ -639,7 +635,6 @@
  				*cam_cmd_i2c_continuous_wr =
  				(struct cam_cmd_i2c_continuous_wr *)
  				cmd_buf;
@@ -30442,7 +30335,7 @@
  
  				if ((remain_len - byte_cnt) <
  				sizeof(struct cam_cmd_i2c_continuous_wr)) {
-@@ -652,7 +646,7 @@
+@@ -652,7 +647,7 @@
  				tot_size = sizeof(struct i2c_rdwr_header) +
  				sizeof(cam_cmd_i2c_continuous_wr->reg_addr) +
  				(sizeof(struct cam_cmd_read) *
@@ -30451,7 +30344,7 @@
  
  				if (tot_size > (remain_len - byte_cnt)) {
  					CAM_ERR(CAM_SENSOR,
-@@ -664,7 +658,7 @@
+@@ -664,7 +659,7 @@
  				rc = cam_sensor_handle_continuous_write(
  					cam_cmd_i2c_continuous_wr,
  					i2c_reg_settings,
@@ -30460,7 +30353,7 @@
  				if (rc < 0) {
  					CAM_ERR(CAM_SENSOR,
  					"Failed in continuous write %d", rc);
-@@ -746,7 +740,6 @@
+@@ -746,7 +741,6 @@
  				uint16_t cmd_length_in_bytes   = 0;
  				struct cam_cmd_i2c_random_rd *i2c_random_rd =
  				(struct cam_cmd_i2c_random_rd *)cmd_buf;
@@ -30468,7 +30361,7 @@
  
  				if (remain_len - byte_cnt <
  					sizeof(struct cam_cmd_i2c_random_rd)) {
-@@ -758,11 +751,11 @@
+@@ -758,11 +752,11 @@
  
  				tot_size = sizeof(struct i2c_rdwr_header) +
  					(sizeof(struct cam_cmd_read) *
@@ -30482,7 +30375,7 @@
  						tot_size, remain_len, byte_cnt);
  					rc = -EINVAL;
  					goto end;
-@@ -772,7 +765,7 @@
+@@ -772,7 +766,7 @@
  					i2c_random_rd,
  					i2c_reg_settings,
  					&cmd_length_in_bytes, &j, &list,
@@ -30491,7 +30384,7 @@
  				if (rc < 0) {
  					CAM_ERR(CAM_SENSOR,
  					"Failed in random read %d", rc);
-@@ -803,7 +796,7 @@
+@@ -803,7 +797,7 @@
  
  				if (tot_size > (remain_len - byte_cnt)) {
  					CAM_ERR(CAM_SENSOR,
@@ -30500,7 +30393,7 @@
  						tot_size, remain_len, byte_cnt);
  					rc = -EINVAL;
  					goto end;
-@@ -836,7 +829,7 @@
+@@ -836,7 +830,7 @@
  		cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
  	}
  	return rc;
@@ -30509,7 +30402,7 @@
  end:
  	cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
  	return rc;
-@@ -1271,12 +1264,12 @@
+@@ -1271,12 +1265,12 @@
  	struct gpio *gpio_tbl = NULL;
  
  	if (!gpio_conf) {
@@ -30524,7 +30417,7 @@
  		return false;
  	}
  
-@@ -1292,8 +1285,13 @@
+@@ -1292,8 +1286,13 @@
  	rc = cam_res_mgr_util_check_if_gpio_is_shared(
  		gpio_tbl, size);
  	if (!rc) {
@@ -30539,7 +30432,7 @@
  			soc_info->dev_name);
  		return false;
  	}
-@@ -1330,35 +1328,23 @@
+@@ -1330,35 +1329,23 @@
  	int32_t rc = 0, tot_size = 0, last_cmd_type = 0;
  	int32_t i = 0, pwr_up = 0, pwr_down = 0;
  	struct cam_sensor_power_setting *pwr_settings;
@@ -30582,7 +30475,7 @@
  
  	power_info->power_down_setting_size = 0;
  	power_info->power_down_setting =
-@@ -1368,8 +1354,7 @@
+@@ -1368,8 +1355,7 @@
  		kfree(power_info->power_setting);
  		power_info->power_setting = NULL;
  		power_info->power_setting_size = 0;
@@ -30592,7 +30485,7 @@
  	}
  
  	while (tot_size < cmd_length) {
-@@ -1379,37 +1364,37 @@
+@@ -1379,37 +1365,37 @@
  		}
  		if (cmm_hdr->cmd_type ==
  			CAMERA_SENSOR_CMD_TYPE_PWR_UP) {
@@ -30639,7 +30532,7 @@
  				power_info->power_setting[pwr_up].delay = 0;
  				if (i) {
  					scr = scr +
-@@ -1485,40 +1470,40 @@
+@@ -1485,40 +1471,40 @@
  			cmm_hdr = (struct common_header *)ptr;
  		} else if (cmm_hdr->cmd_type ==
  			CAMERA_SENSOR_CMD_TYPE_PWR_DOWN) {
@@ -30689,7 +30582,7 @@
  				power_info->power_down_setting[pwr_down].delay
  					= 0;
  				if (i) {
-@@ -1553,7 +1538,7 @@
+@@ -1553,7 +1539,7 @@
  		}
  	}
  
@@ -30698,7 +30591,7 @@
  free_power_settings:
  	kfree(power_info->power_down_setting);
  	kfree(power_info->power_setting);
-@@ -1561,9 +1546,6 @@
+@@ -1561,9 +1547,6 @@
  	power_info->power_setting = NULL;
  	power_info->power_down_setting_size = 0;
  	power_info->power_setting_size = 0;
@@ -30708,7 +30601,7 @@
  	return rc;
  }
  
-@@ -1608,6 +1590,24 @@
+@@ -1608,6 +1591,24 @@
  			ps[i].seq_type = SENSOR_VANA;
  		} else if (!strcmp(seq_name, "cam_vana1")) {
  			ps[i].seq_type = SENSOR_VANA1;
@@ -30733,7 +30626,7 @@
  		} else if (!strcmp(seq_name, "cam_clk")) {
  			ps[i].seq_type = SENSOR_MCLK;
  		} else {
-@@ -1666,6 +1666,9 @@
+@@ -1666,6 +1667,9 @@
  
  	for (c = 0; c < count; c++) {
  		power_info->power_down_setting[c] = ps[end];
@@ -30743,7 +30636,7 @@
  		end--;
  	}
  	return rc;
-@@ -1902,6 +1905,48 @@
+@@ -1902,6 +1906,48 @@
  		rc = 0;
  	}
  
@@ -30792,7 +30685,7 @@
  	return rc;
  
  free_gpio_info:
-@@ -2023,6 +2068,10 @@
+@@ -2023,6 +2069,10 @@
  
  				ps->data[0] =
  					soc_info->rgltr[j];
@@ -30803,7 +30696,7 @@
  			}
  		}
  	}
-@@ -2033,7 +2082,7 @@
+@@ -2033,7 +2083,7 @@
  int cam_sensor_core_power_up(struct cam_sensor_power_ctrl_t *ctrl,
  		struct cam_hw_soc_info *soc_info)
  {
@@ -30812,7 +30705,7 @@
  	int32_t vreg_idx = -1;
  	struct cam_sensor_power_setting *power_setting = NULL;
  	struct msm_camera_gpio_num_info *gpio_num_info = NULL;
-@@ -2086,6 +2135,21 @@
+@@ -2086,6 +2136,21 @@
  			return -EINVAL;
  		}
  
@@ -30834,7 +30727,7 @@
  		CAM_DBG(CAM_SENSOR, "seq_type %d", power_setting->seq_type);
  
  		switch (power_setting->seq_type) {
-@@ -2102,6 +2166,11 @@
+@@ -2102,6 +2167,11 @@
  					CAM_DBG(CAM_SENSOR,
  						"Enable cam_clk: %d", j);
  
@@ -30846,7 +30739,7 @@
  					if (IS_ERR_OR_NULL(
  						soc_info->rgltr[j])) {
  						rc = PTR_ERR(
-@@ -2136,13 +2205,11 @@
+@@ -2136,13 +2206,11 @@
  					power_setting->config_val;
  
  			for (j = 0; j < soc_info->num_clk; j++) {
@@ -30864,7 +30757,7 @@
  			}
  
  			if (rc < 0) {
-@@ -2154,6 +2221,8 @@
+@@ -2154,6 +2222,8 @@
  		case SENSOR_STANDBY:
  		case SENSOR_CUSTOM_GPIO1:
  		case SENSOR_CUSTOM_GPIO2:
@@ -30873,7 +30766,7 @@
  			if (no_gpio) {
  				CAM_ERR(CAM_SENSOR, "request gpio failed");
  				goto power_up_failed;
-@@ -2184,6 +2253,7 @@
+@@ -2184,6 +2254,7 @@
  		case SENSOR_VAF_PWDM:
  		case SENSOR_CUSTOM_REG1:
  		case SENSOR_CUSTOM_REG2:
@@ -30881,7 +30774,7 @@
  			if (power_setting->seq_val == INVALID_VREG)
  				break;
  
-@@ -2193,10 +2263,14 @@
+@@ -2193,10 +2264,14 @@
  					CAM_VREG_MAX);
  				goto power_up_failed;
  			}
@@ -30896,7 +30789,7 @@
  				if (IS_ERR_OR_NULL(
  					soc_info->rgltr[vreg_idx])) {
  					rc = PTR_ERR(soc_info->rgltr[vreg_idx]);
-@@ -2262,7 +2336,8 @@
+@@ -2262,7 +2337,8 @@
  		switch (power_setting->seq_type) {
  		case SENSOR_MCLK:
  			for (i = soc_info->num_clk - 1; i >= 0; i--) {
@@ -30906,7 +30799,7 @@
  			}
  			ret = cam_config_mclk_reg(ctrl, soc_info, index);
  			if (ret < 0) {
-@@ -2275,6 +2350,8 @@
+@@ -2275,6 +2351,8 @@
  		case SENSOR_STANDBY:
  		case SENSOR_CUSTOM_GPIO1:
  		case SENSOR_CUSTOM_GPIO2:
@@ -30915,7 +30808,7 @@
  			if (!gpio_num_info)
  				continue;
  			if (!gpio_num_info->valid
-@@ -2296,7 +2373,7 @@
+@@ -2296,7 +2374,7 @@
  				CAM_DBG(CAM_SENSOR, "Disable Regulator");
  				vreg_idx = power_setting->seq_val;
  
@@ -30924,7 +30817,7 @@
  					soc_info->rgltr[vreg_idx],
  					soc_info->rgltr_name[vreg_idx],
  					soc_info->rgltr_min_volt[vreg_idx],
-@@ -2304,7 +2381,7 @@
+@@ -2304,7 +2382,7 @@
  					soc_info->rgltr_op_mode[vreg_idx],
  					soc_info->rgltr_delay[vreg_idx]);
  
@@ -30933,7 +30826,7 @@
  					CAM_ERR(CAM_SENSOR,
  					"Fail to disalbe reg: %s",
  					soc_info->rgltr_name[vreg_idx]);
-@@ -2318,6 +2395,8 @@
+@@ -2318,6 +2396,8 @@
  				power_setting->data[0] =
  						soc_info->rgltr[vreg_idx];
  
@@ -30942,7 +30835,7 @@
  			} else {
  				CAM_ERR(CAM_SENSOR, "seq_val:%d > num_vreg: %d",
  					power_setting->seq_val, num_vreg);
-@@ -2419,7 +2498,8 @@
+@@ -2419,7 +2499,8 @@
  		switch (pd->seq_type) {
  		case SENSOR_MCLK:
  			for (i = soc_info->num_clk - 1; i >= 0; i--) {
@@ -30952,7 +30845,7 @@
  			}
  
  			ret = cam_config_mclk_reg(ctrl, soc_info, index);
-@@ -2433,14 +2513,196 @@
+@@ -2433,14 +2514,196 @@
  		case SENSOR_STANDBY:
  		case SENSOR_CUSTOM_GPIO1:
  		case SENSOR_CUSTOM_GPIO2:
@@ -31151,7 +31044,7 @@
  			cam_res_mgr_gpio_set_value(
  				gpio_num_info->gpio_num
  				[pd->seq_type],
-@@ -2465,7 +2727,7 @@
+@@ -2465,7 +2728,7 @@
  				if (pd->seq_val < num_vreg) {
  					CAM_DBG(CAM_SENSOR,
  						"Disable Regulator");
@@ -31160,7 +31053,7 @@
  					soc_info->rgltr[ps->seq_val],
  					soc_info->rgltr_name[ps->seq_val],
  					soc_info->rgltr_min_volt[ps->seq_val],
-@@ -2487,6 +2749,9 @@
+@@ -2487,6 +2750,9 @@
  					}
  					ps->data[0] =
  						soc_info->rgltr[ps->seq_val];
@@ -31170,7 +31063,7 @@
  				} else {
  					CAM_ERR(CAM_SENSOR,
  						"seq_val:%d > num_vreg: %d",
-@@ -2531,3 +2796,4 @@
+@@ -2531,3 +2797,4 @@
  
  	return 0;
  }
@@ -31869,7 +31762,7 @@
  
  	if (IS_ERR_OR_NULL(buf)) {
  		rc = PTR_ERR(buf);
-@@ -2030,49 +2024,87 @@
+@@ -2030,49 +2024,88 @@
  	if (iommu_cb_set.map_profile_enable)
  		CAM_GET_TIMESTAMP(ts1);
  
@@ -31930,10 +31823,11 @@
 +		size = iommu_map_sg(domain, iova, table->sgl, table->orig_nents,
 +				prot, GFP_KERNEL);
 +
-+		if (size < 0) {
++		/* 6.12: ssize_t, a negative errno on failure (5.4: 0) */
++		if ((ssize_t)size <= 0) {
 +			CAM_ERR(CAM_SMMU, "IOMMU mapping failed");
 +			rc = cam_smmu_free_iova(iova,
-+				size, iommu_cb_set.cb_info[idx].handle);
++				*len_ptr, iommu_cb_set.cb_info[idx].handle);
 +			if (rc)
 +				CAM_ERR(CAM_SMMU, "IOVA free failed");
 +			rc = -ENOMEM;
@@ -31990,7 +31884,7 @@
  
  	if (iommu_cb_set.map_profile_enable) {
  		CAM_GET_TIMESTAMP(ts2);
-@@ -2081,24 +2113,26 @@
+@@ -2081,24 +2114,26 @@
  			*len_ptr, microsec);
  	}
  
@@ -32030,7 +31924,7 @@
  	}
  
  	(*mapping_info)->buf = buf;
-@@ -2115,24 +2149,34 @@
+@@ -2115,24 +2150,34 @@
  		kfree(*mapping_info);
  		*mapping_info = NULL;
  		rc = -ENOSPC;
@@ -32074,7 +31968,7 @@
  err_out:
  	return rc;
  }
-@@ -2141,10 +2185,14 @@
+@@ -2141,10 +2186,14 @@
  static int cam_smmu_map_buffer_and_add_to_list(int idx, int ion_fd,
  	bool dis_delayed_unmap, enum dma_data_direction dma_dir,
  	dma_addr_t *paddr_ptr, size_t *len_ptr,
@@ -32090,7 +31984,7 @@
  
  	rc = cam_smmu_map_buffer_validate(buf, idx, dma_dir, paddr_ptr, len_ptr,
  		region_id, dis_delayed_unmap, &mapping_info);
-@@ -2155,15 +2203,12 @@
+@@ -2155,15 +2204,12 @@
  	}
  
  	mapping_info->ion_fd = ion_fd;
@@ -32106,7 +32000,7 @@
  	cam_smmu_update_monitor_array(&iommu_cb_set.cb_info[idx], true,
  		mapping_info);
  
-@@ -2187,15 +2232,11 @@
+@@ -2187,15 +2233,11 @@
  	}
  
  	mapping_info->ion_fd = -1;
@@ -32122,7 +32016,7 @@
  	cam_smmu_update_monitor_array(&iommu_cb_set.cb_info[idx], true,
  		mapping_info);
  
-@@ -2207,8 +2248,9 @@
+@@ -2207,8 +2249,9 @@
  	struct cam_dma_buff_info *mapping_info,
  	int idx)
  {
@@ -32134,7 +32028,7 @@
  	struct timespec64 ts1, ts2;
  	long microsec = 0;
  
-@@ -2228,23 +2270,53 @@
+@@ -2228,23 +2271,53 @@
  		mapping_info);
  
  	CAM_DBG(CAM_SMMU,
@@ -32197,7 +32091,7 @@
  
  	if (iommu_cb_set.map_profile_enable) {
  		CAM_GET_TIMESTAMP(ts2);
-@@ -2263,17 +2335,14 @@
+@@ -2263,17 +2336,14 @@
  }
  
  static enum cam_smmu_buf_state cam_smmu_check_fd_in_list(int idx,
@@ -32217,7 +32111,7 @@
  			*paddr_ptr = mapping->paddr;
  			*len_ptr = mapping->len;
  			*ts_mapping = &mapping->ts;
-@@ -2285,17 +2354,14 @@
+@@ -2285,17 +2355,14 @@
  }
  
  static enum cam_smmu_buf_state cam_smmu_user_reuse_fd_in_list(int idx,
@@ -32237,7 +32131,7 @@
  			*paddr_ptr = mapping->paddr;
  			*len_ptr = mapping->len;
  			*ts_mapping = &mapping->ts;
-@@ -2325,18 +2391,15 @@
+@@ -2325,18 +2392,15 @@
  }
  
  static enum cam_smmu_buf_state cam_smmu_check_secure_fd_in_list(int idx,
@@ -32259,7 +32153,7 @@
  			*paddr_ptr = mapping->paddr;
  			*len_ptr = mapping->len;
  			mapping->ref_count++;
-@@ -2348,17 +2411,14 @@
+@@ -2348,17 +2412,14 @@
  }
  
  static enum cam_smmu_buf_state cam_smmu_validate_secure_fd_in_list(int idx,
@@ -32279,7 +32173,7 @@
  			*paddr_ptr = mapping->paddr;
  			*len_ptr = mapping->len;
  			return CAM_SMMU_BUFF_EXIST;
-@@ -2501,11 +2561,11 @@
+@@ -2501,11 +2562,11 @@
  	if (iommu_cb_set.force_cache_allocs)
  		iommu_dir |= IOMMU_CACHE;
  
@@ -32294,7 +32188,7 @@
  		CAM_ERR(CAM_SMMU, "iommu_map_sg() failed");
  		goto err_iommu_map;
  	}
-@@ -2518,7 +2578,6 @@
+@@ -2518,7 +2579,6 @@
  	}
  
  	mapping_info->ion_fd = 0xDEADBEEF;
@@ -32302,7 +32196,7 @@
  	mapping_info->buf = NULL;
  	mapping_info->attach = NULL;
  	mapping_info->table = table;
-@@ -2758,9 +2817,10 @@
+@@ -2758,9 +2818,10 @@
  
  static int cam_smmu_map_stage2_buffer_and_add_to_list(int idx, int ion_fd,
  		 enum dma_data_direction dma_dir, dma_addr_t *paddr_ptr,
@@ -32314,7 +32208,7 @@
  	struct dma_buf_attachment *attach = NULL;
  	struct sg_table *table = NULL;
  	struct cam_sec_buff_info *mapping_info;
-@@ -2769,9 +2829,18 @@
+@@ -2769,9 +2830,18 @@
  	*paddr_ptr = (dma_addr_t)NULL;
  	*len_ptr = (size_t)0;
  
@@ -32334,7 +32228,7 @@
  	 * address.
  	 */
  	attach = dma_buf_attach(dmabuf, iommu_cb_set.cb_info[idx].dev);
-@@ -2780,12 +2849,12 @@
+@@ -2780,12 +2850,12 @@
  			"Error: dma buf attach failed, idx=%d, ion_fd=%d",
  			idx, ion_fd);
  		rc = PTR_ERR(attach);
@@ -32349,7 +32243,7 @@
  	if (IS_ERR_OR_NULL(table)) {
  		CAM_ERR(CAM_SMMU, "Error: dma buf map attachment failed");
  		rc = PTR_ERR(table);
-@@ -2804,7 +2873,6 @@
+@@ -2804,7 +2874,6 @@
  	}
  
  	mapping_info->ion_fd = ion_fd;
@@ -32357,7 +32251,7 @@
  	mapping_info->paddr = *paddr_ptr;
  	mapping_info->len = *len_ptr;
  	mapping_info->dir = dma_dir;
-@@ -2813,8 +2881,8 @@
+@@ -2813,8 +2882,8 @@
  	mapping_info->attach = attach;
  	mapping_info->table = table;
  
@@ -32368,7 +32262,7 @@
  			(void *)iommu_cb_set.cb_info[idx].dev,
  			(void *)*paddr_ptr, (unsigned int)*len_ptr);
  
-@@ -2824,17 +2892,18 @@
+@@ -2824,17 +2893,18 @@
  	return 0;
  
  err_unmap_sg:
@@ -32390,7 +32284,7 @@
  {
  	int idx, rc;
  	enum dma_data_direction dma_dir;
-@@ -2883,7 +2952,7 @@
+@@ -2883,7 +2953,7 @@
  		goto get_addr_end;
  	}
  
@@ -32399,7 +32293,7 @@
  			len_ptr);
  	if (buf_state == CAM_SMMU_BUFF_EXIST) {
  		CAM_DBG(CAM_SMMU,
-@@ -2893,7 +2962,7 @@
+@@ -2893,7 +2963,7 @@
  		goto get_addr_end;
  	}
  	rc = cam_smmu_map_stage2_buffer_and_add_to_list(idx, ion_fd, dma_dir,
@@ -32408,7 +32302,7 @@
  	if (rc < 0) {
  		CAM_ERR(CAM_SMMU,
  			"Error: mapping or add list fail, idx=%d, handle=%d, fd=%d, rc=%d",
-@@ -2926,22 +2995,22 @@
+@@ -2926,22 +2996,22 @@
  	mapping_info->attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
  
  	/* iommu buffer clean up */
@@ -32435,7 +32329,7 @@
  {
  	int idx, rc;
  	struct cam_sec_buff_info *mapping_info;
-@@ -2973,7 +3042,7 @@
+@@ -2973,7 +3043,7 @@
  	}
  
  	/* based on ion fd and index, we can find mapping info of buffer */
@@ -32444,7 +32338,7 @@
  	if (!mapping_info) {
  		CAM_ERR(CAM_SMMU,
  			"Error: Invalid params! idx = %d, fd = %d",
-@@ -3047,7 +3116,7 @@
+@@ -3047,7 +3117,7 @@
  int cam_smmu_map_user_iova(int handle, int ion_fd, bool dis_delayed_unmap,
  	enum cam_smmu_map_dir dir, dma_addr_t *paddr_ptr,
  	size_t *len_ptr, enum cam_smmu_region_id region_id,
@@ -32453,7 +32347,7 @@
  {
  	int idx, rc = 0;
  	struct timespec64 *ts = NULL;
-@@ -3088,7 +3157,7 @@
+@@ -3088,7 +3158,7 @@
  		goto get_addr_end;
  	}
  
@@ -32462,7 +32356,7 @@
  		len_ptr, &ts);
  	if (buf_state == CAM_SMMU_BUFF_EXIST) {
  		uint64_t ms = 0, tmp = 0, hrs = 0, min = 0, sec = 0;
-@@ -3101,7 +3170,7 @@
+@@ -3101,7 +3171,7 @@
  			hrs = do_div(tmp, 24);
  		}
  		CAM_ERR(CAM_SMMU,
@@ -32471,7 +32365,7 @@
  			ion_fd, hrs, min, sec, ms,
  			iommu_cb_set.cb_info[idx].name[0],
  			idx, handle, *len_ptr);
-@@ -3111,7 +3180,7 @@
+@@ -3111,7 +3181,7 @@
  
  	rc = cam_smmu_map_buffer_and_add_to_list(idx, ion_fd,
  		dis_delayed_unmap, dma_dir, paddr_ptr, len_ptr,
@@ -32480,7 +32374,7 @@
  	if (rc < 0) {
  		CAM_ERR(CAM_SMMU,
  			"mapping or add list fail cb:%s idx=%d, fd=%d, region=%d, rc=%d",
-@@ -3186,7 +3255,7 @@
+@@ -3186,7 +3256,7 @@
  }
  EXPORT_SYMBOL(cam_smmu_map_kernel_iova);
  
@@ -32489,7 +32383,7 @@
  	dma_addr_t *paddr_ptr, size_t *len_ptr)
  {
  	int idx, rc = 0;
-@@ -3230,7 +3299,7 @@
+@@ -3230,7 +3300,7 @@
  		goto get_addr_end;
  	}
  
@@ -32498,7 +32392,7 @@
  		len_ptr, &ts);
  	if (buf_state == CAM_SMMU_BUFF_NOT_EXIST) {
  		CAM_ERR(CAM_SMMU, "ion_fd:%d not in the mapped list", ion_fd);
-@@ -3245,7 +3314,7 @@
+@@ -3245,7 +3315,7 @@
  }
  EXPORT_SYMBOL(cam_smmu_get_iova);
  
@@ -32507,7 +32401,7 @@
  	dma_addr_t *paddr_ptr, size_t *len_ptr)
  {
  	int idx, rc = 0;
-@@ -3290,7 +3359,6 @@
+@@ -3290,7 +3360,6 @@
  
  	buf_state = cam_smmu_validate_secure_fd_in_list(idx,
  		ion_fd,
@@ -32515,7 +32409,7 @@
  		paddr_ptr,
  		len_ptr);
  
-@@ -3328,7 +3396,7 @@
+@@ -3328,7 +3397,7 @@
  }
  
  int cam_smmu_unmap_user_iova(int handle,
@@ -32524,7 +32418,7 @@
  {
  	int idx, rc;
  	struct cam_dma_buff_info *mapping_info;
-@@ -3357,7 +3425,7 @@
+@@ -3357,7 +3426,7 @@
  	}
  
  	/* Based on ion_fd & index, we can find mapping info of buffer */
@@ -32533,7 +32427,7 @@
  
  	if (!mapping_info) {
  		CAM_ERR(CAM_SMMU,
-@@ -3442,7 +3510,7 @@
+@@ -3442,7 +3511,7 @@
  EXPORT_SYMBOL(cam_smmu_unmap_kernel_iova);
  
  
@@ -32542,7 +32436,7 @@
  {
  	int idx;
  	int rc = 0;
-@@ -3472,7 +3540,7 @@
+@@ -3472,7 +3541,7 @@
  	}
  
  	/* based on ion fd and index, we can find mapping info of buffer */
@@ -32551,7 +32445,7 @@
  	if (!mapping_info) {
  		CAM_ERR(CAM_SMMU, "Error: Invalid params idx = %d, fd = %d",
  			idx, ion_fd);
-@@ -3565,10 +3633,8 @@
+@@ -3565,10 +3634,8 @@
  
  static void cam_smmu_deinit_cb(struct cam_context_bank_info *cb)
  {
@@ -32563,7 +32457,7 @@
  
  	if (cb->shared_support) {
  		gen_pool_destroy(cb->shared_mem_pool);
-@@ -3592,30 +3658,12 @@
+@@ -3592,30 +3659,12 @@
  	iommu_cb_set.cb_num = 0;
  }
  
@@ -32596,7 +32490,7 @@
  
  	if (!cb || !dev) {
  		CAM_ERR(CAM_SMMU, "Error: invalid input params");
-@@ -3630,19 +3678,28 @@
+@@ -3630,19 +3679,28 @@
  
  	/* Create a pool with 64K granularity for supporting shared memory */
  	if (cb->shared_support) {
@@ -32633,7 +32527,7 @@
  	}
  
  	if (cb->scratch_buf_support) {
-@@ -3660,21 +3717,30 @@
+@@ -3660,21 +3718,30 @@
  
  	/* create a virtual mapping */
  	if (cb->io_support) {
@@ -32674,7 +32568,7 @@
  	} else {
  		CAM_ERR(CAM_SMMU, "Context bank does not have IO region");
  		rc = -ENODEV;
-@@ -3937,11 +4003,11 @@
+@@ -3937,11 +4004,11 @@
  			(cb->discard_iova_len !=
  			cb->io_info.discard_iova_len)) {
  			CAM_ERR(CAM_SMMU,
@@ -32691,7 +32585,7 @@
  			of_node_put(mem_map_node);
  			return -EINVAL;
  		} else if (cb->discard_iova_start && cb->discard_iova_len) {
-@@ -3952,7 +4018,7 @@
+@@ -3952,7 +4019,7 @@
  			(cb->discard_iova_start + cb->discard_iova_len >=
  			cb->io_info.iova_start + cb->io_info.iova_len)) {
  				CAM_ERR(CAM_SMMU,
@@ -32700,7 +32594,7 @@
  				cb->name[0],
  				cb->discard_iova_start,
  				cb->discard_iova_start + cb->discard_iova_len,
-@@ -3963,7 +4029,7 @@
+@@ -3963,7 +4030,7 @@
  			}
  
  			CAM_INFO(CAM_SMMU,
@@ -32709,7 +32603,7 @@
  				cb->name[0],
  				cb->discard_iova_start,
  				cb->discard_iova_start + cb->discard_iova_len,
-@@ -4013,6 +4079,9 @@
+@@ -4013,6 +4080,9 @@
  	cb->num_shared_hdl = of_property_count_strings(dev->of_node,
  		"cam-smmu-label");
  
@@ -32719,7 +32613,7 @@
  	if (cb->num_shared_hdl >
  		CAM_SMMU_SHARED_HDL_MAX) {
  		CAM_ERR(CAM_CDM, "Invalid count of client names count=%d",
-@@ -4082,13 +4151,6 @@
+@@ -4082,13 +4152,6 @@
  			cb->name[0]);
  		goto cb_init_fail;
  	}
@@ -32733,7 +32627,7 @@
  	if (cb->io_support && cb->domain)
  		iommu_set_fault_handler(cb->domain,
  			cam_smmu_iommu_fault_handler,
-@@ -4135,7 +4197,12 @@
+@@ -4135,7 +4198,12 @@
  		iommu_cb_set.dentry, &iommu_cb_set.cb_dump_enable);
  	debugfs_create_bool("map_profile_enable", 0644,
  		iommu_cb_set.dentry, &iommu_cb_set.map_profile_enable);
@@ -32747,7 +32641,7 @@
  end:
  	return rc;
  }
-@@ -4265,7 +4332,6 @@
+@@ -4265,7 +4333,6 @@
  {
  	int rc = 0;
  	struct device *dev = &pdev->dev;
@@ -32755,7 +32649,7 @@
  
  	dev->dma_parms = NULL;
  	CAM_DBG(CAM_SMMU, "Adding SMMU component: %s", pdev->name);
-@@ -4297,11 +4363,7 @@
+@@ -4297,11 +4364,7 @@
  	return rc;
  }
  
@@ -32767,7 +32661,7 @@
  {
  	struct device *dev = &pdev->dev;
  
-@@ -4318,14 +4380,10 @@
+@@ -4318,14 +4381,10 @@
  		component_del(&pdev->dev, &cam_smmu_fw_dev_component_ops);
  	} else {
  		CAM_ERR(CAM_SMMU, "Unrecognized child device: %s", pdev->name);

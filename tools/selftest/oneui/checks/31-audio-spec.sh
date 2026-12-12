@@ -26,9 +26,35 @@ C audio.adaptation "$([ -n "$ad" ] && echo PASS || echo FAIL)" kernel "q6audio-a
 # amp statistics + codec id: values, not only names (fed by callbacks; an unfed node reads 0)
 av=; for a in curr_temperature_0 curr_temperature_1 temperature_max_0 temperature_max_1 excursion_max_0 excursion_max_1; do av="$av $a=$(rd /sys/class/audio/amp/$a)"; done
 C audio.amp_values PASS info "${av# }" "check_codec_id=$(rd /sys/class/audio/codec/check_codec_id)"
-# earjack idle values as the stable value: 5.4 reads state=0 key_state=-1 with nothing plugged, an unfed 6.12 node reads 0 0
-ej=; for a in state key_state headset_state mic_adc l_impedance r_impedance; do ej="$ej $a=$(rd /sys/class/audio/earjack/$a)"; done
-C audio.earjack_values "$([ -e /sys/class/audio/earjack/state ] && echo PASS || echo FAIL)" kernel "${ej# }" "only comparable with the jack empty"
+# Bracket the Samsung reads with the ALSA jack switch state. An all-zero
+# Samsung stub can otherwise look like a real, unplugged jack.
+jack_event=
+for name in /sys/class/input/input*/name; do
+	case "$(rd "$name")" in
+		*" Headset Jack")
+			for ev in "${name%/name}"/event*; do
+				[ -d "$ev" ] && jack_event=/dev/input/${ev##*/}
+			done
+			;;
+	esac
+done
+jack_before=
+[ -n "$jack_event" ] && jack_before=$(getevent -S "$jack_event" 2>/dev/null)
+ej=
+for a in state key_state headset_state mic_adc l_impedance r_impedance; do
+	ej="$ej $a=$(rd "/sys/class/audio/earjack/$a")"
+done
+jack_after=
+[ -n "$jack_event" ] && jack_after=$(getevent -S "$jack_event" 2>/dev/null)
+if [ "$jack_before" != "$jack_after" ] || ! printf '%s\n' "$jack_before" | grep -Eq '^0+$'; then
+	C audio.earjack_values SKIP kernel "unplugged jack unverified" "switch=$jack_before/$jack_after$ej"
+else
+	case "$ej" in
+		" state=0 key_state=-1 headset_state=0 mic_adc=-1 "*) js=PASS ;;
+		*) js=FAIL ;;
+	esac
+	C audio.earjack_values "$js" kernel "idle headset callbacks $js" "$ej"
+fi
 # what the jack input devices can report (switches + headset keys), names instead of a count
 jc=$(getevent -pl 2>/dev/null | sed -n '/name: .*[Jj]ack/,/^add device/p' | grep -oE '(SW|KEY)_[A-Z_]+' | sort -u | tr '\n' ' ')
 setl audio.jack_caps kernel 2 "$jc"

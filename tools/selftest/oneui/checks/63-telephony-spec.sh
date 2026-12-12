@@ -55,9 +55,8 @@ setl thermal.modem_zones kernel 8 "$(cat /sys/class/thermal/thermal_zone*/type 2
 if needroot power.wakeup_modem kernel; then
 	setl power.wakeup_modem kernel 1 "$(cat /sys/class/wakeup/*/name 2>/dev/null | grep -iE 'remoteproc|mss|ipa|glink|qrtr|smp2p|rmnet' | sort -u | tr '\n' ' ')"
 	for d in /sys/class/wakeup/wakeup*; do case "$(rd $d/name)" in *remoteproc-mss*|*4080000*) C power.wakeup_mss_label "$([ "$(lz $d)" = sysfs ] && echo FAIL || echo PASS)" ROM "$(lz $d)" "$(rd $d/name) event_count=$(rd $d/event_count) wakeup_count=$(rd $d/wakeup_count)"; break;; esac; done; fi
-# ---- SoC sleep counters with the modem up (6.12: qcom_stats is built but not loaded, P18:145)
-sl=; for p in /sys/kernel/debug/qcom_stats/cxsd /sys/kernel/debug/qcom_stats/aosd /sys/power/soc_sleep/stats /sys/power/system_sleep/stats; do [ -r $p ] && sl="$sl ${p##*/qcom_stats/}:$(grep -m1 -iE '^count' $p | tr -dc '0-9')"; done
-C power.soc_sleep_stats "$([ -n "$sl" ] && echo PASS || echo FAIL)" kernel "$([ -n "$sl" ] && echo readable || echo absent)" "${sl:- no sleep-stats node (load qcom_stats.ko)}"
+. "${0%/*}/../soc-sleep.sh"
+soc_sleep_check power.soc_sleep_stats "${0%/*}/../modem-sleep"
 # ---- SAR input: grip sensor attrs and input devices
 setl sar.grip_attrs kernel 3 "$(ls /sys/class/sensors/grip_sensor 2>/dev/null | tr '\n' ' ')"
 C sar.grip_inputs "$([ "$(grep -c -E 'Name="grip_(sensor|notifier)"' /proc/bus/input/devices)" = 2 ] && echo PASS || echo FAIL)" kernel "$(grep -oE 'Name="grip_[a-z]+"' /proc/bus/input/devices | tr '\n' ' ')" "country_code=$([ -e /sys/class/sensors/grip_sensor/country_code ] && echo y || echo n)"

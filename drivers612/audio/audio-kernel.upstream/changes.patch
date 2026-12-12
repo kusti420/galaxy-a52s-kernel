@@ -1509,7 +1509,20 @@
  
  	pr_debug("%s: Voice\n", __func__);
  
-@@ -1121,6 +1128,9 @@
+@@ -786,6 +793,12 @@
+ 		__func__, enable, session_id);
+ 
+ 	dtmf_voice_info = &voice_info[get_idx_for_session(session_id)];
++	if (!dtmf_voice_info->capture_substream) {
++		pr_err("%s: no capture stream for session_id %x\n",
++			__func__, session_id);
++		return -EINVAL;
++	}
++
+ 	voc_register_dtmf_rx_detection_cb
+ 		((dtmf_rx_det_cb_fn) dtmf_rx_detected_evt_hdlr,
+ 		(void *) dtmf_voice_info->capture_substream->private_data);
+@@ -1121,6 +1134,9 @@
  					ARRAY_SIZE(msm_voice_controls));
  	snd_soc_add_component_controls(component, msm_voice_rec_config_controls,
  				    ARRAY_SIZE(msm_voice_rec_config_controls));
@@ -2086,6 +2099,38 @@
  				(jack_type == SND_JACK_HEADPHONE)) {
  				jack_type = SND_JACK_LINEOUT;
  				mbhc->force_linein = true;
+@@ -1121,23 +1125,26 @@
+ 
+ 	btn = mbhc->mbhc_cb->map_btn_code_to_num(mbhc->component);
+ 
++	/* Samsung button ladder: each key spans the level pairs of the 5.4 cal */
+ 	switch (btn) {
+ 	case 0:
++	case 1:
+ 		mask = SND_JACK_BTN_0;
+ 		break;
+-	case 1:
++	case 2:
+ 		mask = SND_JACK_BTN_1;
+ 		break;
+-	case 2:
++	case 3:
+ 		mask = SND_JACK_BTN_2;
+ 		break;
+-	case 3:
++	case 4:
+ 		mask = SND_JACK_BTN_3;
+ 		break;
+-	case 4:
++	case 5:
+ 		mask = SND_JACK_BTN_4;
+ 		break;
+-	case 5:
++	case 6:
++	case 7:
+ 		mask = SND_JACK_BTN_5;
+ 		break;
+ 	default:
 --- a/asoc/codecs/wcdcal-hwdep.c
 +++ b/asoc/codecs/wcdcal-hwdep.c
 @@ -9,11 +9,24 @@

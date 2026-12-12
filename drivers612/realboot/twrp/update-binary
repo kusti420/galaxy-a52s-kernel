@@ -407,6 +407,23 @@ check_parts() {
 }
 
 # ------------------------------------------------------------------------------ backup
+# bk_share <set dir>: a set on internal storage is written as root (dirs 2750 root:media_rw), which My Files
+# lists but cannot delete. Give it what Android gives user folders: owner of Download, group media_rw (1023),
+# dirs 2770, files 0660. /cache sets stay root-only. Never deletes.
+bk_share() {
+	case $1 in /sdcard/*|/data/media/*) ;; *) return 0;; esac
+	top=${1%/*}
+	u=$(stat -c %u "${top%/*}/Download" 2>/dev/null)
+	case $u in ''|0|*[!0-9]*) u=1023;; esac
+	chown "$u:1023" "$top" "$1" 2>> "$LOG" && chmod 2770 "$top" "$1" 2>> "$LOG"
+	for f in "$1"/*; do
+		[ -f "$f" ] || continue
+		chown "$u:1023" "$f" 2>> "$LOG"; chmod 0660 "$f" 2>> "$LOG"
+	done
+	log "backup: $1 shared with apps (owner $u, group media_rw)"
+	return 0
+}
+
 do_backup() {
 	BK_DIR=""
 	BK_OK=0
@@ -456,10 +473,11 @@ do_backup() {
 		echo "a52sxq kernel backup, taken by: ${TITLE:-?} ($MODE)"
 		echo "date: $ts"
 		echo "kernel: ${KVER:-unknown}"
-		echo "rom: LineageOS ${LV:-unknown}"
+		case $LV in ichthys-*) echo "rom: IchthysOS ${LV#ichthys-}";; '') echo "rom: unknown";; *) echo "rom: LineageOS $LV";; esac
 		echo "bootloader: $BL"
 		echo "restore: Odin AP tar with these 3 images, or TWRP Install Image (boot, vendor_boot, dtbo)"
 	} > "$d/info.txt"
+	bk_share "$d"
 	sync
 	BK_OK=1
 }
@@ -1197,6 +1215,7 @@ do_backup_ak() {
 				echo "restore: the restore zip (*.img.a52pack = the image without its zero blocks; a52boot unpack)"
 			fi
 		} > "$d/info.txt"
+		bk_share "$d"
 		sync
 		[ -n "$why" ] && log "backup: places skipped: ${why#; }"
 		BK_DIR=$d

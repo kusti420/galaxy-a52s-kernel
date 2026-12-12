@@ -4,6 +4,21 @@
   mtppin.py info  <busnum> <devnum>   open only the MTP device at that bus/devnum, print serial, model,
                                       storage list; exit 0 = session opened, 2 = not found, 3 = open failed
 
+For an opt-in transfer to a single internal store, run:
+  mtppin_transfer.py BUS DEV EXPECTED_SERIAL SOURCE [--output-dir DIRECTORY]
+It verifies the USB and MTP serials, performs a SHA-256 round trip and removes its private folder.
+When Android supplies an independent MTP ID, pass --android-mtp-id-file PRIVATEFILE. Use the
+pinned handset's ADB session to read its serving MTP package's mtp-cfg preference. The private
+file contains the physical USB serial on the first line and the exact 32-hex mtp-id on the second.
+
+For an adb-only baseline, keep USB debugging enabled through the mtp,adb test. A dedicated host
+ADB server started with --one-device SERIAL and its own port recovered the white handset after USB
+re-enumeration. If that server loses the transport, restart only that server with the same pin,
+check ro.serialno again, use the handset's svc usb setFunctions to restore the baseline, and verify
+the original USB state and settings after re-enumeration. An adb-launched background watchdog left
+only its stop marker in three runs. Its exit reason was not captured. Verify each temporary folder's
+absence on the pinned handset; an independently tested return path is needed for an adb-free mode.
+
 mtp-detect opens EVERY MTP device on the bus; this uses libmtp's raw-device API and opens only the raw
 device whose bus_location/devnum equal the pinned phone's sysfs busnum/devnum.
 """

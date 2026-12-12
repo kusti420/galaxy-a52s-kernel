@@ -276,6 +276,15 @@ resub("cam_sensor_module/cam_ois/cam_ois_mcu_stm32g.c", r"^(\t+)(kstrtol\([^;]*\
 edit("cam_req_mgr/cam_mem_mgr.c", [("\tif (dmabuf_flag & ION_FLAG_CACHED) {\n\t\tswitch (cmd->mem_cache_ops) {",
      "\tif (1) { /* 6.12: see port612.py */\n\t\tswitch (cmd->mem_cache_ops) {")])
 
+# CAM_REQ_MGR_CACHE_OPS on >= 6.1: INV invalidated nothing, CLEAN_INV invalidated before it cleaned
+edit("cam_req_mgr/cam_mem_mgr.c", [('\trc = dma_buf_begin_cpu_access(tbl.bufq[idx].dma_buf,\n\t\t(cmd->mem_cache_ops == CAM_MEM_CLEAN_INV_CACHE) ?\n\t\tDMA_BIDIRECTIONAL : DMA_TO_DEVICE);\n\tif (rc) {\n\t\tCAM_ERR(CAM_MEM, "dma begin access failed rc=%d", rc);\n\t\tgoto end;\n\t}\n\n\trc = dma_buf_end_cpu_access(tbl.bufq[idx].dma_buf,\n\t\tcache_dir);\n\tif (rc) {\n\t\tCAM_ERR(CAM_MEM, "dma end access failed rc=%d", rc);\n\t\tgoto end;\n\t}\n',
+     '\t/*\n\t * a52sxq 6.12: arm64 sync_for_device only cleans since 6.1 (5.4 also\n\t * invalidated for DMA_FROM_DEVICE), so begin(TO_DEVICE) +\n\t * end(FROM_DEVICE) invalidated nothing: the CPU read statistics and\n\t * images from stale lines. 5.4 hid it behind dma-coherent-hint-cached,\n\t * which 6.12 does not implement. Clean with a TO_DEVICE pair,\n\t * invalidate with a FROM_DEVICE pair, in that order.\n\t */\n\tif (cache_dir != DMA_FROM_DEVICE) {\n\t\trc = cam_mem_util_sync_dma_buf(tbl.bufq[idx].dma_buf,\n\t\t\tDMA_TO_DEVICE);\n\t\tif (rc)\n\t\t\tgoto end;\n\t}\n\tif (cache_dir != DMA_TO_DEVICE)\n\t\trc = cam_mem_util_sync_dma_buf(tbl.bufq[idx].dma_buf,\n\t\t\tDMA_FROM_DEVICE);\n'),
+    ('int cam_mem_mgr_cache_ops(struct cam_mem_cache_ops_cmd *cmd)\n{',
+     'static int cam_mem_util_sync_dma_buf(struct dma_buf *dmabuf,\n\tenum dma_data_direction dir)\n{\n\tint rc;\n\n\trc = dma_buf_begin_cpu_access(dmabuf, dir);\n\tif (rc) {\n\t\tCAM_ERR(CAM_MEM, "dma begin access failed rc=%d", rc);\n\t\treturn rc;\n\t}\n\n\trc = dma_buf_end_cpu_access(dmabuf, dir);\n\tif (rc)\n\t\tCAM_ERR(CAM_MEM, "dma end access failed rc=%d", rc);\n\n\treturn rc;\n}\n\nint cam_mem_mgr_cache_ops(struct cam_mem_cache_ops_cmd *cmd)\n{')])
+# cam_smmu shared region: iommu_map_sg() returns a negative errno in a size_t
+edit("cam_smmu/cam_smmu_api.c", [('\t\tif (size < 0) {\n\t\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n\t\t\trc = cam_smmu_free_iova(iova,\n\t\t\t\tsize, iommu_cb_set',
+     '\t\t/* 6.12: ssize_t, a negative errno on failure (5.4: 0) */\n\t\tif ((ssize_t)size <= 0) {\n\t\t\tCAM_ERR(CAM_SMMU, "IOMMU mapping failed");\n\t\t\trc = cam_smmu_free_iova(iova,\n\t\t\t\t*len_ptr, iommu_cb_set')])
+
 # GPIO request/free balance (2026-11-24, white cable oops after ~25 camera sessions): 6.12 gpiod_free() does
 # module_put(gdev->owner) + gpio_device_put() even for a line that is not requested (5.4 only did it when the
 # line really was freed). The driver frees its whole GPIO table at power-down although a request may have

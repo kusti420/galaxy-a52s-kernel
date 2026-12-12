@@ -13,6 +13,7 @@
  * GNU General Public License for more details.
  */
 
+#include "../../../notify/a52_usb_lockrestrict.h"	/* runtime lock-screen USB restriction (SPEC/05 P1-2) */
 #include <linux/device.h>
 #include <linux/workqueue.h>
 #include <linux/slab.h>
@@ -3257,7 +3258,7 @@ static policy_state sm5714_usbpd_policy_dfp_vdm_svids_acked(
 #ifndef CONFIG_DISABLE_LOCKSCREEN_USB_RESTRICTION
 	dev_info(pd_data->dev, "%s, altmode : %d\n", __func__, pd_data->altmode_enable);
 
-	if (pd_data->altmode_enable)
+	if (pd_data->altmode_enable || !a52_usb_lockrestrict())	/* aosp: LineageOS branch, always ACK */
 		return sm5714_usbpd_policy_dfp_vdm_response(policy,
 					MANAGER_DISCOVER_SVID_ACKED);
 	else

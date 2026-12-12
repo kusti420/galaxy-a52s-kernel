@@ -20,11 +20,10 @@ NAME="${1:?name}"; IMG="${2:?Image}"; RD="${3:?ramdisk or -}"; DTB="${4:?dtb or 
 case "${PHONE:-1}" in 1) S=PHONE1; export TSH_IP=172.16.42.1;; 2) S=PHONE2; export TSH_IP=172.16.43.1;; *) exit 1;; esac
 PORT=""; for d in /sys/bus/usb/devices/*; do [ "$(cat "$d/serial" 2>/dev/null)" = "$S" ] && PORT=$d; done
 [ -n "$PORT" ] || { echo "$S is not on USB"; exit 1; }
+export TSH_USB_PORT=${PORT##*/}
 WDT="${KEXEC_WDT:-60}"; T=tools/tsh.py
 L=logs/kx-$NAME-p${PHONE:-1}-$(date +%H%M%S); mkdir -p $L
-# home = the phone's installed Android: 5.4, or a real 6.x boot (flashed rb; /data is the real
-# encrypted f2fs, not the zram of a kexec test Android). Rebooting a real boot here looped phone 2.
-is_home() { adb -s $S shell 'case $(uname -r) in 5.4.*) echo HOME;; *) awk '"'"'$2=="/data"{print $1}'"'"' /proc/mounts | grep -q zram || echo HOME;; esac' 2>/dev/null | grep -q HOME; }
+source kexec/android-return.sh
 say() { echo "[$(date +%T)] $*"; }
 [ "$(adb -s $S get-state 2>/dev/null)" = device ] || { echo "$S is not in Android"; exit 1; }
 adb -s $S shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
@@ -121,7 +120,7 @@ case $RES in
     python3 $T -t 25 dmesg > $L/kexeced-dmesg.txt 2>&1
     [ -n "${KX_EXTRA:-}" ] && python3 $T -t "${KX_EXTRA_TIMEOUT:-60}" "$KX_EXTRA" > $L/kexeced-extra.txt 2>&1
     [ -n "${KX_EXTRA:-}" ] && python3 $T -t 30 dmesg > $L/kexeced-dmesg-after.txt 2>&1
-    [ -n "${KX_HOLD:-}" ] && { python3 $T 'touch /tmp/keep' >/dev/null 2>&1; say "KX_HOLD: left running"; exit 0; } ;;
+    [ -n "${KX_HOLD:-}" ] && { python3 $T 'touch /tmp/keep' >/dev/null 2>&1; say "KX_HOLD: left running; finish with PHONE=${PHONE:-1} KX_PORT=$TSH_USB_PORT kexec/kx-finish.sh $NAME"; exit 0; } ;;
   failed)
     python3 $T -t 25 'cat /tmp/prev-console.txt' > $L/prev-console.txt 2>&1
     python3 $T -t 25 'cat /proc/a52ram' > $L/a52ram.txt 2>&1
@@ -135,22 +134,23 @@ case $RES in
   adbonly)
     say "ADB ONLY: the kexec'd kernel is up ($(adb -s $S shell uname -r 2>/dev/null | tr -d '\r')) and answers on adb, but not on telnet $TSH_IP"
     adbdump kexeced
-    [ -n "${KX_HOLD:-}" ] && { say "KX_HOLD: left running (adb only)"; exit 0; } ;;
+    [ -n "${KX_HOLD:-}" ] && { say "KX_HOLD: left running (adb only); finish with PHONE=${PHONE:-1} KX_PORT=$TSH_USB_PORT kexec/kx-finish.sh $NAME"; exit 0; } ;;
   download) say "phone went to Download mode by itself (nothing answered in between)";;
   none) say "nothing came back within ${KX_WAIT:-200}s";;
 esac
 python3 $T -t 3 /leave >/dev/null 2>&1
 T0=$(date +%s)
 while [ $(( $(date +%s) - T0 )) -lt 300 ]; do
-  if [ "$(adb -s $S get-state 2>/dev/null)" = device ]; then
-    if is_home; then say "back in Android (direct restart); result=$RES; logs in $L"; [ $RES = success ] || pstorefetch; [ $RES = success ]; exit $?; fi
-    case x in
-      *) say "a kexec'd Android ($(adb -s $S shell uname -r 2>/dev/null | tr -d '\r')) answers on adb: saving its logs, then restarting it"
-         adbdump before-reboot; adb -s $S shell 'reboot' >/dev/null 2>&1;;
+  if state=$(kx_android_state); then
+    case "$state" in
+      HOME) say "back in Android; result=$RES; logs in $L"; [ "$RES" = success ] || pstorefetch; [ "$RES" = success ]; exit $? ;;
+      "TEST "*)
+        read -r _ label boot_id <<< "$state"
+        if [[ $label == "$NAME" ]]; then adbdump before-reboot; kx_restart_test "$boot_id"; fi ;;
     esac
   fi
-  if [ "$(cat $PORT/idProduct 2>/dev/null)" = 685d ] && tools/dlexit.sh $PORT; then
-    timeout 180 adb -s $S wait-for-device && { say "back in Android; result=$RES; logs in $L"; [ $RES = success ] || pstorefetch; [ $RES = success ]; exit $?; }
+  if [ "$(cat "$PORT/idProduct" 2>/dev/null)" = 685d ]; then
+    tools/dlexit.sh "$PORT" && sleep 2
   fi
   python3 $T -t 3 /leave >/dev/null 2>&1
   python3 -c 'import time; time.sleep(2)'

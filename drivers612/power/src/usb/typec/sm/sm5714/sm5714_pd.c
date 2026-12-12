@@ -13,6 +13,7 @@
  * GNU General Public License for more details.
  */
 
+#include "../../../notify/a52_usb_lockrestrict.h"	/* runtime lock-screen USB restriction (SPEC/05 P1-2) */
 #include <linux/device.h>
 #include <linux/workqueue.h>
 #include <linux/slab.h>

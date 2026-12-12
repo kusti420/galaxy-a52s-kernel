@@ -15,8 +15,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); TOP=$(cd "$HERE/../../.." && pwd)
 IMG=${1:-$TOP/bsp612/out/diag/Image}
 Q=$TOP/bsp612/out/diag/qemu; rm -rf "$Q"; mkdir -p "$Q/rd/bin" "$Q/rd/lib" "$Q/rd/proc" "$Q/rd/dev"
 fail() { echo "QEMU TEST FAILED: $*" | tee -a "$Q/VERDICT.txt" >&2; exit 1; }
-SOCKD=$(mktemp -d); trap 'rm -rf "$SOCKD"' EXIT   # monitor sockets (short path, tmp)
-QM=(qemu-system-aarch64 -machine virt,virtualization=on,gic-version=3 -cpu max -smp 2 -m 4G -nographic)   # no -no-reboot: it turns the monitor's system_reset into an exit
+QM=(qemu-system-aarch64 -machine virt,virtualization=on,gic-version=3 -cpu max -smp 2 -m 4G -display none)
 
 # initramfs: busybox from the postmarketOS initramfs (as mkramdisk.sh), /init sleeps, then powers off
 ( cd "$Q" && zcat "$TOP/pmos-kodiak/binaries/initramfs.cpio.gz" | cpio -id --quiet bin/busybox lib/ld-musl-aarch64.so.1 2>/dev/null )
@@ -37,44 +36,25 @@ A=/reserved-memory/a52ram@f0be0000
 fdtput -c "$Q/diag.dtb" $A; fdtput -t s "$Q/diag.dtb" $A compatible a52,ramcon
 fdtput -t x "$Q/diag.dtb" $A reg 0 f0be0000 0 20000; fdtput "$Q/diag.dtb" $A no-map
 
-mon() {   # <sock> <cmd>...: send monitor commands
-	python3 -I - "$@" <<'PYEOF'
-import socket, sys, time
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(0.3)
-def rd():
-    b = b''
-    try:
-        while True:
-            c = s.recv(65536)
-            if not c: break
-            b += c
-    except socket.timeout: pass
-    return b
-rd()
-for c in sys.argv[2:]:
-    s.sendall(c.encode() + b'\n'); time.sleep(0.5); rd()
-PYEOF
-}
-
 # QEMU is TCG here: under a busy PC (parallel builds, load ~36 on 24 cores) 6 s were not enough to reach
 # ic:late / the second dump. Scale the waits by 1 + loadavg/cores (or QEMU_SLOW=<factor>).
 SLOW=${QEMU_SLOW:-$(awk -v n="$(nproc)" '{f = 1 + int($1 / n + 0.5); print (f > 4 ? 4 : f)}' /proc/loadavg)}
 run() {   # <tag> <dtb> <seconds before the dump> [reset] [extra cmdline]
-	local tag=$1 dtb=$2 wait=$(( $3 * SLOW )) sock=$SOCKD/$1.mon
-	"${QM[@]}" -kernel "$IMG" -dtb "$dtb" -initrd "$Q/rd.cpio.gz" \
+	local tag=$1 dtb=$2 delay=$(( $3 * SLOW ))
+	# Give HMP its own stdin. The guest UART goes to its own file so monitor
+	# commands and output cannot mix with the console evidence.
+	{
+		sleep "$delay"
+		printf 'pmemsave 0xf0be0000 0x20000 "%s"\n' "$Q/$tag-1.bin"
+		if [ "${4:-}" = reset ]; then
+			printf 'system_reset\n'
+			sleep "$delay"
+			printf 'pmemsave 0xf0be0000 0x20000 "%s"\n' "$Q/$tag-2.bin"
+		fi
+		printf 'quit\n'
+	} | "${QM[@]}" -kernel "$IMG" -dtb "$dtb" -initrd "$Q/rd.cpio.gz" \
 		-append "console=ttyAMA0 kvm-arm.mode=none keep_bootcon initcall_debug ignore_loglevel softlockup_panic=1 panic=-1 ${5:-}" \
-		-monitor unix:"$sock",server=on,wait=off > "$Q/$tag-console.txt" 2>&1 &
-	local pid=$!
-	for i in $(seq 50); do [ -S "$sock" ] && break; sleep 0.1; done
-	sleep "$wait"
-	mon "$sock" "pmemsave 0xf0be0000 0x20000 \"$Q/$tag-1.bin\""
-	if [ "${4:-}" = reset ]; then
-		mon "$sock" "system_reset"
-		sleep "$wait"
-		mon "$sock" "pmemsave 0xf0be0000 0x20000 \"$Q/$tag-2.bin\""
-	fi
-	mon "$sock" quit || true
-	wait $pid || true
+		-serial "file:$Q/$tag-console.txt" -monitor stdio > "$Q/$tag-monitor.txt" 2>&1
 }
 text() { tr -d '\000' < "$1"; }   # what the harness's /proc/a52ram prints
 

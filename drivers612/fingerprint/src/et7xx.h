@@ -158,6 +158,7 @@ struct et7xx_data {
 	bool ldo_onoff;
 
 	int sensortype;
+	int reset_count;	/* resetcnt sysfs, as stock 5.4 */
 	u32 spi_value;
 	struct device *dev;
 	struct device *fp_device;

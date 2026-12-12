@@ -1753,6 +1753,7 @@ static void sm5714_fg_calculate_dynamic_scale(
 {
 	union power_supply_propval raw_soc_val;
 	int min_cap = fuelgauge->pdata->capacity_max - fuelgauge->pdata->capacity_max_margin;
+	int new_max;
 
 	if ((capacity > 100) || ((capacity * 10) < min_cap)) {
 		pr_err("%s: invalid capacity(%d)\n", __func__, capacity);
@@ -1760,26 +1761,24 @@ static void sm5714_fg_calculate_dynamic_scale(
 	}
 
 	raw_soc_val.intval = sm5714_get_soc(fuelgauge);
+	new_max = sm5714_fg_check_capacity_max(
+			raw_soc_val.intval * 100 / (capacity + 1),
+			fuelgauge->pdata->capacity_max,
+			fuelgauge->pdata->capacity_max_margin);
 
 	if (capacity < 100)
 		fuelgauge->capacity_max_updated = false;  //Force full sequence , need to decrease capacity_max
 
-	if (raw_soc_val.intval < min_cap || (fuelgauge->capacity_max_updated)) {
-		pr_info("%s: raw soc(%d) is very low, skip routine\n",
+	/* after one update at 100%, a later unplug may only raise capacity_max */
+	if (raw_soc_val.intval < min_cap ||
+		(fuelgauge->capacity_max_updated && new_max <= fuelgauge->capacity_max)) {
+		pr_info("%s: raw soc(%d) is very low or already scaled, skip routine\n",
 			__func__, raw_soc_val.intval);
 		return;
 	}
 
-	fuelgauge->capacity_max =
-		(raw_soc_val.intval * 100 / (capacity + 1));
+	fuelgauge->capacity_max = new_max;
 	fuelgauge->capacity_old = capacity;
-
-	fuelgauge->capacity_max =
-		sm5714_fg_check_capacity_max(
-			fuelgauge->capacity_max,
-			fuelgauge->pdata->capacity_max,
-			fuelgauge->pdata->capacity_max_margin);
-
 	fuelgauge->capacity_max_updated = true;
 
 	pr_info("%s: %d is used for capacity_max, capacity(%d)\n",

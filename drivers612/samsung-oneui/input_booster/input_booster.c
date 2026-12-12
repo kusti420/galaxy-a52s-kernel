@@ -19,8 +19,9 @@
  *    (5.4: unbound wq with racy RCU lists). Timing, max-aggregation and release values are the
  *    5.4 ones.
  *  - Resources: CPU = set_freq_limit(CFLM_TOUCH) of cpufreq_limit.ko (weak link), HMP =
- *    sched_set_boost() of sched-walt.ko (symbol_get). DDR (icc_get not exported, no DT device)
- *    and LPM bias (PM_QOS_BIAS_HYST does not exist on 6.12) are kept in sysfs but are no-ops.
+ *    sched_set_boost() of sched-walt.ko (symbol_get), DDR = a vote on the CPU -> DDR slow path of
+ *    qcom-dcvs.ko (symbol_get; icc_get() of 5.4 is not exported). LPM bias (PM_QOS_BIAS_HYST does
+ *    not exist on 6.12) is kept in sysfs but is a no-op.
  */
 #define pr_fmt(fmt) "input_booster: " fmt
 
@@ -30,10 +31,14 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/workqueue.h>
+#include <soc/qcom/dcvs.h>
 
 #include "input_booster.h"
 
@@ -136,6 +141,84 @@ static void ib_set_cpu(int value)
 	pr_booster("cpufreq value : %d\n", value);
 }
 
+/*
+ * 5.4: icc_set_bw(APPSS_PROC -> EBI1, 0, MHz * 4 * 1000). The DDR slow path of qcom-dcvs makes the
+ * same request on the same path, as the maximum of its voters (bwmon, memlat, us), rounded up to
+ * the DDR table. Only called under ib_lock; may sleep.
+ */
+#define IB_DCVS_NAME "input_booster"
+static typeof(&qcom_dcvs_update_votes) p_dcvs_update;
+static unsigned int ddr_tries;
+
+static bool ib_dcvs_bound(void)
+{
+	struct device_node *np = of_find_compatible_node(NULL, NULL, "qcom,dcvs");
+	struct platform_device *pdev = np ? of_find_device_by_node(np) : NULL;
+	bool bound = pdev && device_is_bound(&pdev->dev);
+
+	if (pdev)
+		put_device(&pdev->dev);
+	of_node_put(np);
+	return bound;
+}
+
+static void ib_ddr_get(void)
+{
+	typeof(&qcom_dcvs_register_voter) reg;
+	int ret = -ENODEV;
+
+	/* the dcvs functions dereference their driver data without a check: bound device first */
+	if (p_dcvs_update || ddr_tries >= 50)
+		return;
+	ddr_tries++;
+	if (!ib_dcvs_bound())
+		return;
+	reg = symbol_get(qcom_dcvs_register_voter);
+	if (!reg)
+		return;
+	ret = reg(IB_DCVS_NAME, DCVS_DDR, DCVS_SLOW_PATH);
+	symbol_put(qcom_dcvs_register_voter);
+	if (ret) {
+		pr_err_once("no DDR voter: %d\n", ret);
+		return;
+	}
+	/* keeps qcom-dcvs loaded while we are registered */
+	p_dcvs_update = symbol_get(qcom_dcvs_update_votes);
+}
+
+static void ib_set_ddr(long mhz)
+{
+	struct dcvs_freq vote = { .hw_type = DCVS_DDR };
+	int ret;
+
+	BUILD_BUG_ON(DCVS_DDR != 0);	/* vote[] index == hw type */
+	if (mhz > 0)
+		ib_ddr_get();
+	if (!p_dcvs_update)
+		return;
+	vote.ib = clamp(mhz, 0L, 10000L) * 1000;
+	ret = p_dcvs_update(IB_DCVS_NAME, &vote, BIT(DCVS_DDR), DCVS_SLOW_PATH);
+	if (ret < 0)
+		pr_err_ratelimited("DDR vote %ld MHz: %d\n", mhz, ret);
+	pr_booster("ddr value : %ld\n", mhz);
+}
+
+static void ib_ddr_put(void)
+{
+	typeof(&qcom_dcvs_unregister_voter) unreg;
+
+	if (!p_dcvs_update)
+		return;
+	ib_set_ddr(0);
+	unreg = symbol_get(qcom_dcvs_unregister_voter);
+	if (unreg) {
+		unreg(IB_DCVS_NAME, DCVS_DDR, DCVS_SLOW_PATH);
+		symbol_put(qcom_dcvs_unregister_voter);
+	}
+	p_dcvs_update = NULL;
+	symbol_put(qcom_dcvs_update_votes);
+}
+
 static void ib_set_booster(const long *qos_values)
 {
 	int i, res;
@@ -153,7 +236,9 @@ static void ib_set_booster(const long *qos_values)
 		case HMPBOOST:
 			set_hmp((int)value);
 			break;
-		case DDRFREQ:	/* no-op on 6.12 (see README) */
+		case DDRFREQ:
+			ib_set_ddr(value);
+			break;
 		case LPMBIAS:	/* no-op on 6.12 (see README) */
 		default:
 			pr_booster("res %d value %ld (no-op)\n", res, value);
@@ -176,6 +261,9 @@ static void ib_release_booster(const long *rel_flags)
 			break;
 		case HMPBOOST:
 			set_hmp(release_val[res]);	/* -2: drop CONSERVATIVE_BOOST */
+			break;
+		case DDRFREQ:
+			ib_set_ddr(release_val[res]);	/* 0: no vote */
 			break;
 		default:
 			break;
@@ -1017,6 +1105,7 @@ static void __exit input_booster_exit(void)
 	if (current_hmp_boost <= 0)
 		rel[HMPBOOST] = 0;
 	ib_release_booster(rel);
+	ib_ddr_put();
 	mutex_unlock(&ib_lock);
 	if (p_sched_set_boost)
 		symbol_put(sched_set_boost);

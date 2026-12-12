@@ -121,12 +121,13 @@ static void dump_once(struct seq_file *s, unsigned int nr)
 		    ps & 0xff, (ps & 0xff) * XO_KHZ);
 		for (i = 0; i < ARRAY_SIZE(regs); i++) {
 			u32 v = readl(base + DOM(d) + regs[i].off);
-			bool isidx = regs[i].off == 0x320 || regs[i].off == 0x340 ||
-				     (regs[i].off >= 0x090 && regs[i].off <= 0x09c);
+			/* Per-CPU L3 vote ports also index the L3 LUT. */
+			bool l3_vote = regs[i].off >= 0x090 && regs[i].off <= 0x09c;
+			bool isidx = l3_vote || regs[i].off == 0x320 || regs[i].off == 0x340;
 
 			if (isidx)
 				OUT(s, "[%u] d%u %-13s +0x%03x = 0x%08x (idx %u -> %u kHz)", nr, d,
-				    regs[i].name, regs[i].off, v, v & 0x3f, idx_khz(d, v));
+				    regs[i].name, regs[i].off, v, v & 0x3f, idx_khz(l3_vote ? 0 : d, v));
 			else
 				OUT(s, "[%u] d%u %-13s +0x%03x = 0x%08x", nr, d, regs[i].name,
 				    regs[i].off, v);

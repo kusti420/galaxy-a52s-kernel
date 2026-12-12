@@ -15,6 +15,23 @@ fail() { P "FAIL $*"; NF=$((NF + 1)); }
 info() { P "INFO $*"; }
 gp() { an "getprop $1" 2>/dev/null | tr -d '\r'; }
 present() { grep -q "^$1 " /proc/modules; }
+check_tone() {
+	# app_process can exit before Java prints playback results. Save its status
+	# before filtering output and scope Android diagnostics to this invocation.
+	"$@" > /tmp/rh-tone.txt 2>&1 &
+	tone_pid=$!
+	tone_rc=0
+	wait "$tone_pid" || tone_rc=$?
+	tone_line=$(tr -d '\r' < /tmp/rh-tone.txt | grep -E '^tone: state [0-9]+ head 48000/48000 underruns [0-9]+ routed ' | tail -1)
+	if [ "$tone_rc" = 0 ] && [ -n "$tone_line" ]; then
+		pass "vb: tone playback (muted): $tone_line"
+	else
+		tone_output=$(tail -4 /tmp/rh-tone.txt | tr '\r\n' ' |' | cut -c1-400)
+		fail "vb: tone playback: pid=$tone_pid exit=$tone_rc output=${tone_output:-<empty>}"
+		an "logcat -d -b main -b system -b crash --pid=$tone_pid -v brief" > /tmp/rh-tone-logcat.txt 2>/dev/null
+		tail -5 /tmp/rh-tone-logcat.txt | cut -c1-400 | while IFS= read -r line; do info "vb: tone pid=$tone_pid: $line"; done
+	fi
+}
 ms() { # "[   12.345678]..." -> milliseconds
 	s=$(echo "$1" | sed -n 's/^\[ *\([0-9]*\)\.\([0-9][0-9][0-9]\).*/\1 \2/p')
 	set -- $s; [ -n "$1" ] || { echo 0; return; }
@@ -130,9 +147,13 @@ for n in 0 1 2 3 4 5 6 7 8 9 10 11; do an "cmd media_session volume --stream $n 
 if [ -f /proc/1/root/dev/.a52addon/tone.dex ]; then
 	# zygote's mount namespace (apex + linkerconfig) and its ART environment (logd's namespace has neither)
 	ZP=$(/bin/busybox pidof zygote64 | cut -d' ' -f1)
-	ZE=$(tr '\0' '\n' < /proc/$ZP/environ | grep -E '^(BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|SYSTEMSERVERCLASSPATH|ANDROID_[A-Z_]+)=' | tr '\n' ' ')
-	TO=$(/bin/busybox nsenter -t $ZP -m -- /system/bin/env $ZE /system/bin/app_process -cp /dev/.a52addon/tone.dex / Tone 2>&1 | tr -d '\r' | tail -4 | tr '\n' '|')
-	case "$TO" in *48000/48000*) pass "vb: tone playback (muted): $TO";; *) fail "vb: tone playback: $TO";; esac
+	# AndroidRuntime needs ANDROID_I18N_ROOT before it starts the VM.
+	ZE=$(tr '\0' '\n' < /proc/$ZP/environ | grep -E '^(BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|SYSTEMSERVERCLASSPATH|ANDROID_[A-Z0-9_]+)=' | tr '\n' ' ')
+	if [ -n "$ZP" ] && [ -n "$ZE" ]; then
+		check_tone /bin/busybox nsenter -t "$ZP" -m -- /system/bin/env $ZE /system/bin/app_process -cp /dev/.a52addon/tone.dex / Tone 1 hz=0
+	else
+		fail "vb: tone playback: missing zygote64 PID or ART environment"
+	fi
 else fail "vb: no tone.dex in /dev/.a52addon"; fi
 WN=$(cat /a52/rh/wlan.name)
 present "$WN" && pass "vb: wlan module '$WN' loaded (first stage)" || fail "vb: wlan module '$WN' not loaded"
@@ -270,10 +291,20 @@ if [ "${MODEM:-0}" = 1 ]; then
 	na=$(grep -c . /tmp/rh-radio-avc.txt)
 	[ "$na" = 0 ] && pass "selinux: no denials of the radio/data domains (enforcing real boot would allow the same)" \
 		|| { info "selinux: $na distinct radio/data denials (would be BLOCKED on the enforcing real boot):"; head -12 /tmp/rh-radio-avc.txt | while read -r l; do info "selinux: $l"; done; }
-	# the real partitions are still what was copied before Android started (all writes went to RAM)
+	# Verify the physical partitions whenever all four pristine RAM copies exist.
+	if [ -e /tmp/rh-efs-baseline ]; then
+		if /a52/rh/efsdump verify /tmp/efs >/dev/null 2>/tmp/rh-efs-verify.err; then
+			pass "efs: all 4 partitions unchanged"
+		else
+			rc=$?
+			case "$rc" in
+				2) fail "efs: physical partition and pristine RAM copy differ";;
+				*) detail=$(tail -1 /tmp/rh-efs-verify.err | cut -c1-240)
+				   fail "efs: physical verification (exit $rc): ${detail:-no diagnostic}";;
+			esac
+		fi
+	else info "efs: physical partition verification skipped (no complete RAM baseline)"; fi
 	if [ -e /tmp/rh-efs-ok ]; then
-		v=$(/a52/rh/efsdump verify /tmp/efs 2>&1 | tail -1)
-		case "$v" in *"all 4 partitions unchanged"*) pass "efs: $v";; *) fail "efs: $v";; esac
 		for f in modem_fs1 modem_fs2 modem_fsg modem_fsc; do info "efs: $f: $(cmp -l /tmp/efs/$f /tmp/efs-rw/$f 2>/dev/null | wc -l) bytes changed by the modem (RAM copy only)"; done
 	fi
 fi
