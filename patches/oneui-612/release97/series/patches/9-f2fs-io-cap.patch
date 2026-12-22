@@ -1,0 +1,44 @@
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -770,8 +770,9 @@
+ static bool page_is_mergeable(struct f2fs_sb_info *sbi, struct bio *bio,
+ 				block_t last_blkaddr, block_t cur_blkaddr)
+ {
+-	if (unlikely(sbi->max_io_bytes &&
+-			bio->bi_iter.bi_size >= sbi->max_io_bytes))
++	u64 limit = READ_ONCE(sbi->max_io_bytes);
++
++	if (unlikely(limit && (u64)bio->bi_iter.bi_size + F2FS_BLKSIZE > limit))
+ 		return false;
+ 	if (last_blkaddr + 1 != cur_blkaddr)
+ 		return false;
+@@ -841,10 +842,9 @@
+ 
+ 			found = true;
+ 
+-			f2fs_bug_on(sbi, !page_is_mergeable(sbi, *bio,
+-							    *fio->last_block,
+-							    fio->new_blkaddr));
+-			if (f2fs_crypt_mergeable_bio(*bio,
++			if (page_is_mergeable(sbi, *bio, *fio->last_block,
++					      fio->new_blkaddr) &&
++			    f2fs_crypt_mergeable_bio(*bio,
+ 					fio->page->mapping->host,
+ 					page_folio(fio->page)->index, fio) &&
+ 			    bio_add_page(*bio, page, PAGE_SIZE, 0) ==
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -949,6 +949,13 @@
+ 		if (sbi->gc_thread && sbi->gc_thread->f2fs_gc_task)
+ 			set_user_nice(sbi->gc_thread->f2fs_gc_task,
+ 					PRIO_TO_NICE(sbi->critical_task_priority));
++		return count;
++	}
++
++	if (!strcmp(a->attr.name, "max_io_bytes")) {
++		if (t && t < F2FS_BLKSIZE)
++			return -EINVAL;
++		WRITE_ONCE(sbi->max_io_bytes, t);
+ 		return count;
+ 	}
+ 

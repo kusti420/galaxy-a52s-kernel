@@ -1,0 +1,161 @@
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -1830,6 +1830,124 @@
+ 	.llseek		= noop_llseek,
+ };
+ 
++/*
++ * a52sxq (2026-12-05): Samsung's /proc/<pid>/reclaim for One UI's RAM Plus (NandswapManager,
++ * libmemorymanager). Same command strings as the stock 5.4 kernel (fs/proc/task_mmu.c
++ * reclaim_write): "file", "anon", "all", "<start> <len>". 6.12 has no per-task zram LRU
++ * writeback, so "writeback" and "prefetch" fail with -EOPNOTSUPP instead of the file not
++ * existing (-ENOENT). Each range is paged out through do_madvise(MADV_PAGEOUT), the path
++ * process_madvise() uses.
++ */
++enum a52_reclaim_type { A52_RECLAIM_FILE, A52_RECLAIM_ANON, A52_RECLAIM_ALL, A52_RECLAIM_RANGE };
++
++static ssize_t a52_reclaim_write(struct file *file, const char __user *buf,
++				 size_t count, loff_t *ppos)
++{
++	struct task_struct *task;
++	struct mm_struct *mm;
++	struct vm_area_struct *vma;
++	enum a52_reclaim_type type;
++	char buffer[200] = {};
++	char *type_buf;
++	unsigned long start = 0, len = 0;
++	unsigned long (*ranges)[2] = NULL;
++	unsigned int n = 0, max, i;
++
++	if (count > sizeof(buffer) - 1)
++		count = sizeof(buffer) - 1;
++	if (copy_from_user(buffer, buf, count))
++		return -EFAULT;
++	type_buf = strstrip(buffer);
++	if (!strcmp(type_buf, "file"))
++		type = A52_RECLAIM_FILE;
++	else if (!strcmp(type_buf, "anon"))
++		type = A52_RECLAIM_ANON;
++	else if (!strcmp(type_buf, "all"))
++		type = A52_RECLAIM_ALL;
++	else if (isdigit(*type_buf))
++		type = A52_RECLAIM_RANGE;
++	else if (!strcmp(type_buf, "writeback") || !strcmp(type_buf, "prefetch"))
++		return -EOPNOTSUPP;
++	else
++		return -EINVAL;
++
++	if (type == A52_RECLAIM_RANGE) {
++		char *token;
++		unsigned long long tmp, len_in;
++
++		token = strsep(&type_buf, " ");
++		if (!token)
++			return -EINVAL;
++		tmp = memparse(token, &token);
++		if (tmp & ~PAGE_MASK || tmp > ULONG_MAX)
++			return -EINVAL;
++		start = tmp;
++		token = strsep(&type_buf, " ");
++		if (!token)
++			return -EINVAL;
++		len_in = memparse(token, &token);
++		tmp = (len_in + ~PAGE_MASK) & PAGE_MASK;
++		if (tmp > ULONG_MAX || (len_in && !tmp) || start + tmp < start)
++			return -EINVAL;
++		len = tmp;
++	}
++
++	task = get_proc_task(file_inode(file));
++	if (!task)
++		return -ESRCH;
++	mm = get_task_mm(task);
++	put_task_struct(task);
++	if (!mm)
++		return count;
++
++	if (type == A52_RECLAIM_RANGE) {
++		if (len)
++			do_madvise(mm, start, len, MADV_PAGEOUT);
++		goto out;
++	}
++
++	if (mmap_read_lock_killable(mm)) {
++		mmput(mm);
++		return -EINTR;
++	}
++	max = mm->map_count;
++	ranges = max ? kvmalloc_array(max, sizeof(*ranges), GFP_KERNEL) : NULL;
++	if (ranges) {
++		VMA_ITERATOR(vmi, mm, 0);
++
++		for_each_vma(vmi, vma) {
++			if (n >= max)
++				break;
++			if (is_vm_hugetlb_page(vma))
++				continue;
++			if (type == A52_RECLAIM_ANON && vma->vm_file)
++				continue;
++			if (type == A52_RECLAIM_FILE && !vma->vm_file)
++				continue;
++			ranges[n][0] = vma->vm_start;
++			ranges[n][1] = vma->vm_end - vma->vm_start;
++			n++;
++		}
++	}
++	mmap_read_unlock(mm);
++	for (i = 0; i < n; i++) {
++		if (fatal_signal_pending(current))
++			break;
++		/* per-range errors (a range unmapped meanwhile, locked pages) are not fatal */
++		do_madvise(mm, ranges[i][0], ranges[i][1], MADV_PAGEOUT);
++		cond_resched();
++	}
++	kvfree(ranges);
++out:
++	mmput(mm);
++	return count;
++}
++
++const struct file_operations proc_reclaim_operations = {
++	.write		= a52_reclaim_write,
++	.llseek		= noop_llseek,
++};
++
+ typedef struct {
+ 	u64 pme;
+ } pagemap_entry_t;
+--- a/fs/proc/base.c
++++ b/fs/proc/base.c
+@@ -3517,6 +3517,7 @@
+ 	REG("mountstats", S_IRUSR, proc_mountstats_operations),
+ #ifdef CONFIG_PROC_PAGE_MONITOR
+ 	REG("clear_refs", S_IWUSR, proc_clear_refs_operations),
++	REG("reclaim", 0222, proc_reclaim_operations),
+ 	REG("smaps",      S_IRUGO, proc_pid_smaps_operations),
+ 	REG("smaps_rollup", S_IRUGO, proc_pid_smaps_rollup_operations),
+ 	REG("pagemap",    S_IRUSR, proc_pagemap_operations),
+--- a/fs/proc/internal.h
++++ b/fs/proc/internal.h
+@@ -358,6 +358,7 @@
+ extern const struct file_operations proc_pid_smaps_operations;
+ extern const struct file_operations proc_pid_smaps_rollup_operations;
+ extern const struct file_operations proc_clear_refs_operations;
++extern const struct file_operations proc_reclaim_operations;
+ extern const struct file_operations proc_pagemap_operations;
+ 
+ extern unsigned long task_vsize(struct mm_struct *);
+--- a/security/selinux/ss/policydb.c
++++ b/security/selinux/ss/policydb.c
+@@ -3696,6 +3696,11 @@
+ 		config |= REJECT_UNKNOWN;
+ 	if (p->allow_unknown)
+ 		config |= ALLOW_UNKNOWN;
++	/* a52sxq: keep the Android netlink bits across read-back/reload (selinuxfs policy -> load) */
++	if (p->android_netlink_route)
++		config |= POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE;
++	if (p->android_netlink_getneigh)
++		config |= POLICYDB_CONFIG_ANDROID_NETLINK_GETNEIGH;
+ 
+ 	/* Write the magic number and string identifiers. */
+ 	buf[0] = cpu_to_le32(POLICYDB_MAGIC);

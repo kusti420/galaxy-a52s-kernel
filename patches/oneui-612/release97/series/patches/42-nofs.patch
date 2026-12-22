@@ -1,0 +1,56 @@
+--- a/fs/exfat/super.c
++++ b/fs/exfat/super.c
+@@ -6,6 +6,7 @@
+ #include <linux/fs_context.h>
+ #include <linux/fs_parser.h>
+ #include <linux/module.h>
++#include <linux/sched/mm.h>
+ #include <linux/init.h>
+ #include <linux/time.h>
+ #include <linux/mount.h>
+@@ -922,13 +923,17 @@
+ 	struct block_device *bdev = sb->s_bdev;
+ 	char major[24], minor[24];
+ 	char *env[] = { major, minor, NULL };
++	unsigned int nofs;
+ 
+ 	if (!ro_event || !bdev || test_bit(GD_DEAD, &bdev->bd_disk->state))
+ 		return;
+ 
+ 	snprintf(major, sizeof(major), "MAJOR=%u", MAJOR(bdev->bd_dev));
+ 	snprintf(minor, sizeof(minor), "MINOR=%u", MINOR(bdev->bd_dev));
++	/* Callers hold filesystem locks; do not re-enter the fs from reclaim. */
++	nofs = memalloc_nofs_save();
+ 	kobject_uevent_env(ro_event, KOBJ_CHANGE, env);
++	memalloc_nofs_restore(nofs);
+ }
+ 
+ static int __init init_exfat_fs(void)
+--- a/fs/fat/inode.c
++++ b/fs/fat/inode.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include <linux/module.h>
++#include <linux/sched/mm.h>
+ #include <linux/pagemap.h>
+ #include <linux/mpage.h>
+ #include <linux/vfs.h>
+@@ -1992,13 +1993,17 @@
+ 	struct block_device *bdev = sb->s_bdev;
+ 	char major[24], minor[24];
+ 	char *env[] = { major, minor, NULL };
++	unsigned int nofs;
+ 
+ 	if (!ro_event || !bdev || test_bit(GD_DEAD, &bdev->bd_disk->state))
+ 		return;
+ 
+ 	snprintf(major, sizeof(major), "MAJOR=%u", MAJOR(bdev->bd_dev));
+ 	snprintf(minor, sizeof(minor), "MINOR=%u", MINOR(bdev->bd_dev));
++	/* Callers hold filesystem locks; do not re-enter the fs from reclaim. */
++	nofs = memalloc_nofs_save();
+ 	kobject_uevent_env(ro_event, KOBJ_CHANGE, env);
++	memalloc_nofs_restore(nofs);
+ }
+ 
+ static int __init init_fat_fs(void)

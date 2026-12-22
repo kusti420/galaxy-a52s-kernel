@@ -133,15 +133,16 @@
  static void dfc_qmap_send_end_marker_cnf(struct qos_info *qos,
 --- a/core/dfc_qmi.c
 +++ b/core/dfc_qmi.c
-@@ -924,22 +924,20 @@
+@@ -924,22 +924,22 @@
  			struct rmnet_bearer_map *bearer,
  			struct qos_info *qos)
  {
 -	bool enable;
--
--	enable = bearer->grant_size ? true : false;
 +	bool enable = !!bearer->grant_size;
 +	int i;
+ 
+-	enable = bearer->grant_size ? true : false;
++	qmi_rmnet_note_flow(bearer, enable);
  
 -	/* Do not flow disable tcp ack q in tcp bidir
 -	 * ACK queue opened first to drain ACKs faster
@@ -168,7 +169,7 @@
  
  	if (!enable && bearer->ack_req)
  		dfc_send_ack(dev, bearer->bearer_id,
-@@ -956,6 +954,19 @@
+@@ -956,6 +956,21 @@
  	struct rmnet_bearer_map *bearer;
  
  	list_for_each_entry(bearer, &qos->bearer_head, list) {
@@ -180,15 +181,17 @@
 +		else if (bearer->rat_switch)
 +			continue;
 +
-+		if (bearer->tx_off && fc_info->num_bytes)
++		if (bearer->tx_off && fc_info->num_bytes) {
++			bearer->held_all_cnt++;
 +			continue;
++		}
 +
 +		qmi_rmnet_watchdog_remove(bearer);
 +		bearer->bytes_in_flight = 0;
  		bearer->grant_size = fc_info->num_bytes;
  		bearer->grant_thresh =
  			qmi_rmnet_grant_per(bearer->grant_size);
-@@ -1006,6 +1017,7 @@
+@@ -1006,6 +1021,7 @@
  	int rc = 0;
  	bool action = false;
  	u32 adjusted_grant;
@@ -196,7 +199,17 @@
  
  	itm = qmi_rmnet_get_bearer_map(qos, fc_info->bearer_id);
  
-@@ -1031,8 +1043,10 @@
+@@ -1024,15 +1040,19 @@
+ 				return 0;
+ 
+ 		/* If TX is OFF but we received grant, ignore it */
+-		if (itm->tx_off  && fc_info->num_bytes > 0)
++		if (itm->tx_off  && fc_info->num_bytes > 0) {
++			itm->held_cnt++;
+ 			return 0;
++		}
+ 
+ 		if (fc_info->ll_status &&
  		    itm->ch_switch.current_ch != RMNET_CH_LL) {
  			itm->ch_switch.current_ch = RMNET_CH_LL;
  			itm->ch_switch.auto_switched = true;
@@ -209,7 +222,7 @@
  		}
  
  		/* Adjuste grant for query */
-@@ -1126,7 +1140,7 @@
+@@ -1126,7 +1146,7 @@
  		dev = rmnet_get_rmnet_dev(dfc->rmnet_port,
  					  flow_status->mux_id);
  		if (!dev)
@@ -218,7 +231,7 @@
  
  		qos = (struct qos_info *)rmnet_get_qos_pt(dev);
  		if (!qos)
-@@ -1159,7 +1173,6 @@
+@@ -1159,7 +1179,6 @@
  		spin_unlock_bh(&qos->qos_lock);
  	}
  
@@ -226,10 +239,15 @@
  	rcu_read_unlock();
  }
  
-@@ -1177,11 +1190,14 @@
+@@ -1177,11 +1196,19 @@
  	if (itm->tx_off == !tx_status)
  		return;
  
++	if (tx_status)
++		itm->tx_on_cnt++;
++	else
++		itm->tx_off_cnt++;
++
 +	/* A query reply can arm the watchdog with zero adjusted grant. */
 +	if (!tx_status)
 +		qmi_rmnet_watchdog_remove(itm);
@@ -242,7 +260,7 @@
  		dfc_bearer_flow_ctl(dev, itm, qos);
  	} else if (itm->grant_size == 0 && tx_status && !itm->rat_switch) {
  		itm->grant_size = DEFAULT_GRANT;
-@@ -1215,7 +1231,7 @@
+@@ -1215,7 +1242,7 @@
  		dev = rmnet_get_rmnet_dev(dfc->rmnet_port,
  					  bearer_info->mux_id);
  		if (!dev)
@@ -251,7 +269,7 @@
  
  		qos = (struct qos_info *)rmnet_get_qos_pt(dev);
  		if (!qos)
-@@ -1229,7 +1245,6 @@
+@@ -1229,7 +1256,6 @@
  		spin_unlock_bh(&qos->qos_lock);
  	}
  
@@ -280,7 +298,86 @@
  
  #define NO_DELAY (0x0000 * HZ)
  #define PS_INTERVAL_MS (rmnet_wq_frequency)
-@@ -272,7 +277,15 @@
+@@ -178,6 +183,70 @@
+ }
+ 
+ #ifdef CONFIG_QTI_QMI_DFC
++#define STOP_REPORT_SEC 10
++
++/* These lines tell a stopped queue from a data call that was taken down
++ * above the driver. They carry no address, name or flow id. "t" is boot
++ * time including sleep, the clock Android calls elapsedRealtime.
++ * Needs to be called with qos_lock, or once the bearer is unreachable.
++ */
++static void qmi_rmnet_log_bearer(struct rmnet_bearer_map *bearer,
++				 const char *event)
++{
++	time64_t now = ktime_get_boottime_seconds();
++
++	pr_info_ratelimited("rmnet_dfc: %s mux=%u bearer=%u t=%lld stopped=%lld grant=%u tx_off=%d rat=%d off=%u on=%u held=%u held_all=%u wd=%u\n",
++			    event, bearer->qos->mux_id, bearer->bearer_id, now,
++			    bearer->stop_time ? now - bearer->stop_time : -1,
++			    bearer->grant_size, bearer->tx_off,
++			    bearer->rat_switch, bearer->tx_off_cnt,
++			    bearer->tx_on_cnt, bearer->held_cnt,
++			    bearer->held_all_cnt, bearer->watchdog_expire_cnt);
++}
++
++/* Needs to be called with qos_lock */
++void qmi_rmnet_note_flow(struct rmnet_bearer_map *bearer, bool enable)
++{
++	if (!enable) {
++		if (!bearer->stop_time)
++			bearer->stop_time = ktime_get_boottime_seconds();
++		return;
++	}
++
++	if (bearer->stop_logged)
++		qmi_rmnet_log_bearer(bearer, "resumed");
++	bearer->stop_logged = false;
++	bearer->stop_time = 0;
++}
++
++/* Report a long stop once. Runs from the existing powersave sample. */
++static void qmi_rmnet_log_stopped(struct rmnet_port *port)
++{
++	struct rmnet_endpoint *ep;
++	struct rmnet_bearer_map *bearer;
++	struct qos_info *qos;
++	unsigned long bkt;
++
++	rcu_read_lock();
++	hash_for_each_rcu(port->muxed_ep, bkt, ep, hlnode) {
++		qos = rmnet_get_qos_pt(ep->egress_dev);
++		if (!qos)
++			continue;
++
++		spin_lock_bh(&qos->qos_lock);
++		list_for_each_entry(bearer, &qos->bearer_head, list) {
++			if (!bearer->stop_time || bearer->stop_logged ||
++			    ktime_get_boottime_seconds() - bearer->stop_time <
++			    STOP_REPORT_SEC)
++				continue;
++			bearer->stop_logged = true;
++			qmi_rmnet_log_bearer(bearer, "stopped");
++		}
++		spin_unlock_bh(&qos->qos_lock);
++	}
++	rcu_read_unlock();
++}
++
+ static void
+ qmi_rmnet_clean_flow_list(struct qos_info *qos)
+ {
+@@ -192,6 +261,7 @@
+ 	}
+ 
+ 	list_for_each_entry_safe(bearer, br_tmp, &qos->bearer_head, list) {
++		qmi_rmnet_log_bearer(bearer, "dropped");
+ 		list_del(&bearer->list);
+ 		kfree(bearer);
+ 	}
+@@ -272,7 +342,15 @@
  
  	spin_lock_bh(&bearer->qos->qos_lock);
  
@@ -297,7 +394,13 @@
  		goto done;
  
  	/*
-@@ -373,33 +386,64 @@
+@@ -368,38 +446,71 @@
+ 		timer_setup(&bearer->ch_switch.guard_timer,
+ 			    rmnet_ll_guard_fn, 0);
+ 		list_add(&bearer->list, &qos_info->bearer_head);
++		qmi_rmnet_log_bearer(bearer, "added");
+ 	}
+ 
  	return bearer;
  }
  
@@ -358,14 +461,14 @@
  {
 -	struct mq_map *mq;
 -	int i, j;
-+	struct rmnet_bearer_map *bearer = itm->bearer;
- 
+-
 -	if (bearer && --bearer->flow_ref == 0) {
 -		for (i = 0; i < MAX_MQ_NUM; i++) {
 -			mq = &qos_info->mq[i];
 -			if (mq->bearer != bearer)
 -				continue;
--
++	struct rmnet_bearer_map *bearer = itm->bearer;
+ 
 -			mq->bearer = NULL;
 -			mq->is_ll_ch = false;
 -			mq->drop_on_remove = reset;
@@ -381,10 +484,11 @@
 -		/* Remove from bearer map */
 +	__qmi_rmnet_unbind_mq(dev, qos_info, itm, reset);
 +	if (--bearer->flow_ref == 0) {
++		qmi_rmnet_log_bearer(bearer, "removed");
  		list_del(&bearer->list);
  		qos_info->removed_bearer = bearer;
  	}
-@@ -408,38 +452,44 @@
+@@ -408,38 +519,45 @@
  static void __qmi_rmnet_update_mq(struct net_device *dev,
  				  struct qos_info *qos_info,
  				  struct rmnet_bearer_map *bearer,
@@ -434,13 +538,14 @@
 +	if (activate && !bearer->grant_size) {
 +		bearer->grant_size = DEFAULT_GRANT;
 +		bearer->grant_thresh = qmi_rmnet_grant_per(DEFAULT_GRANT);
-+	}
+ 	}
 +	enable = !!bearer->grant_size;
++	qmi_rmnet_note_flow(bearer, enable);
 +	if (dfc_mode == DFC_MODE_SA) {
 +		bearer->ack_mq_idx = itm->mq_idx + ACK_MQ_OFFSET;
 +		qmi_rmnet_flow_control(dev, bearer->ack_mq_idx,
 +				       enable || bearer->tcp_bidir);
- 	}
++	}
 +	qmi_rmnet_flow_control(dev, itm->mq_idx, enable);
 +}
 +
@@ -454,7 +559,7 @@
  }
  
  static int __qmi_rmnet_rebind_flow(struct net_device *dev,
-@@ -449,16 +499,16 @@
+@@ -449,16 +567,16 @@
  {
  	struct rmnet_bearer_map *bearer;
  
@@ -474,7 +579,7 @@
  
  	return 0;
  }
-@@ -469,7 +519,6 @@
+@@ -469,7 +587,6 @@
  	struct qos_info *qos_info = (struct qos_info *)rmnet_get_qos_pt(dev);
  	struct rmnet_flow_map new_map, *itm;
  	struct rmnet_bearer_map *bearer;
@@ -482,7 +587,7 @@
  	int rc = 0;
  
  	if (!qos_info || !tcm || tcm->tcm_handle >= MAX_MQ_NUM)
-@@ -489,24 +538,28 @@
+@@ -489,24 +606,28 @@
  	trace_dfc_flow_info(dev->name, new_map.bearer_id, new_map.flow_id,
  			    new_map.ip_type, new_map.mq_idx, 1);
  
@@ -519,7 +624,7 @@
  		} else {
  			goto done;
  		}
-@@ -520,18 +573,19 @@
+@@ -520,22 +641,27 @@
  	}
  
  	qmi_rmnet_update_flow_map(itm, &new_map);
@@ -541,7 +646,15 @@
  
  done:
  	spin_unlock_bh(&qos_info->qos_lock);
-@@ -570,7 +624,7 @@
+ 
++	if (rc)
++		pr_info_ratelimited("rmnet_dfc: flow add failed mux=%u bearer=%u rc=%d\n",
++				    qos_info->mux_id, new_map.bearer_id, rc);
++
+ 	qmi_rmnet_bearer_clean(qos_info);
+ 
+ 	return rc;
+@@ -570,7 +696,7 @@
  				    new_map.flow_id, new_map.ip_type,
  				    itm->mq_idx, 0);
  
@@ -550,7 +663,18 @@
  
  		/* Remove from flow map */
  		list_del(&itm->list);
-@@ -778,13 +832,13 @@
+@@ -658,6 +784,10 @@
+ static inline void qmi_rmnet_query_flows(struct qmi_info *qmi)
+ {
+ }
++
++static inline void qmi_rmnet_log_stopped(struct rmnet_port *port)
++{
++}
+ #endif
+ 
+ static int
+@@ -778,13 +908,13 @@
  		    !qmi_rmnet_has_dfc_client(qmi))
  			return rc;
  
@@ -566,7 +690,7 @@
  		break;
  	case NLMSG_CLIENT_SETUP:
  		dfc_mode = FLAG_TO_MODE(tcm->tcm_ifindex);
-@@ -832,8 +886,8 @@
+@@ -832,8 +962,8 @@
  				wda_data = qmi->wda_client;
  			else if (qmi->wda_pending)
  				wda_data = qmi->wda_pending;
@@ -576,7 +700,7 @@
  		}
  		qmi_rmnet_delete_client(port, qmi, tcm);
  		rmnet_ll_wq_exit();
-@@ -881,8 +935,8 @@
+@@ -881,8 +1011,8 @@
  	else if (qmi->wda_pending)
  		data = qmi->wda_pending;
  
@@ -586,7 +710,7 @@
  	rmnet_ll_wq_exit();
  
  	if (data) {
-@@ -1104,8 +1158,8 @@
+@@ -1104,8 +1234,8 @@
  		goto done;
  
  	/* Put the packet in the assigned mq except TCP ack */
@@ -597,7 +721,7 @@
  	else
  		txq = itm->mq_idx;
  
-@@ -1242,6 +1296,7 @@
+@@ -1242,6 +1372,7 @@
  	void *port;
  	u64 old_rx_pkts;
  	u64 old_tx_pkts;
@@ -605,7 +729,7 @@
  };
  
  void qmi_rmnet_ps_on_notify(void *port)
-@@ -1296,8 +1351,8 @@
+@@ -1296,8 +1427,8 @@
  }
  EXPORT_SYMBOL(qmi_rmnet_ps_ind_deregister);
  
@@ -616,7 +740,7 @@
  {
  	int rc = -EINVAL;
  	struct qmi_info *qmi = (struct qmi_info *)rmnet_get_qmi_pt(port);
-@@ -1306,7 +1361,7 @@
+@@ -1306,7 +1437,7 @@
  		return rc;
  
  	rc = wda_set_powersave_mode(qmi->wda_client, enable, num_bearers,
@@ -625,7 +749,7 @@
  	if (rc < 0) {
  		pr_err("%s() failed set powersave mode[%u], err=%d\n",
  			__func__, enable, rc);
-@@ -1315,80 +1370,62 @@
+@@ -1315,80 +1446,62 @@
  
  	return 0;
  }
@@ -691,13 +815,13 @@
 -			else
 -				qmi_rmnet_set_powersave_mode(port, 1,
 -							     num_bearers, ps_bearer_id);
-+	if (pm_event != PM_SUSPEND_PREPARE && pm_event != PM_POST_SUSPEND)
-+		return NOTIFY_DONE;
- 
+-
 -			notify_ps_on = 1;
 -		}
 -		srcu_read_unlock(&qmi_info_srcu, srcu_idx);
--
++	if (pm_event != PM_SUSPEND_PREPARE && pm_event != PM_POST_SUSPEND)
++		return NOTIFY_DONE;
+ 
 -	} else if (PM_POST_SUSPEND  == pm_event) {
 -		srcu_idx = srcu_read_lock(&qmi_info_srcu);
 -		qmi = srcu_dereference(qmi_info_srcu_ptr, &qmi_info_srcu);
@@ -748,7 +872,7 @@
  	return NOTIFY_DONE;
  }
  
-@@ -1401,6 +1438,69 @@
+@@ -1401,6 +1514,69 @@
  	rcu_read_unlock();
  }
  
@@ -818,7 +942,7 @@
  static void qmi_rmnet_check_stats(struct work_struct *work)
  {
  	struct rmnet_powersave_work *real_work;
-@@ -1419,6 +1519,8 @@
+@@ -1419,6 +1595,8 @@
  	if (unlikely(!qmi))
  		return;
  
@@ -827,17 +951,19 @@
  	rmnet_get_packets(real_work->port, &rx, &tx);
  	rxd = rx - real_work->old_rx_pkts;
  	txd = tx - real_work->old_tx_pkts;
-@@ -1428,6 +1530,9 @@
+@@ -1428,6 +1606,11 @@
  	dl_msg_active = qmi->dl_msg_active;
  	qmi->dl_msg_active = false;
  
++	qmi_rmnet_log_stopped(real_work->port);
++
 +	if (qmi_rmnet_ps_reconcile(real_work, qmi))
 +		goto end;
 +
  	if (qmi->ps_enabled) {
  
  		/* Ready to accept grant */
-@@ -1458,8 +1563,8 @@
+@@ -1458,8 +1641,8 @@
  			goto end;
  
  		/* Deregister to suppress QMI DFC and DL marker */
@@ -848,7 +974,7 @@
  			goto end;
  
  		qmi->ps_enabled = true;
-@@ -1470,7 +1575,7 @@
+@@ -1470,7 +1653,7 @@
  		/* Clear the bit before enabling flow so pending packets
  		 * can trigger the work again
  		 */
@@ -857,7 +983,7 @@
  		rmnet_enable_all_flows(real_work->port);
  
  		if (rmnet_get_powersave_notif(real_work->port))
-@@ -1505,12 +1610,17 @@
+@@ -1505,12 +1688,19 @@
  	if (unlikely(!qmi))
  		return;
  
@@ -869,13 +995,15 @@
  	real_work->old_rx_pkts = rx;
  	real_work->old_tx_pkts = tx;
  
++	qmi_rmnet_log_stopped(real_work->port);
++
 +	if (qmi_rmnet_ps_reconcile(real_work, qmi))
 +		goto end;
 +
  	if (qmi->ps_enabled) {
  
  		/* Ready to accept grant */
-@@ -1536,9 +1646,6 @@
+@@ -1536,9 +1726,6 @@
  	if (!rxd && !txd) {
  		qmi->ps_ignore_grant = true;
  		qmi->ps_enabled = true;
@@ -885,7 +1013,7 @@
  		smp_mb();
  
  		num_bearers = sizeof(ps_bearer_id);
-@@ -1548,10 +1655,25 @@
+@@ -1548,10 +1735,25 @@
  
  		/* Enter powersave */
  		if (dfc_qmap)
@@ -914,7 +1042,7 @@
  
  		if (rmnet_get_powersave_notif(real_work->port))
  			qmi_rmnet_ps_on_notify(real_work->port);
-@@ -1622,7 +1744,8 @@
+@@ -1622,7 +1824,8 @@
  	if (unlikely(!qmi || !rmnet_work_inited))
  		return;
  
@@ -926,7 +1054,30 @@
  		if (desc || skb)
 --- a/core/qmi_rmnet_i.h
 +++ b/core/qmi_rmnet_i.h
-@@ -280,7 +280,7 @@
+@@ -101,6 +101,13 @@
+ 	bool watchdog_quit;
+ 	u32 watchdog_expire_cnt;
+ 	struct rmnet_ch_switch ch_switch;
++	/* Evidence only, never read by flow control. Boot time in seconds. */
++	time64_t stop_time;
++	bool stop_logged;
++	u32 tx_off_cnt;
++	u32 tx_on_cnt;
++	u32 held_cnt;
++	u32 held_all_cnt;
+ };
+ 
+ struct rmnet_flow_map {
+@@ -208,6 +215,8 @@
+ struct rmnet_bearer_map *qmi_rmnet_get_bearer_noref(struct qos_info *qos_info,
+ 						    u8 bearer_id);
+ 
++void qmi_rmnet_note_flow(struct rmnet_bearer_map *bearer, bool enable);
++
+ void qmi_rmnet_watchdog_add(struct rmnet_bearer_map *bearer);
+ 
+ void qmi_rmnet_watchdog_remove(struct rmnet_bearer_map *bearer);
+@@ -280,7 +289,7 @@
  wda_qmi_client_init(void *port, struct svc_info *psvc, struct qmi_info *qmi);
  void wda_qmi_client_exit(void *wda_data);
  int wda_set_powersave_mode(void *wda_data, u8 enable, u8 num_bearers,
@@ -935,7 +1086,7 @@
  void qmi_rmnet_flush_ps_wq(void);
  void wda_qmi_client_release(void *wda_data);
  int dfc_qmap_set_powersave(u8 enable, u8 num_bearers, u8 *bearer_id);
-@@ -296,7 +296,7 @@
+@@ -296,7 +305,7 @@
  }
  
  static inline int wda_set_powersave_mode(void *wda_data, u8 enable,

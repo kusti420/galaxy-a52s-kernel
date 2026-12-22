@@ -3045,9 +3045,27 @@ void stm_ts_shutdown(struct stm_ts_data *ts)
 #if IS_ENABLED(CONFIG_PM)
 int stm_ts_pm_suspend(struct stm_ts_data *ts)
 {
+	struct sec_ts_plat_data *pdata = ts->plat_data;
+
+	/*
+	 * A running IRQ must not wait for resume while suspend_device_irqs()
+	 * waits for that IRQ. Drain normal reports before closing the I2C
+	 * gate. Leave the low-power gesture IRQ armed for wakeup.
+	 * Lock order is modechange, then charger_mutex. The IRQ thread takes
+	 * neither, so it can be drained under modechange.
+	 */
+	mutex_lock(&ts->modechange);
+	if (pdata->power_state == SEC_INPUT_STATE_POWER_ON && !ts->pm_irq_masked) {
+		disable_irq(ts->irq);
+		ts->pm_irq_masked = true;
+		/* An earlier LPM worker can invoke the IRQ thread directly. */
+		if (!IS_ERR_OR_NULL(pdata->irq_workqueue))
+			flush_work(&pdata->irq_work);
+	}
 	mutex_lock(&ts->charger_mutex);
-	reinit_completion(&ts->plat_data->resume_done);
+	reinit_completion(&pdata->resume_done);
 	mutex_unlock(&ts->charger_mutex);
+	mutex_unlock(&ts->modechange);
 
 	return 0;
 }
@@ -3055,6 +3073,11 @@ int stm_ts_pm_suspend(struct stm_ts_data *ts)
 int stm_ts_pm_resume(struct stm_ts_data *ts)
 {
 	complete_all(&ts->plat_data->resume_done);
+	/* Includes early suspend unwind. Power state may have changed. */
+	if (ts->pm_irq_masked) {
+		ts->pm_irq_masked = false;
+		enable_irq(ts->irq);
+	}
 	stm_ts_sync_wirecharger(ts, false);
 
 	return 0;

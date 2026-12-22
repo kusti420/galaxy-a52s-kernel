@@ -3270,14 +3270,12 @@ void sm5714_vbus_turn_on_ctrl(struct sm5714_phydrv_data *usbpd_data,
 	int event;
 #endif
 
-#ifdef CONFIG_DISABLE_LOCKSCREEN_USB_RESTRICTION
-	if (o_notify)
-		must_block_host = is_blocked(o_notify, NOTIFY_BLOCK_TYPE_HOST);
-#endif
+	/* as 5.4, but only the turn-on is refused: 5 V can always be switched off */
+	must_block_host = is_blocked(o_notify, NOTIFY_BLOCK_TYPE_HOST);
 	pr_info("%s : enable=%d, must_block_host=%d\n",
 		__func__, enable, must_block_host);
-	if (must_block_host) {
-		pr_info("%s : turn off vbus because of blocked host\n",	__func__);
+	if (enable && must_block_host) {
+		pr_info("%s : no vbus, host is blocked\n", __func__);
 		return;
 	}
 	if (enable && (policy->state != PE_PRS_SNK_SRC_Source_on) &&

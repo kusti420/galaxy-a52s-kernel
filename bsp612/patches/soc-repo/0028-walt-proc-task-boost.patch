@@ -1,0 +1,91 @@
+sched/walt: per-task boost provider for /proc/<tid>/sched_boost (5.4 ABI)
+
+Exports walt_proc_task_boost() for the GKI side (patches/oneui-612/kernel/base, CONFIG_PROC_QCOM_WALT_TASK_BOOST).
+The header is the same file that the kernel patch adds; it is repeated here so that the soc-repo
+modules also build against an unpatched ACK tree.
+
+--- /dev/null
++++ b/include/linux/qcom_walt_proc.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_QCOM_WALT_PROC_H
++#define _LINUX_QCOM_WALT_PROC_H
++
++#include <linux/types.h>
++
++struct task_struct;
++int walt_proc_task_boost(struct task_struct *task, bool write, int *value);
++
++#endif
+--- a/kernel/sched/walt/sysctl.c
++++ b/kernel/sched/walt/sysctl.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/kmemleak.h>
++#include <linux/qcom_walt_proc.h>
+ #include <trace/hooks/sched.h>
+ 
+ #include "walt.h"
+@@ -504,6 +505,36 @@
+ }
+ 
+ static DEFINE_MUTEX(sysctl_pid_mutex);
++static int task_boost_value(struct walt_task_struct *wts, bool write, int *value)
++{
++	lockdep_assert_held(&sysctl_pid_mutex);
++	if (!write) {
++		*value = wts->boost;
++		return 0;
++	}
++	if (*value < TASK_BOOST_NONE || *value >= TASK_BOOST_END)
++		return -EINVAL;
++	wts->boost = *value;
++	if (!*value)
++		wts->boost_period = 0;
++	return 0;
++}
++
++/* The proc inode caller holds a reference to the original target task. */
++int walt_proc_task_boost(struct task_struct *task, bool write, int *value)
++{
++	int ret;
++
++	if (READ_ONCE(walt_disabled))
++		return -EAGAIN;
++	mutex_lock(&sysctl_pid_mutex);
++	ret = task_boost_value((struct walt_task_struct *)android_task_vendor_data(task),
++			       write, value);
++	mutex_unlock(&sysctl_pid_mutex);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(walt_proc_task_boost);
++
+ static int sched_task_read_pid_handler(const struct ctl_table *table, int write,
+ 				       void __user *buffer, size_t *lenp,
+ 				       loff_t *ppos)
+@@ -575,7 +606,7 @@
+ 			pid_and_val[1] = sched_get_group_id(task);
+ 			break;
+ 		case PER_TASK_BOOST:
+-			pid_and_val[1] = wts->boost;
++			task_boost_value(wts, false, &pid_and_val[1]);
+ 			break;
+ 		case PER_TASK_BOOST_PERIOD_MS:
+ 			pid_and_val[1] =
+@@ -644,13 +675,9 @@
+ 		ret = sched_set_group_id(task, val);
+ 		break;
+ 	case PER_TASK_BOOST:
+-		if (val < TASK_BOOST_NONE || val >= TASK_BOOST_END) {
+-			ret = -EINVAL;
++		ret = task_boost_value(wts, true, &val);
++		if (ret)
+ 			goto put_task;
+-		}
+-		wts->boost = val;
+-		if (val == 0)
+-			wts->boost_period = 0;
+ 		break;
+ 	case PER_TASK_BOOST_PERIOD_MS:
+ 		if (wts->boost == 0 && val) {

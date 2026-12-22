@@ -1,0 +1,223 @@
+diff --git a/core/dfc_qmi.c b/core/dfc_qmi.c
+index b633ea69..0a68c816 100644
+--- a/core/dfc_qmi.c
++++ b/core/dfc_qmi.c
+@@ -927,6 +927,8 @@ int dfc_bearer_flow_ctl(struct net_device *dev,
+ 	bool enable = !!bearer->grant_size;
+ 	int i;
+ 
++	qmi_rmnet_note_flow(bearer, enable);
++
+ 	/* A bearer can cover multiple flow queues during migration.
+ 	 * Wake ACKs first and keep them available for bidirectional TCP.
+ 	 */
+@@ -962,8 +964,10 @@ static int dfc_all_bearer_flow_ctl(struct net_device *dev,
+ 		else if (bearer->rat_switch)
+ 			continue;
+ 
+-		if (bearer->tx_off && fc_info->num_bytes)
++		if (bearer->tx_off && fc_info->num_bytes) {
++			bearer->held_all_cnt++;
+ 			continue;
++		}
+ 
+ 		qmi_rmnet_watchdog_remove(bearer);
+ 		bearer->bytes_in_flight = 0;
+@@ -1036,8 +1040,10 @@ static int dfc_update_fc_map(struct net_device *dev, struct qos_info *qos,
+ 				return 0;
+ 
+ 		/* If TX is OFF but we received grant, ignore it */
+-		if (itm->tx_off  && fc_info->num_bytes > 0)
++		if (itm->tx_off  && fc_info->num_bytes > 0) {
++			itm->held_cnt++;
+ 			return 0;
++		}
+ 
+ 		if (fc_info->ll_status &&
+ 		    itm->ch_switch.current_ch != RMNET_CH_LL) {
+@@ -1190,6 +1196,11 @@ static void dfc_update_tx_link_status(struct net_device *dev,
+ 	if (itm->tx_off == !tx_status)
+ 		return;
+ 
++	if (tx_status)
++		itm->tx_on_cnt++;
++	else
++		itm->tx_off_cnt++;
++
+ 	/* A query reply can arm the watchdog with zero adjusted grant. */
+ 	if (!tx_status)
+ 		qmi_rmnet_watchdog_remove(itm);
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index 1368e066..873ff8c0 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -183,6 +183,70 @@ void qmi_reset_pm_notifier_state(u8 register_for_pm)
+ }
+ 
+ #ifdef CONFIG_QTI_QMI_DFC
++#define STOP_REPORT_SEC 10
++
++/* These lines tell a stopped queue from a data call that was taken down
++ * above the driver. They carry no address, name or flow id. "t" is boot
++ * time including sleep, the clock Android calls elapsedRealtime.
++ * Needs to be called with qos_lock, or once the bearer is unreachable.
++ */
++static void qmi_rmnet_log_bearer(struct rmnet_bearer_map *bearer,
++				 const char *event)
++{
++	time64_t now = ktime_get_boottime_seconds();
++
++	pr_info_ratelimited("rmnet_dfc: %s mux=%u bearer=%u t=%lld stopped=%lld grant=%u tx_off=%d rat=%d off=%u on=%u held=%u held_all=%u wd=%u\n",
++			    event, bearer->qos->mux_id, bearer->bearer_id, now,
++			    bearer->stop_time ? now - bearer->stop_time : -1,
++			    bearer->grant_size, bearer->tx_off,
++			    bearer->rat_switch, bearer->tx_off_cnt,
++			    bearer->tx_on_cnt, bearer->held_cnt,
++			    bearer->held_all_cnt, bearer->watchdog_expire_cnt);
++}
++
++/* Needs to be called with qos_lock */
++void qmi_rmnet_note_flow(struct rmnet_bearer_map *bearer, bool enable)
++{
++	if (!enable) {
++		if (!bearer->stop_time)
++			bearer->stop_time = ktime_get_boottime_seconds();
++		return;
++	}
++
++	if (bearer->stop_logged)
++		qmi_rmnet_log_bearer(bearer, "resumed");
++	bearer->stop_logged = false;
++	bearer->stop_time = 0;
++}
++
++/* Report a long stop once. Runs from the existing powersave sample. */
++static void qmi_rmnet_log_stopped(struct rmnet_port *port)
++{
++	struct rmnet_endpoint *ep;
++	struct rmnet_bearer_map *bearer;
++	struct qos_info *qos;
++	unsigned long bkt;
++
++	rcu_read_lock();
++	hash_for_each_rcu(port->muxed_ep, bkt, ep, hlnode) {
++		qos = rmnet_get_qos_pt(ep->egress_dev);
++		if (!qos)
++			continue;
++
++		spin_lock_bh(&qos->qos_lock);
++		list_for_each_entry(bearer, &qos->bearer_head, list) {
++			if (!bearer->stop_time || bearer->stop_logged ||
++			    ktime_get_boottime_seconds() - bearer->stop_time <
++			    STOP_REPORT_SEC)
++				continue;
++			bearer->stop_logged = true;
++			qmi_rmnet_log_bearer(bearer, "stopped");
++		}
++		spin_unlock_bh(&qos->qos_lock);
++	}
++	rcu_read_unlock();
++}
++
+ static void
+ qmi_rmnet_clean_flow_list(struct qos_info *qos)
+ {
+@@ -197,6 +261,7 @@ qmi_rmnet_clean_flow_list(struct qos_info *qos)
+ 	}
+ 
+ 	list_for_each_entry_safe(bearer, br_tmp, &qos->bearer_head, list) {
++		qmi_rmnet_log_bearer(bearer, "dropped");
+ 		list_del(&bearer->list);
+ 		kfree(bearer);
+ 	}
+@@ -381,6 +446,7 @@ static struct rmnet_bearer_map *__qmi_rmnet_bearer_get(
+ 		timer_setup(&bearer->ch_switch.guard_timer,
+ 			    rmnet_ll_guard_fn, 0);
+ 		list_add(&bearer->list, &qos_info->bearer_head);
++		qmi_rmnet_log_bearer(bearer, "added");
+ 	}
+ 
+ 	return bearer;
+@@ -444,6 +510,7 @@ static void __qmi_rmnet_bearer_put(struct net_device *dev,
+ 
+ 	__qmi_rmnet_unbind_mq(dev, qos_info, itm, reset);
+ 	if (--bearer->flow_ref == 0) {
++		qmi_rmnet_log_bearer(bearer, "removed");
+ 		list_del(&bearer->list);
+ 		qos_info->removed_bearer = bearer;
+ 	}
+@@ -475,6 +542,7 @@ static void __qmi_rmnet_update_mq(struct net_device *dev,
+ 		bearer->grant_thresh = qmi_rmnet_grant_per(DEFAULT_GRANT);
+ 	}
+ 	enable = !!bearer->grant_size;
++	qmi_rmnet_note_flow(bearer, enable);
+ 	if (dfc_mode == DFC_MODE_SA) {
+ 		bearer->ack_mq_idx = itm->mq_idx + ACK_MQ_OFFSET;
+ 		qmi_rmnet_flow_control(dev, bearer->ack_mq_idx,
+@@ -590,6 +658,10 @@ static int qmi_rmnet_add_flow(struct net_device *dev, struct tcmsg *tcm,
+ done:
+ 	spin_unlock_bh(&qos_info->qos_lock);
+ 
++	if (rc)
++		pr_info_ratelimited("rmnet_dfc: flow add failed mux=%u bearer=%u rc=%d\n",
++				    qos_info->mux_id, new_map.bearer_id, rc);
++
+ 	qmi_rmnet_bearer_clean(qos_info);
+ 
+ 	return rc;
+@@ -712,6 +784,10 @@ qmi_rmnet_del_flow(struct net_device *dev, struct tcmsg *tcm,
+ static inline void qmi_rmnet_query_flows(struct qmi_info *qmi)
+ {
+ }
++
++static inline void qmi_rmnet_log_stopped(struct rmnet_port *port)
++{
++}
+ #endif
+ 
+ static int
+@@ -1530,6 +1606,8 @@ static void qmi_rmnet_check_stats(struct work_struct *work)
+ 	dl_msg_active = qmi->dl_msg_active;
+ 	qmi->dl_msg_active = false;
+ 
++	qmi_rmnet_log_stopped(real_work->port);
++
+ 	if (qmi_rmnet_ps_reconcile(real_work, qmi))
+ 		goto end;
+ 
+@@ -1618,6 +1696,8 @@ static void qmi_rmnet_check_stats_2(struct work_struct *work)
+ 	real_work->old_rx_pkts = rx;
+ 	real_work->old_tx_pkts = tx;
+ 
++	qmi_rmnet_log_stopped(real_work->port);
++
+ 	if (qmi_rmnet_ps_reconcile(real_work, qmi))
+ 		goto end;
+ 
+diff --git a/core/qmi_rmnet_i.h b/core/qmi_rmnet_i.h
+index 36ebf771..83ed3802 100644
+--- a/core/qmi_rmnet_i.h
++++ b/core/qmi_rmnet_i.h
+@@ -101,6 +101,13 @@ struct rmnet_bearer_map {
+ 	bool watchdog_quit;
+ 	u32 watchdog_expire_cnt;
+ 	struct rmnet_ch_switch ch_switch;
++	/* Evidence only, never read by flow control. Boot time in seconds. */
++	time64_t stop_time;
++	bool stop_logged;
++	u32 tx_off_cnt;
++	u32 tx_on_cnt;
++	u32 held_cnt;
++	u32 held_all_cnt;
+ };
+ 
+ struct rmnet_flow_map {
+@@ -208,6 +215,8 @@ void dfc_qmap_send_ack(struct qos_info *qos, u8 bearer_id, u16 seq, u8 type);
+ struct rmnet_bearer_map *qmi_rmnet_get_bearer_noref(struct qos_info *qos_info,
+ 						    u8 bearer_id);
+ 
++void qmi_rmnet_note_flow(struct rmnet_bearer_map *bearer, bool enable);
++
+ void qmi_rmnet_watchdog_add(struct rmnet_bearer_map *bearer);
+ 
+ void qmi_rmnet_watchdog_remove(struct rmnet_bearer_map *bearer);

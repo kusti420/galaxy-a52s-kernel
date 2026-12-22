@@ -1,0 +1,23 @@
+Stable: 7ac52a09bf89 scsi: ufs: core: Remove completed-without-interrupt path in ufshcd_abort()
+Upstream: 7cfdfdd6557906fd09cf0a9a564a07012e7fb0c1
+Applied: unchanged
+
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -7900,15 +7900,6 @@ static int ufshcd_abort(struct scsi_cmnd *cmd)
+ 	}
+ 	hba->req_abort_count++;
+ 
+-	if (!hba->mcq_enabled && !(reg & (1 << tag))) {
+-		/* only execute this code in single doorbell mode */
+-		dev_err(hba->dev,
+-		"%s: cmd was completed, but without a notifying intr, tag = %d",
+-		__func__, tag);
+-		__ufshcd_transfer_req_compl(hba, 1UL << tag);
+-		goto release;
+-	}
+-
+ 	/*
+ 	 * Task abort to the device W-LUN is illegal. When this command
+ 	 * will fail, due to spec violation, scsi err handling next step

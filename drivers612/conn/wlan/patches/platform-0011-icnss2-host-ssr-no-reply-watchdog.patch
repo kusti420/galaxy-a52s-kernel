@@ -1,0 +1,195 @@
+icnss2: restart the WPSS when a host SSR request gets no answer
+
+After a WoW ack timeout and other fatal host errors qcacld asks the firmware to
+crash itself with ICNSS_TRIGGER_SSR. If the firmware does not, nothing times
+out: qcacld stays "recovering" and Wi-Fi is dead until a reboot.
+
+Bound the wait. The request is outstanding while power_slot_ssr is set, from the
+write until the WPSS goes down and the slot is reset; the delayed work is armed
+and cancelled with that flag, under the same lock. After host_ssr_timeout_ms
+(10 s) report a crash to remoteproc, which restarts the WPSS as for a real one.
+The report is made under the lock, so it either comes before the slot reset of
+another restart, and is dropped when the WPSS is stopped, or not at all.
+
+The phone is kept awake for the wait, at most the timeout. Nothing is reported
+during shutdown or while remoteproc recovery is disabled, where a report would
+panic the phone.
+
+host_ssr_timeout_ms=0 restores the endless wait. host_ssr_test_drop=1 loses the
+next request, to test this.
+
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -114,6 +114,17 @@
+ #define WLFW_TIMEOUT                    msecs_to_jiffies(ICNSS_QMI_TIMEOUT)
+ #endif
+ 
++/*
++ * The firmware may never act on ICNSS_TRIGGER_SSR. qcacld is "recovering" from
++ * then on and nothing else times out, so Wi-Fi would stay dead until a reboot.
++ */
++static unsigned int host_ssr_timeout_ms = 10000;
++module_param(host_ssr_timeout_ms, uint, 0600);
++MODULE_PARM_DESC(host_ssr_timeout_ms, "Restart the WPSS if it ignores a host SSR request this long (ms, 0 = never)");
++static bool host_ssr_test_drop;
++module_param(host_ssr_test_drop, bool, 0600);
++MODULE_PARM_DESC(host_ssr_test_drop, "Test only: lose the next host SSR request, clears itself");
++
+ static struct icnss_priv *penv;
+ static struct work_struct wpss_loader;
+ static struct work_struct wpss_ssr_work;
+@@ -809,6 +820,13 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (msg_id == ICNSS_TRIGGER_SSR && host_ssr_test_drop) {
++		host_ssr_test_drop = false;
++		icnss_pr_err("Test: host SSR request lost, state: 0x%lx\n",
++			     priv->state);
++		return 0;
++	}
++
+ 	value |= priv->smp2p_info[smp2p_entry].seq++;
+ 	value <<= ICNSS_SMEM_SEQ_NO_POS;
+ 	value |= msg_id;
+@@ -859,6 +877,34 @@
+ }
+ 
+ /*
++ * A host SSR request is outstanding while power_slot_ssr is set: from the write
++ * until service-down resets the slot. An early crash indication does not end
++ * it, only the WPSS really going down does. These two run with the slot, under
++ * power_slot_lock. The phone stays awake for the wait: jiffies stop in suspend.
++ */
++static void icnss_host_ssr_begin(struct icnss_priv *priv)
++{
++	unsigned int timeout = READ_ONCE(host_ssr_timeout_ms);
++
++	if (!timeout || !schedule_delayed_work(&priv->host_ssr_work,
++					       msecs_to_jiffies(timeout)))
++		return;
++
++	priv->host_ssr_awake = true;
++	icnss_pm_stay_awake(priv);
++}
++
++static void icnss_host_ssr_end(struct icnss_priv *priv)
++{
++	/* May be called by what the work waits for, so do not wait for it. */
++	cancel_delayed_work(&priv->host_ssr_work);
++	if (priv->host_ssr_awake) {
++		priv->host_ssr_awake = false;
++		icnss_pm_relax(priv);
++	}
++}
++
++/*
+  * The power-save word is a single SMP2P register, not a command queue.
+  * A successful write only rings the doorbell. Keep SSR published until
+  * service-down resets this slot, including on legacy shared PCI EP IPC.
+@@ -890,9 +936,12 @@
+ 	}
+ 
+ 	ret = __icnss_send_smp2p(priv, msg_id, entry);
+-	if (!ret && msg_id == ICNSS_TRIGGER_SSR)
++	if (!ret && msg_id == ICNSS_TRIGGER_SSR) {
+ 		priv->power_slot_ssr = true;
++		icnss_host_ssr_begin(priv);
++	}
+ 	if (msg_id == ICNSS_RESET_MSG) {
++		icnss_host_ssr_end(priv);
+ 		priv->power_slot_ssr = false;
+ 		priv->power_slot_reported = false;
+ 	}
+@@ -2878,6 +2927,63 @@
+ 	mutex_unlock(&priv->wpss_lock);
+ }
+ 
++/* The WPSS did not go down in time after a host SSR request. */
++static void icnss_host_ssr_work(struct work_struct *work)
++{
++	struct icnss_priv *priv = container_of(to_delayed_work(work),
++					       struct icnss_priv, host_ssr_work);
++	struct rproc *rproc = NULL;
++	unsigned long flags;
++	phandle ph;
++
++	/* Own reference. wpss_lock is held across rproc_shutdown(). */
++	if (!of_property_read_u32(priv->pdev->dev.of_node, "qcom,rproc-handle",
++				  &ph))
++		rproc = rproc_get_by_phandle(ph);
++
++	spin_lock_irqsave(&priv->power_slot_lock, flags);
++	/* Went down meanwhile, or a newer request armed this work again. */
++	if (!priv->power_slot_ssr || delayed_work_pending(&priv->host_ssr_work))
++		goto unlock;
++
++	icnss_pr_err("No WPSS restart %u ms after the host SSR request, state: 0x%lx\n",
++		     host_ssr_timeout_ms, priv->state);
++	if (!rproc) {
++		icnss_pr_err("Host SSR: no WPSS remoteproc\n");
++	} else if (atomic_read(&priv->is_shutdown)) {
++		icnss_pr_info("Host SSR: shutting down, WPSS left alone\n");
++	} else if (rproc->recovery_disabled) {
++		/* A reported crash would panic the phone then. */
++		icnss_pr_err("Host SSR: WPSS recovery is disabled\n");
++	} else {
++		/*
++		 * Under the lock, so this comes before the slot reset of any
++		 * other restart. remoteproc stops the WPSS after that and drops
++		 * reports queued until then: a late crash or stop cannot
++		 * restart the WPSS twice.
++		 */
++		icnss_pr_err("Host SSR: restarting the WPSS\n");
++		rproc_report_crash(rproc, RPROC_FATAL_ERROR);
++	}
++	/* remoteproc keeps the phone awake for the restart. */
++	icnss_host_ssr_end(priv);
++unlock:
++	spin_unlock_irqrestore(&priv->power_slot_lock, flags);
++	if (rproc)
++		rproc_put(rproc);
++}
++
++/* For good: a later request cannot arm the work again. */
++static void icnss_host_ssr_disable(struct icnss_priv *priv)
++{
++	unsigned long flags;
++
++	disable_delayed_work_sync(&priv->host_ssr_work);
++	spin_lock_irqsave(&priv->power_slot_lock, flags);
++	icnss_host_ssr_end(priv);
++	spin_unlock_irqrestore(&priv->power_slot_lock, flags);
++}
++
+ /**
+  * icnss_xo_trim_init - Initialize configurations for XO trim
+  * @priv: Pointer to icnss platform data
+@@ -6779,6 +6885,7 @@
+ 	spin_lock_init(&priv->on_off_lock);
+ 	spin_lock_init(&priv->soc_wake_msg_lock);
+ 	spin_lock_init(&priv->power_slot_lock);
++	INIT_DELAYED_WORK(&priv->host_ssr_work, icnss_host_ssr_work);
+ 	mutex_init(&priv->dev_lock);
+ 	mutex_init(&priv->tcdev_lock);
+ 	mutex_init(&priv->wpss_lock);
+@@ -6930,6 +7037,7 @@
+ 
+ 	icnss_pr_info("Removing driver: state: 0x%lx\n", priv->state);
+ 
++	icnss_host_ssr_disable(priv);
+ 	icnss_timer_delete(&priv->recovery_timer);
+ 
+ 	if (priv->wpss_self_recovery_enabled)
+--- a/icnss2/main.h
++++ b/icnss2/main.h
+@@ -720,6 +720,9 @@
+ 	spinlock_t power_slot_lock;
+ 	bool power_slot_ssr;
+ 	bool power_slot_reported;
++	/* Bounds the wait for power_slot_ssr, under power_slot_lock too. */
++	bool host_ssr_awake;
++	struct delayed_work host_ssr_work;
+ 	struct completion unblock_shutdown;
+ 	char function_name[WLFW_FUNCTION_NAME_LEN + 1];
+ 	bool is_ssr;

@@ -371,6 +371,189 @@ for old, new in changes:
         raise SystemExit(f"{crm}: expected one watchdog anchor: {old[:70]!r}")
 edit(crm, changes)
 
+# IRQ teardown must not turn a failed VFE reset into a successful init.
+vfe = "cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_core.c"
+changes = [
+    ("""int cam_vfe_deinit_hw(void *hw_priv, void *deinit_hw_args, uint32_t arg_size)
+{""",
+     """int cam_vfe_deinit_hw(void *hw_priv, void *deinit_hw_args, uint32_t arg_size)
+{
+	int reset_rc;"""),
+    ("""rc = cam_vfe_reset(hw_priv, &reset_core_args, sizeof(uint32_t));
+
+	/* Turn OFF""",
+     """reset_rc = cam_vfe_reset(hw_priv, &reset_core_args, sizeof(uint32_t));
+
+	/* Turn OFF"""),
+    ("""return rc;
+}
+
+int cam_vfe_reset(""",
+     """return reset_rc ? reset_rc : rc;
+}
+
+int cam_vfe_reset("""),
+    ("""top_reset_irq_reg_mask[CAM_IFE_IRQ_REGISTERS_MAX];
+	int rc;""",
+     """top_reset_irq_reg_mask[CAM_IFE_IRQ_REGISTERS_MAX];
+	int rc, irq_rc;"""),
+    ("""	core_info->vfe_top->hw_ops.reset(core_info->vfe_top->top_priv,
+		reset_core_args, arg_size);
+
+	/* Wait for Completion or Timeout of 500ms */
+	rc = wait_for_completion_timeout(&vfe_hw->hw_complete, 500);
+
+	if (!rc)
+		CAM_ERR(CAM_ISP, "Reset Timeout");
+	else
+		CAM_DBG(CAM_ISP, "reset complete done (%d)", rc);
+
+	rc = cam_irq_controller_unsubscribe_irq(
+		core_info->vfe_irq_controller, core_info->reset_irq_handle);
+	if (rc)
+		CAM_ERR(CAM_ISP, "Error. Unsubscribe failed");
+
+	CAM_DBG(CAM_ISP, "Exit");
+	return rc;""",
+     """	rc = core_info->vfe_top->hw_ops.reset(core_info->vfe_top->top_priv,
+		reset_core_args, arg_size);
+	if (!rc && !wait_for_completion_timeout(&vfe_hw->hw_complete,
+			msecs_to_jiffies(500))) {
+		CAM_ERR(CAM_ISP, "Reset Timeout");
+		rc = -ETIMEDOUT;
+	}
+
+	irq_rc = cam_irq_controller_unsubscribe_irq(
+		core_info->vfe_irq_controller, core_info->reset_irq_handle);
+	if (irq_rc)
+		CAM_ERR(CAM_ISP, "Error. Unsubscribe failed rc=%d", irq_rc);
+	else
+		core_info->reset_irq_handle = 0;
+
+	return rc ? rc : irq_rc;"""),
+]
+core = read(os.path.join(root, vfe))
+for old, new in changes:
+    if core.count(old) != 1:
+        raise SystemExit(f"{vfe}: expected one reset anchor: {old[:70]!r}")
+edit(vfe, changes)
+
+# Both manager entry points must observe the reset result. The overflow
+# callback owns the queued payload, including every failed recovery.
+ife = "cam_isp/isp_hw_mgr/cam_ife_hw_mgr.c"
+changes = [
+    ('''		vfe_hw_intf->hw_ops.reset(vfe_hw_intf->hw_priv,
+			&vfe_reset_type, sizeof(vfe_reset_type));
+		break;
+	}
+
+	CAM_DBG(CAM_ISP, "Exit Successfully");
+	return 0;''',
+     '''		return vfe_hw_intf->hw_ops.reset(vfe_hw_intf->hw_priv,
+			&vfe_reset_type, sizeof(vfe_reset_type));
+	}
+
+	return -ENODEV;'''),
+    ('''"CTX stop failed(%d)", rc);
+				return rc;''',
+     '''"CTX stop failed(%d)", rc);
+				goto out;'''),
+    ('''"Failed RESET (%d)",
+						hw_mgr_res->res_id);
+					return rc;''',
+     '''"Failed RESET (%d)",
+						hw_mgr_res->res_id);
+					goto out;'''),
+    ('''"CTX start failed(%d)", rc);
+				return rc;''',
+     '''"CTX start failed(%d)", rc);
+				goto out;'''),
+    ('''			if (recovery_data->affected_core[i])
+				cam_ife_mgr_reset_vfe_hw(ife_hw_mgr, i);''',
+     '''			if (!recovery_data->affected_core[i])
+				continue;
+
+			rc = cam_ife_mgr_reset_vfe_hw(ife_hw_mgr, i);
+			if (rc) {
+				CAM_ERR(CAM_ISP, "VFE:%u reset failed rc=%d", i, rc);
+				goto out;
+			}'''),
+    ('''	kfree(recovery_data);
+	return rc;''',
+     '''out:
+	kfree(recovery_data);
+	return rc;'''),
+]
+mgr = read(os.path.join(root, ife))
+for old, new in changes:
+    if mgr.count(old) != 1:
+        raise SystemExit(f"{ife}: expected one recovery anchor: {old[:70]!r}")
+edit(ife, changes)
+
+# The manager owns one reference per successfully initialized split. A
+# failed VFE has already unwound locally, and later nodes were not called.
+isp_res = "cam_isp/isp_hw_mgr/cam_isp_hw_mgr.h"
+changes = [
+    (" * @hw_res:              hw layer resource array.",
+     " * @needs_deinit:        per-split IFE cleanup owed by this resource\n"
+     " * @hw_res:              hw layer resource array."),
+    ("\tuint32_t                         is_dual_isp;\n",
+     "\tuint32_t                         is_dual_isp;\n"
+     "\tbool                             needs_deinit[CAM_ISP_HW_SPLIT_MAX];\n"),
+]
+header = read(os.path.join(root, isp_res))
+for old, new in changes:
+    if header.count(old) != 1 or new in header:
+        raise SystemExit(f"{isp_res}: expected one resource anchor: {old!r}")
+edit(isp_res, changes)
+
+changes = [
+    ("""			rc = hw_intf->hw_ops.init(hw_intf->hw_priv,
+				isp_hw_res->hw_res[i],
+				sizeof(struct cam_isp_resource_node));
+			if (rc)
+				goto err;""",
+     """			rc = hw_intf->hw_ops.init(hw_intf->hw_priv,
+				isp_hw_res->hw_res[i],
+				sizeof(struct cam_isp_resource_node));
+			/* CSID may configure its path before reset fails. */
+			isp_hw_res->needs_deinit[i] = !rc ||
+				hw_intf->hw_type == CAM_ISP_HW_TYPE_IFE_CSID;
+			if (rc)
+				goto err;"""),
+    ("""		if (!isp_hw_res->hw_res[i])
+			continue;
+		hw_intf = isp_hw_res->hw_res[i]->hw_intf;
+		if (hw_intf->hw_ops.deinit)""",
+     """		if (!isp_hw_res->hw_res[i] || !isp_hw_res->needs_deinit[i])
+			continue;
+		isp_hw_res->needs_deinit[i] = false;
+		hw_intf = isp_hw_res->hw_res[i]->hw_intf;
+		if (hw_intf->hw_ops.deinit)"""),
+    ("""Can not IFE BUS RD (%d)",
+				 hw_mgr_res->res_id);
+			return rc;""",
+     """Can not IFE BUS RD (%d)",
+				 hw_mgr_res->res_id);
+			goto deinit;"""),
+    ("""	if (!ctx->init_done) {
+		CAM_WARN(CAM_ISP, "ctx is not in init state");
+		return;
+	}
+
+""", ""),
+    ("""deinit:
+	ctx->init_done = true;
+	cam_ife_hw_mgr_deinit_hw(ctx);""",
+     """deinit:
+	cam_ife_hw_mgr_deinit_hw(ctx);"""),
+]
+mgr = read(os.path.join(root, ife))
+for old, new in changes:
+    if mgr.count(old) != 1:
+        raise SystemExit(f"{ife}: expected one unwind anchor: {old[:70]!r}")
+edit(ife, changes)
+
 # kstrtol() is __must_check; keep the behaviour (value untouched on error), add a log
 resub("cam_sensor_module/cam_ois/cam_ois_mcu_stm32g.c", r"^(\t+)(kstrtol\([^;]*\));",
       r'\1if (\2)\n\1\tCAM_ERR(CAM_OIS, "gyro cal: bad number in efs data");', re.M)

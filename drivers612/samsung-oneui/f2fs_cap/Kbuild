@@ -1,0 +1,1 @@
+obj-m := a52sxq_f2fs_cap.o

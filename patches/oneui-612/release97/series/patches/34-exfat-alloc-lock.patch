@@ -1,0 +1,35 @@
+Stable: 455b8795c2f1 exfat: take bitmap_lock at the start of exfat_alloc_cluster()
+Upstream: 48acff2eedef7fecdfbd39be1b6f4463a9e43e3e
+Applied: port on 6-exfat-v2 (b0825472a is already part of 6-exfat-v2)
+
+diff --git a/fs/exfat/fatent.c b/fs/exfat/fatent.c
+--- a/fs/exfat/fatent.c
++++ b/fs/exfat/fatent.c
+@@ -326,19 +326,22 @@ int exfat_alloc_cluster(struct inode *inode, unsigned int num_alloc,
+ 	struct super_block *sb = inode->i_sb;
+ 	struct exfat_sb_info *sbi = EXFAT_SB(sb);
+ 
++	mutex_lock(&sbi->bitmap_lock);
++
+ 	total_cnt = EXFAT_DATA_CLUSTER_COUNT(sbi);
+ 
+ 	if (unlikely(total_cnt < sbi->used_clusters)) {
+ 		exfat_fs_error_ratelimit(sb,
+ 			"%s: invalid used clusters(t:%u,u:%u)\n",
+ 			__func__, total_cnt, sbi->used_clusters);
+-		return -EIO;
++		ret = -EIO;
++		goto unlock;
+ 	}
+ 
+-	if (num_alloc > total_cnt - sbi->used_clusters)
+-		return -ENOSPC;
+-
+-	mutex_lock(&sbi->bitmap_lock);
++	if (num_alloc > total_cnt - sbi->used_clusters) {
++		ret = -ENOSPC;
++		goto unlock;
++	}
+ 
+ 	hint_clu = p_chain->dir;
+ 	/* find new cluster */

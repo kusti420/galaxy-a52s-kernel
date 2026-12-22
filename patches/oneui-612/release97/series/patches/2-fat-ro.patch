@@ -1,0 +1,101 @@
+--- a/fs/fat/inode.c
++++ b/fs/fat/inode.c
+@@ -1945,6 +1945,62 @@
+ }
+ EXPORT_SYMBOL_GPL(fat_free_fc);
+ 
++/* Samsung SystemUI observes this path for removable-volume errors. */
++static struct kset *fat_kset;
++static struct kobject *ro_event;
++
++static void fat_event_release(struct kobject *kobj)
++{
++	kfree(kobj);
++}
++
++static const struct kobj_type fat_event_type = {
++	.release = fat_event_release,
++};
++
++static void fat_event_exit(void)
++{
++	kobject_put(ro_event);
++	if (fat_kset)
++		kset_unregister(fat_kset);
++}
++
++static void fat_event_init(void)
++{
++	struct kobject *event;
++
++	fat_kset = kset_create_and_add("fat", NULL, fs_kobj);
++	if (!fat_kset)
++		return;
++	event = kzalloc(sizeof(*event), GFP_KERNEL);
++	if (!event)
++		goto unregister;
++	event->kset = fat_kset;
++	if (kobject_init_and_add(event, &fat_event_type, NULL, "uevent")) {
++		kobject_put(event);
++		goto unregister;
++	}
++	ro_event = event;
++	return;
++unregister:
++	kset_unregister(fat_kset);
++	fat_kset = NULL;
++}
++
++void fat_notify_readonly(struct super_block *sb)
++{
++	struct block_device *bdev = sb->s_bdev;
++	char major[24], minor[24];
++	char *env[] = { major, minor, NULL };
++
++	if (!ro_event || !bdev || test_bit(GD_DEAD, &bdev->bd_disk->state))
++		return;
++
++	snprintf(major, sizeof(major), "MAJOR=%u", MAJOR(bdev->bd_dev));
++	snprintf(minor, sizeof(minor), "MINOR=%u", MINOR(bdev->bd_dev));
++	kobject_uevent_env(ro_event, KOBJ_CHANGE, env);
++}
++
+ static int __init init_fat_fs(void)
+ {
+ 	int err;
+@@ -1957,6 +2013,7 @@
+ 	if (err)
+ 		goto failed;
+ 
++	fat_event_init();
+ 	return 0;
+ 
+ failed:
+@@ -1966,6 +2023,7 @@
+ 
+ static void __exit exit_fat_fs(void)
+ {
++	fat_event_exit();
+ 	fat_cache_destroy();
+ 	fat_destroy_inodecache();
+ }
+--- a/fs/fat/misc.c
++++ b/fs/fat/misc.c
+@@ -37,6 +37,7 @@
+ 	else if (opts->errors == FAT_ERRORS_RO && !sb_rdonly(sb)) {
+ 		sb->s_flags |= SB_RDONLY;
+ 		fat_msg(sb, KERN_ERR, "Filesystem has been set read-only");
++		fat_notify_readonly(sb);
+ 	}
+ }
+ EXPORT_SYMBOL_GPL(__fat_fs_error);
+--- a/fs/fat/fat.h
++++ b/fs/fat/fat.h
+@@ -440,6 +440,7 @@
+ extern int fat_add_cluster(struct inode *inode);
+ 
+ /* fat/misc.c */
++void fat_notify_readonly(struct super_block *sb);
+ extern __printf(3, 4) __cold
+ void __fat_fs_error(struct super_block *sb, int report, const char *fmt, ...);
+ #define fat_fs_error(sb, fmt, args...)		\

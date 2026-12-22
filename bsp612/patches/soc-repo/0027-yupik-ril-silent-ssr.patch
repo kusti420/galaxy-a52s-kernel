@@ -1,0 +1,487 @@
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -2229,6 +2229,42 @@
+ 	return sizeof(qaddr);
+ }
+ 
++/* Samsung libsec-ril uses this fallback when the optional ssr file is absent. */
++extern int yupik_ril_silent_ssr(bool silent);
++
++struct qrtr_ril_request {
++	char name[16];
++	char reason[16];
++	int request_id;
++};
++
++#define QRTR_RIL_RESET _IOR(0xc8, 0, struct qrtr_ril_request)
++
++static int qrtr_ril_reset(void __user *argp)
++{
++	struct qrtr_ril_request req;
++	int (*restart)(bool silent);
++	int ret;
++
++	if (!uid_eq(current_euid(), KUIDT_INIT(1001)) || !capable(CAP_NET_ADMIN))
++		return -EPERM;
++	if (copy_from_user(&req, argp, sizeof(req)))
++		return -EFAULT;
++	/* Stock 5.4 subsys_force_stop: "modem" only, any request id.
++	 * Nonzero is a silent restart, zero a reported crash; both recover.
++	 */
++	if (strncmp(req.name, "modem", 5))
++		return -ENODEV;
++
++	/* QRTR comes up before PAS. Do not autoload it or add a module cycle. */
++	restart = symbol_get(yupik_ril_silent_ssr);
++	if (!restart)
++		return -ENODEV;
++	ret = restart(req.request_id != 0);
++	symbol_put(yupik_ril_silent_ssr);
++	return ret;
++}
++
+ static int qrtr_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
+ {
+ 	void __user *argp = (void __user *)arg;
+@@ -2240,6 +2276,9 @@
+ 	long len = 0;
+ 	int rc = 0;
+ 
++	if (cmd == QRTR_RIL_RESET)
++		return qrtr_ril_reset(argp);
++
+ 	lock_sock(sk);
+ 
+ 	switch (cmd) {
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -1540,6 +1540,36 @@
+ 	.ssctl_id = 0x12,
+ };
+ 
++int yupik_ril_silent_ssr(bool silent);
++int yupik_ril_silent_ssr(bool silent)
++{
++	struct device_node *np;
++	struct qcom_adsp *adsp;
++	struct rproc *rproc;
++	int ret = -ENODEV;
++
++	np = of_find_compatible_node(NULL, NULL, "qcom,yupik-modem-pas");
++	if (!np)
++		return -ENODEV;
++	rproc = rproc_get_by_phandle(np->phandle);
++	of_node_put(np);
++	if (!rproc)
++		return -ENODEV;
++
++	if (rproc->ops->stop == adsp_stop) {
++		adsp = rproc->priv;
++		/* Samsung 5.4 stop reasons: bit 5 silent restart, bit 4 reported crash.
++		 * A silent restart recovers whatever the restart level says.
++		 */
++		ret = qcom_q6v5_request_restart(&adsp->q6v5, silent ? BIT(5) : BIT(4), silent);
++		if (!ret && silent)
++			adsp->subsys_recovery_disabled = false;
++	}
++	rproc_put(rproc);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(yupik_ril_silent_ssr);
++
+ static const struct rproc_ops adsp_ops = {
+ 	.unprepare = adsp_unprepare,
+ 	.start = adsp_start,
+@@ -2255,6 +2285,8 @@
+ 	}
+ 
+ 	qcom_add_ssr_subdev(rproc, &adsp->ssr_subdev, desc->ssr_name);
++	if (of_device_is_compatible(pdev->dev.of_node, "qcom,yupik-modem-pas"))
++		qcom_q6v5_track_restart(&adsp->q6v5);
+ 
+ 	/*
+ 	 * Read back the smp2p slave bits to check if the Subsystem has been
+--- a/drivers/remoteproc/qcom_q6v5.c
++++ b/drivers/remoteproc/qcom_q6v5.c
+@@ -138,7 +138,10 @@
+ 	reinit_completion(&q6v5->start_done);
+ 	reinit_completion(&q6v5->stop_done);
+ 
++	spin_lock_irq(&q6v5->restart_lock);
+ 	q6v5->running = true;
++	q6v5->restart = QCOM_Q6V5_STARTING;
++	spin_unlock_irq(&q6v5->restart_lock);
+ 	q6v5->handover_issued = false;
+ 
+ 	enable_irq(q6v5->handover_irq);
+@@ -156,6 +159,13 @@
+ int qcom_q6v5_unprepare(struct qcom_q6v5 *q6v5)
+ {
+ 	disable_irq(q6v5->handover_irq);
++
++	/* After a stop this is DOWN or RECOVERING already. Otherwise the start failed. */
++	spin_lock_irq(&q6v5->restart_lock);
++	if (q6v5->restart != QCOM_Q6V5_RECOVERING)
++		q6v5->restart = QCOM_Q6V5_DOWN;
++	spin_unlock_irq(&q6v5->restart_lock);
++
+ 	q6v5_load_state_toggle(q6v5, false);
+ 
+ 	/* Disable interconnect vote, in case handover never happened */
+@@ -392,9 +402,124 @@
+ }
+ #endif
+ 
++/*
++ * The remote reported its own death. Returns false when it was stopping or dead
++ * already. *joined tells that a restart was requested before, which covers this.
++ */
++static bool q6v5_claim_crash(struct qcom_q6v5 *q6v5, bool *joined, unsigned long *claim)
++{
++	unsigned long flags;
++	bool alive;
++
++	spin_lock_irqsave(&q6v5->restart_lock, flags);
++	alive = q6v5->running;
++	if (alive) {
++		*joined = q6v5->restart == QCOM_Q6V5_REQUESTED;
++		q6v5->running = false;
++		if (!*joined) {
++			q6v5->restart = QCOM_Q6V5_REQUESTED;
++			q6v5->restart_claim++;
++		}
++		*claim = q6v5->restart_claim;
++		q6v5->crash_seq = q6v5->seq;
++	}
++	spin_unlock_irqrestore(&q6v5->restart_lock, flags);
++
++	return alive;
++}
++
++static void q6v5_announce_crash(struct qcom_q6v5 *q6v5, const char *type)
++{
++	if (q6v5->ssr_subdev)
++		qcom_notify_early_ssr_clients(q6v5->ssr_subdev);
++
++	qcom_q6v5_send_modem_crash_uevent(q6v5, type, get_cycles());
++}
++
++/* Queue the one recovery of a claim, unless a stop ended that claim meanwhile. */
++static void q6v5_queue_recovery(struct qcom_q6v5 *q6v5, unsigned long claim,
++				enum rproc_crash_type type)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&q6v5->restart_lock, flags);
++	if (q6v5->restart == QCOM_Q6V5_REQUESTED && q6v5->restart_claim == claim) {
++		if (q6v5->rproc->recovery_disabled) {
++			queue_work(system_unbound_wq, &q6v5->crash_handler);
++		} else {
++			__pm_stay_awake(q6v5->ws);
++			rproc_report_crash(q6v5->rproc, type);
++		}
++	}
++	spin_unlock_irqrestore(&q6v5->restart_lock, flags);
++}
++
++/**
++ * qcom_q6v5_request_restart() - restart a live remote on behalf of software
++ * @q6v5:	reference to qcom_q6v5 context
++ * @stop_reason: smp2p bits that tell the remote why it is stopped
++ * @force:	recover even if recovery is disabled, and leave it enabled
++ *
++ * Never waits for a restart. A request that finds one requested, recovering or
++ * starting joins it.
++ *
++ * Return: 0 if a restart was queued or joined, -ENODEV if the remote is down
++ */
++int qcom_q6v5_request_restart(struct qcom_q6v5 *q6v5, u32 stop_reason, bool force)
++{
++	unsigned long claim;
++
++	spin_lock_irq(&q6v5->restart_lock);
++	if (q6v5->restart != QCOM_Q6V5_UP) {
++		bool down = q6v5->restart == QCOM_Q6V5_DOWN;
++
++		spin_unlock_irq(&q6v5->restart_lock);
++		dev_info(q6v5->dev, "restart request %s\n",
++			 down ? "refused, remote is down" : "joins the one in progress");
++		return down ? -ENODEV : 0;
++	}
++	q6v5->restart = QCOM_Q6V5_REQUESTED;
++	claim = ++q6v5->restart_claim;
++	q6v5->stop_reason = stop_reason;
++	q6v5->crash_seq = q6v5->seq;
++	if (force)
++		q6v5->rproc->recovery_disabled = false;
++	spin_unlock_irq(&q6v5->restart_lock);
++
++	dev_info(q6v5->dev, "restart requested, reason bits %#x\n", stop_reason);
++	q6v5_announce_crash(q6v5, "request");
++	q6v5_queue_recovery(q6v5, claim, RPROC_FATAL_ERROR);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_q6v5_request_restart);
++
++static int q6v5_restart_done(struct rproc_subdev *subdev)
++{
++	struct qcom_q6v5 *q6v5 = container_of(subdev, struct qcom_q6v5, restart_subdev);
++
++	/* A crash during the start is REQUESTED and keeps its own recovery. */
++	spin_lock_irq(&q6v5->restart_lock);
++	if (q6v5->restart == QCOM_Q6V5_STARTING)
++		q6v5->restart = QCOM_Q6V5_UP;
++	spin_unlock_irq(&q6v5->restart_lock);
++
++	return 0;
++}
++
++/* Accept restart requests. Add after all other subdevices: its start ends a restart. */
++void qcom_q6v5_track_restart(struct qcom_q6v5 *q6v5)
++{
++	q6v5->restart_subdev.start = q6v5_restart_done;
++	rproc_add_subdev(q6v5->rproc, &q6v5->restart_subdev);
++}
++EXPORT_SYMBOL_GPL(qcom_q6v5_track_restart);
++
+ static irqreturn_t q6v5_wdog_interrupt(int irq, void *data)
+ {
+ 	struct qcom_q6v5 *q6v5 = data;
++	unsigned long claim;
++	bool joined;
+ 	size_t len;
+ 	char *msg;
+ 
+@@ -402,7 +527,7 @@
+ 		complete(&q6v5->subsys_booted);
+ 
+ 	/* Sometimes the stop triggers a watchdog rather than a stop-ack */
+-	if (!q6v5->running) {
++	if (!q6v5_claim_crash(q6v5, &joined, &claim)) {
+ 		complete(&q6v5->stop_done);
+ 		return IRQ_HANDLED;
+ 	}
+@@ -412,11 +537,11 @@
+ 		q6v5->rproc->recovery_disabled ? "disabled and lead to device crash" :
+ 		"enabled and kick recovery process");
+ 
+-	q6v5->crash_seq = q6v5->seq;
+ 	msg = qcom_smem_get(QCOM_SMEM_HOST_ANY, q6v5->crash_reason, &len);
+ 	if (!IS_ERR(msg) && len > 0 && msg[0]) {
+ 		dev_err(q6v5->dev, "watchdog received: %s\n", msg);
+-		qcom_q6v5_conditional_recovery(q6v5, msg);
++		if (!joined)
++			qcom_q6v5_conditional_recovery(q6v5, msg);
+ 	} else
+ 		dev_err(q6v5->dev, "watchdog without message\n");
+ 
+@@ -426,46 +551,45 @@
+ 			dev_err(q6v5->dev, "%s\n", msg);
+ 	}
+ 
+-	q6v5->running = false;
+-
+ 	trace_rproc_qcom_event(dev_name(q6v5->dev), "q6v5_wdog", msg);
+-	if (q6v5->ssr_subdev)
+-		qcom_notify_early_ssr_clients(q6v5->ssr_subdev);
+-
+-	qcom_q6v5_send_modem_crash_uevent(q6v5, "watchdog", get_cycles());
+-
+-	if (q6v5->rproc->recovery_disabled) {
+-		queue_work(system_unbound_wq, &q6v5->crash_handler);
+-	} else {
+-		__pm_stay_awake(q6v5->ws);
+-		rproc_report_crash(q6v5->rproc, RPROC_WATCHDOG);
++	if (joined) {
++		dev_err(q6v5->dev, "crash joins the restart already requested\n");
++		return IRQ_HANDLED;
+ 	}
+ 
++	q6v5_announce_crash(q6v5, "watchdog");
++	q6v5_queue_recovery(q6v5, claim, RPROC_WATCHDOG);
++
+ 	return IRQ_HANDLED;
+ }
+ 
+ static irqreturn_t q6v5_fatal_interrupt(int irq, void *data)
+ {
+ 	struct qcom_q6v5 *q6v5 = data;
++	unsigned long claim;
++	bool joined;
+ 	size_t len;
+ 	char *msg;
+ 
+ 	if (q6v5->early_boot && !completion_done(&q6v5->subsys_booted))
+ 		complete(&q6v5->subsys_booted);
+ 
+-	if (!q6v5->running)
++	/* A remote told to stop may die instead of acknowledging. No reason to wait then. */
++	if (!q6v5_claim_crash(q6v5, &joined, &claim)) {
++		complete(&q6v5->stop_done);
+ 		return IRQ_HANDLED;
++	}
+ 
+ 	dev_err(q6v5->dev, "rproc crash at cycle:%llu, recovery state: %s\n",
+ 		get_cycles(),
+ 		q6v5->rproc->recovery_disabled ? "disabled and lead to device crash" :
+ 		"enabled and kick recovery process");
+ 
+-	q6v5->crash_seq = q6v5->seq;
+ 	msg = qcom_smem_get(QCOM_SMEM_HOST_ANY, q6v5->crash_reason, &len);
+ 	if (!IS_ERR(msg) && len > 0 && msg[0]) {
+ 		dev_err(q6v5->dev, "fatal error received: %s\n", msg);
+-		qcom_q6v5_conditional_recovery(q6v5, msg);
++		if (!joined)
++			qcom_q6v5_conditional_recovery(q6v5, msg);
+ 	} else
+ 		dev_err(q6v5->dev, "fatal error without message\n");
+ 
+@@ -483,22 +607,16 @@
+ 		dev_err(q6v5->dev, "Failed to queue symbol loader work\n");
+ 	}
+ #endif
+-	q6v5->running = false;
+-
+ 	trace_rproc_qcom_event(dev_name(q6v5->dev), "q6v5_fatal", msg);
+ 
+-	if (q6v5->ssr_subdev)
+-		qcom_notify_early_ssr_clients(q6v5->ssr_subdev);
+-
+-	qcom_q6v5_send_modem_crash_uevent(q6v5, "fatal", get_cycles());
+-
+-	if (q6v5->rproc->recovery_disabled) {
+-		queue_work(system_unbound_wq, &q6v5->crash_handler);
+-	} else {
+-		__pm_stay_awake(q6v5->ws);
+-		rproc_report_crash(q6v5->rproc, RPROC_FATAL_ERROR);
++	if (joined) {
++		dev_err(q6v5->dev, "crash joins the restart already requested\n");
++		return IRQ_HANDLED;
+ 	}
+ 
++	q6v5_announce_crash(q6v5, "fatal");
++	q6v5_queue_recovery(q6v5, claim, RPROC_FATAL_ERROR);
++
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -573,6 +691,9 @@
+  */
+ int qcom_q6v5_request_stop(struct qcom_q6v5 *q6v5, struct qcom_sysmon *sysmon)
+ {
++	unsigned long flags;
++	bool alive, recovering;
++	u32 reason;
+ 	int ret;
+ 	/*
+ 	 * a52sxq: q6v5->running is cleared by the remote's own watchdog / fatal-error interrupts before they
+@@ -584,20 +705,43 @@
+ 	 * and waits for the stop ack in that case and the ADSP recovers in 0.5 s. So: handshake whenever the
+ 	 * remote has not crashed by itself.
+ 	 */
+-	bool alive = q6v5->running;
+-
++	spin_lock_irqsave(&q6v5->restart_lock, flags);
++	alive = q6v5->running;
+ 	q6v5->running = false;
++	if (q6v5->rproc->state == RPROC_CRASHED) {
++		q6v5->restart = QCOM_Q6V5_RECOVERING;
++		reason = q6v5->stop_reason;
++	} else {
++		q6v5->restart = QCOM_Q6V5_DOWN;
++		reason = 0;
++	}
++	recovering = q6v5->restart == QCOM_Q6V5_RECOVERING;
++	q6v5->stop_reason = 0;
++	spin_unlock_irqrestore(&q6v5->restart_lock, flags);
++
++	/*
++	 * Nothing can claim until the next start. Work still queued is about the
++	 * remote that goes down here and must not restart its successor. A running
++	 * recovery holds this same work item, and drops the wakelocks when it ends.
++	 */
++	if (cancel_work(&q6v5->rproc->crash_handler) && !recovering) {
++		pm_relax(q6v5->rproc->dev.parent);
++		__pm_relax(q6v5->ws);
++	}
+ 
+ 	/* Don't perform SMP2P dance if remote isn't running */
+ 	if (qcom_sysmon_shutdown_acked(sysmon) || (q6v5->rproc->state != RPROC_RUNNING && !alive))
+ 		return 0;
+ 
++	/* As 5.4 subsys_force_stop: the reason first, then the stop request. */
++	if (reason)
++		qcom_smem_state_update_bits(q6v5->state, reason, reason);
+ 	qcom_smem_state_update_bits(q6v5->state,
+ 				    BIT(q6v5->stop_bit), BIT(q6v5->stop_bit));
+ 
+ 	ret = wait_for_completion_timeout(&q6v5->stop_done, 5 * HZ);
+ 
+-	qcom_smem_state_update_bits(q6v5->state, BIT(q6v5->stop_bit), 0);
++	qcom_smem_state_update_bits(q6v5->state, BIT(q6v5->stop_bit) | reason, 0);
+ 
+ 	return ret == 0 ? -ETIMEDOUT : 0;
+ }
+@@ -737,6 +881,8 @@
+ 	q6v5->handover = handover;
+ 	q6v5->early_boot = early_boot;
+ 	q6v5->ssr_subdev = NULL;
++	spin_lock_init(&q6v5->restart_lock);
++	q6v5->restart = QCOM_Q6V5_DOWN;
+ 
+ 	init_completion(&q6v5->start_done);
+ 	init_completion(&q6v5->stop_done);
+--- a/drivers/remoteproc/qcom_q6v5.h
++++ b/drivers/remoteproc/qcom_q6v5.h
+@@ -20,6 +20,28 @@
+ 	char str[];
+ };
+ 
++/*
++ * Restart lifecycle of one remote. qcom_q6v5.c is the only writer, always
++ * under restart_lock. The remote's crash interrupts and qcom_q6v5_request_restart()
++ * claim the same step, so one incident queues one recovery.
++ *
++ *   DOWN --prepare--> STARTING --last subdevice started--> UP
++ *   STARTING or UP --crash interrupt--> REQUESTED
++ *   UP --qcom_q6v5_request_restart()--> REQUESTED
++ *   REQUESTED or UP --stop of a crashed rproc--> RECOVERING --prepare--> STARTING
++ *   any --orderly stop, failed start--> DOWN
++ *
++ * Only the holder of the current claim queues a recovery, and a stop discards
++ * work still queued: it belongs to the incident that the stop ends.
++ */
++enum qcom_q6v5_restart {
++	QCOM_Q6V5_DOWN,
++	QCOM_Q6V5_STARTING,
++	QCOM_Q6V5_UP,
++	QCOM_Q6V5_REQUESTED,
++	QCOM_Q6V5_RECOVERING,
++};
++
+ struct qcom_q6v5 {
+ 	struct device *dev;
+ 	struct rproc *rproc;
+@@ -70,6 +92,12 @@
+ 	bool always_ssr;
+ 	struct string_node *always_ssr_reasons;
+ 	struct wakeup_source *ws;
++
++	spinlock_t restart_lock;
++	enum qcom_q6v5_restart restart;
++	unsigned long restart_claim;	/* number of the last REQUESTED */
++	u32 stop_reason;
++	struct rproc_subdev restart_subdev;
+ };
+ 
+ int ping_subsystem(struct qcom_q6v5 *q6v5);
+@@ -97,6 +125,8 @@
+ 
+ void qcom_q6v5_register_ssr_subdev(struct qcom_q6v5 *q6v5, struct rproc_subdev *ssr_subdev);
+ void qcom_q6v5_register_glink_subdev(struct qcom_q6v5 *q6v5, struct rproc_subdev *glink_subdev);
++void qcom_q6v5_track_restart(struct qcom_q6v5 *q6v5);
++int qcom_q6v5_request_restart(struct qcom_q6v5 *q6v5, u32 stop_reason, bool force);
+ int qcom_q6v5_prepare(struct qcom_q6v5 *q6v5);
+ int qcom_q6v5_unprepare(struct qcom_q6v5 *q6v5);
+ int qcom_q6v5_request_stop(struct qcom_q6v5 *q6v5, struct qcom_sysmon *sysmon);

@@ -291,3 +291,12 @@
 &{/soc/qcom,qupv3_0_geni_se@9c0000/i2c@98c000/sm5714-fled} {
 	status = "disabled";
 };
+
+/*
+ * ---- CPU2 belongs to the CPU cluster's power domain. Qualcomm's yupik.dtsi writes "Power-domains"
+ * here, which nothing reads: the cluster then powers off and flushes the RPMh sleep votes while CPU2
+ * may still run. Checked on every packaged tree by patches/oneui-612/release97/dt/cpu-topology.py.
+ */
+&CPU_PD2 {
+	power-domains = <&CLUSTER_PD>;
+};

@@ -3490,10 +3490,6 @@ void sec_bat_get_battery_info(struct sec_battery_info *battery)
 		POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, value);
 	battery->current_max = value.intval;
 
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-		POWER_SUPPLY_PROP_CHARGE_COUNTER, value);
-	battery->charge_counter = value.intval;
-
 	/* check abnormal status for wireless charging */
 	if (!(battery->current_event & SEC_BAT_CURRENT_EVENT_SKIP_HEATING_CONTROL) &&
 		(is_wireless_type(battery->cable_type) || battery->wc_tx_enable)) {
@@ -3512,6 +3508,12 @@ void sec_bat_get_battery_info(struct sec_battery_info *battery)
 	sec_bat_get_temperature_info(battery);
 
 	sec_bat_update_capacity(battery);
+
+	/* SM5714 updates cached raw_capacity during the CAPACITY read. */
+	value.intval = 0;
+	psy_do_property(battery->pdata->fuelgauge_name, get,
+		POWER_SUPPLY_PROP_CHARGE_COUNTER, value);
+	battery->charge_counter = value.intval;
 
 	/* voltage information */
 #if IS_ENABLED(CONFIG_DUAL_BATTERY)

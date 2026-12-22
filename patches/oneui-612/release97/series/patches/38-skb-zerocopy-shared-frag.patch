@@ -1,0 +1,16 @@
+Stable: fe8477e23 net: skbuff: propagate shared-frag marker in skb_zerocopy()
+Upstream: 79dc34beb1fdb3da79753e51e15c68591a2561fe
+Applied: unchanged
+
+diff --git a/net/core/skbuff.c b/net/core/skbuff.c
+--- a/net/core/skbuff.c
++++ b/net/core/skbuff.c
+@@ -3847,6 +3847,8 @@
+ 	}
+ 	skb_shinfo(to)->nr_frags = j;
+ 
++	skb_shinfo(to)->flags |= skb_shinfo(from)->flags & SKBFL_SHARED_FRAG;
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(skb_zerocopy);

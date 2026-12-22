@@ -120,6 +120,7 @@ struct rmnet_bearer_map {int bearer_id, seq;} bearers[]={{1,2},{2,3}};
 struct qos_info {int x;} mock_qos;
 #define hash_for_each_rcu(table,bkt,ep,member) for(ep=&endpoint;ep;ep=NULL)
 #define list_for_each_entry(b,head,member) for(b=bearers;b<bearers+2;b++)
+#define qmi_rmnet_log_stopped(...)
 #define spin_lock_bh(l)
 #define spin_unlock_bh(l)
 #define rmnet_get_qos_pt(d) (&mock_qos)

@@ -20,7 +20,7 @@ typedef unsigned u32,u16,u8;
 struct net_device { int unused; } dev;
 struct timer_list {int unused;};
 struct qos_info {int mux_id;struct {struct rmnet_bearer_map *bearer;int is_ll_ch;} mq[2];struct net_device *vnd_dev;} Q={.vnd_dev=&dev};
-struct rmnet_bearer_map {u32 ack_mq_idx,mq_idx,grant_size,grant_thresh,bytes_in_flight,tcp_bidir,ack_req,bearer_id,seq,rat_switch,tx_off,last_grant,last_seq,last_adjusted_grant,watchdog_started,watchdog_quit,watchdog_expire_cnt; struct timer_list watchdog; struct qos_info *qos; struct {int current_ch,auto_switched;} ch_switch;} B;
+struct rmnet_bearer_map {u32 ack_mq_idx,mq_idx,grant_size,grant_thresh,bytes_in_flight,tcp_bidir,ack_req,bearer_id,seq,rat_switch,tx_off,last_grant,last_seq,last_adjusted_grant,watchdog_started,watchdog_quit,watchdog_expire_cnt,tx_off_cnt,tx_on_cnt,held_cnt,held_all_cnt; struct timer_list watchdog; struct qos_info *qos; struct {int current_ch,auto_switched;} ch_switch;} B;
 struct dfc_flow_status_info_type_v01 {u32 mux_id,bearer_id,num_bytes,rx_bytes_valid,rx_bytes,seq_num,ll_status;};
 struct dfc_bearer_info_type_v01 {int bearer_id;} info;
 enum {INVALID_MQ=99,RMNET_CH_LL,MAX_MQ_NUM=2,ACK_MQ_OFFSET=1,dfc_qmap=1};
@@ -40,6 +40,7 @@ int pending,on[2];
 #define del_timer(...) pending=0
 #define timer_pending(t) pending
 #define unlikely(x) (x)
+#define qmi_rmnet_note_flow(...)
 #define dfc_send_ack(...) assert(0)
 #define dfc_qmap_send_ack(...) assert(0)
 """

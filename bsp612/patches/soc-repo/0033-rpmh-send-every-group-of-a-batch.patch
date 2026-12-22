@@ -1,0 +1,158 @@
+soc: qcom: rpmh: send every group of a batch
+
+rpmh_write_batch() took only the first of the groups that the caller passes (16 votes); the others were
+dropped without an error. Yupik has 27 bus votes on the CPU controller. 5.4 and mainline send them all.
+
+diff -ru b/drivers/soc/qcom/rpmh.c c/drivers/soc/qcom/rpmh.c
+--- b/drivers/soc/qcom/rpmh.c	2026-12-22 19:45:35.770762880 +0200
++++ c/drivers/soc/qcom/rpmh.c	2026-12-22 19:45:35.771217164 +0200
+@@ -298,16 +298,22 @@
+ 
+ static int flush_batch(struct rpmh_ctrlr *ctrlr, int ch)
+ {
+-	int ret;
++	int state, i, ret;
+ 
+ 	/* Send Sleep/Wake requests to the controller, expect no response IRQ */
+-	ret = rpmh_rsc_write_ctrl_data(ctrlr_to_drv(ctrlr),
+-				       &ctrlr->batch_cache[RPMH_SLEEP_STATE].msg, ch);
+-	if (ret)
+-		return ret;
++	for (state = RPMH_SLEEP_STATE; state <= RPMH_WAKE_ONLY_STATE; state++) {
++		for (i = 0; i < MAX_TCS_PER_TYPE; i++) {
++			if (!ctrlr->batch_cache[state][i].msg.num_cmds)
++				break;
++
++			ret = rpmh_rsc_write_ctrl_data(ctrlr_to_drv(ctrlr),
++						       &ctrlr->batch_cache[state][i].msg, ch);
++			if (ret)
++				return ret;
++		}
++	}
+ 
+-	return rpmh_rsc_write_ctrl_data(ctrlr_to_drv(ctrlr),
+-					&ctrlr->batch_cache[RPMH_WAKE_ONLY_STATE].msg, ch);
++	return 0;
+ }
+ 
+ /**
+@@ -330,27 +336,33 @@
+ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
+ 		     const struct tcs_cmd *cmd, u32 *n)
+ {
+-	DECLARE_COMPLETION_ONSTACK(compl);
+-	DEFINE_RPMH_MSG_ONSTACK(dev, state, &compl, rpm_msg);
+ 	struct rpmh_ctrlr *ctrlr = get_rpmh_ctrlr(dev);
+-	int ret, ch;
++	int ret = 0, ch, i;
+ 	unsigned long flags;
+ 
+ 	if (rpmh_standalone)
+ 		return 0;
+ 
++	if (!cmd || !n || !n[0])
++		return -EINVAL;
++
+ 	ret = check_ctrlr_state(ctrlr, state);
+ 	if (ret)
+ 		return ret;
+ 
+-	if (state == RPMH_ACTIVE_ONLY_STATE) {
+-		ret = __fill_rpmh_msg(&rpm_msg, state, cmd, *n);
+-		if (ret)
+-			return ret;
+-	} else {
++	if (state != RPMH_ACTIVE_ONLY_STATE) {
+ 		spin_lock_irqsave(&ctrlr->cache_lock, flags);
+-		memset(&ctrlr->batch_cache[state], 0, sizeof(struct rpmh_request));
+-		ret = __fill_rpmh_msg(&ctrlr->batch_cache[state], state, cmd, *n);
++		memset(&ctrlr->batch_cache[state], 0, sizeof(ctrlr->batch_cache[state]));
++		for (i = 0; n[i]; cmd += n[i++]) {
++			/* More than the sleep or wake TCSes can hold */
++			if (i == MAX_TCS_PER_TYPE)
++				ret = -ENOMEM;
++			else
++				ret = __fill_rpmh_msg(&ctrlr->batch_cache[state][i], state,
++						      cmd, n[i]);
++			if (ret)
++				break;
++		}
+ 		ctrlr->dirty = true;
+ 		spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+ 
+@@ -361,22 +373,30 @@
+ 	if (ch < 0)
+ 		return ch;
+ 
+-	ret = rpmh_rsc_send_data(ctrlr_to_drv(ctrlr), &rpm_msg.msg, ch);
+-	if (ret) {
+-		pr_err("Error(%d) sending RPMH message addr=%#x\n",
+-		       ret, rpm_msg.msg.cmds[0].addr);
+-		return ret;
+-	}
++	for (i = 0; n[i]; cmd += n[i++]) {
++		DECLARE_COMPLETION_ONSTACK(compl);
++		DEFINE_RPMH_MSG_ONSTACK(dev, state, &compl, rpm_msg);
+ 
+-	ret = wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS);
+-	if (!ret) {
+-		/*
+-		 * Better hope they never finish because they'll signal
+-		 * the completion that we're going to free once
+-		 * we've returned from this function.
+-		 */
+-		rpmh_rsc_debug(ctrlr_to_drv(ctrlr), &compl);
+-		BUG_ON(1);
++		ret = __fill_rpmh_msg(&rpm_msg, state, cmd, n[i]);
++		if (ret)
++			return ret;
++
++		ret = rpmh_rsc_send_data(ctrlr_to_drv(ctrlr), &rpm_msg.msg, ch);
++		if (ret) {
++			pr_err("Error(%d) sending RPMH message addr=%#x\n",
++			       ret, rpm_msg.msg.cmds[0].addr);
++			return ret;
++		}
++
++		if (!wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS)) {
++			/*
++			 * Better hope they never finish because they'll signal
++			 * the completion that we're going to free once
++			 * we've returned from this function.
++			 */
++			rpmh_rsc_debug(ctrlr_to_drv(ctrlr), &compl);
++			BUG_ON(1);
++		}
+ 	}
+ 
+ 	return 0;
+@@ -564,8 +584,7 @@
+ 		return;
+ 
+ 	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+-	memset(&ctrlr->batch_cache[RPMH_SLEEP_STATE], 0, sizeof(struct rpmh_request));
+-	memset(&ctrlr->batch_cache[RPMH_WAKE_ONLY_STATE], 0, sizeof(struct rpmh_request));
++	memset(ctrlr->batch_cache, 0, sizeof(ctrlr->batch_cache));
+ 	ctrlr->dirty = true;
+ 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+ }
+diff -ru b/drivers/soc/qcom/rpmh-internal.h c/drivers/soc/qcom/rpmh-internal.h
+--- b/drivers/soc/qcom/rpmh-internal.h	2026-12-22 19:45:35.770677650 +0200
++++ c/drivers/soc/qcom/rpmh-internal.h	2026-12-22 19:45:35.771155588 +0200
+@@ -104,14 +104,14 @@
+  * @dirty: was the cache updated since flush
+  * @in_solver_mode: Controller is busy in solver mode
+  * @flags: Controller specific flags
+- * @batch_cache: Cache sleep and wake requests sent as batch
++ * @batch_cache: Cache sleep and wake requests sent as batch, one per TCS they can fill
+  */
+ struct rpmh_ctrlr {
+ 	spinlock_t cache_lock;
+ 	bool dirty;
+ 	bool in_solver_mode;
+ 	u32 flags;
+-	struct rpmh_request batch_cache[RPMH_ACTIVE_ONLY_STATE];
++	struct rpmh_request batch_cache[RPMH_ACTIVE_ONLY_STATE][MAX_TCS_PER_TYPE];
+ 	u32 non_batch_cache_idx;
+ 	struct cache_req *non_batch_cache;
+ };

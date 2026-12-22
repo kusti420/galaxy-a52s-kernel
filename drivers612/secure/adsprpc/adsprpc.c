@@ -443,6 +443,13 @@ struct smq_invoke_ctx {
 	struct fastrpc_file *fl_interrupted;
 	uint32_t handle_interrupted;
 	struct timespec64 invoke_start_time;  /* submission timestamp for async perf */
+	/* The DSP may have seen this message, and so its DMA handles */
+	bool msg_sent;
+	/*
+	 * Position of the newest DSP response within the process, 0 = none.
+	 * Only the response callback sets it. Protected by ctxlock.
+	 */
+	uint64_t rsp_seq;
 };
 
 struct fastrpc_ctx_lst {
@@ -589,9 +596,16 @@ struct fastrpc_mmap {
 	struct timespec64 map_start_time;
 	struct timespec64 map_end_time;
 	bool is_filemap; /* flag to indicate map used in process init */
-	unsigned int ctx_refs; /* Indicates reference count for context map */
-	/* Map in use for dma handle */
-	unsigned int dma_handle_refs;
+	/*
+	 * Every holder owns exactly one of refs: a user mapping (two with
+	 * FASTRPC_ATTR_KEEP_MAP), each argument of an invoke, and the DSP while
+	 * it keeps the map as a DMA handle. The map goes away with the last one,
+	 * or at process exit. ctx_refs and dma_handle_refs say who holds them.
+	 */
+	unsigned int ctx_refs; /* refs owned by invoke arguments */
+	unsigned int dma_handle_refs; /* 1 while the DSP owns one of refs */
+	uint64_t dma_handle_seq; /* newest response that left the map to the DSP */
+	uint64_t dma_return_seq; /* newest response that returned the map */
 };
 
 enum fastrpc_perfkeys {
@@ -644,6 +658,8 @@ struct fastrpc_file {
 	struct dentry *debugfs_file;
 	struct mutex map_mutex;
 	struct mutex internal_map_mutex;
+	/* Counts DSP responses, orders completions against returned handles */
+	atomic64_t rsp_seq;
 	/* Identifies the device (MINOR_NUM_DEV / MINOR_NUM_SECURE_DEV) */
 	int dev_minor;
 	char *debug_buf;
@@ -1295,10 +1311,10 @@ static void fastrpc_mmap_free(struct fastrpc_mmap *map, uint32_t flags)
 		 * (ie process exit), so that maps will be cleared
 		 *  even though references are present.
 		 */
-		if (!map->refs && !map->ctx_refs && !map->dma_handle_refs)
-			hlist_del_init(&map->hn);
-		if (map->refs > 0 && !flags)
+		if (!flags && (map->refs || map->ctx_refs ||
+				map->dma_handle_refs))
 			return;
+		hlist_del_init(&map->hn);
 	}
 	if (map->flags == ADSP_MMAP_HEAP_ADDR ||
 				map->flags == ADSP_MMAP_REMOTE_HEAP_ADDR) {
@@ -1402,7 +1418,6 @@ static int fastrpc_mmap_create(struct fastrpc_file *fl, int fd,
 	unsigned long flags;
 	int err = 0, vmid, sgl_index = 0;
 	struct scatterlist *sgl = NULL;
-	bool take_ref = true;
 
 	if (!fl) {
 		err = -EBADF;
@@ -1416,9 +1431,7 @@ static int fastrpc_mmap_create(struct fastrpc_file *fl, int fd,
 	}
 	chan = &apps->channel[cid];
 
-	if (mflags & FASTRPC_MAP_DMA_HANDLE)
-		take_ref = false;
-	if (!fastrpc_mmap_find(fl, fd, va, len, mflags, take_ref, ppmap))
+	if (!fastrpc_mmap_find(fl, fd, va, len, mflags, true, ppmap))
 		return 0;
 	map = kzalloc(sizeof(*map), GFP_KERNEL);
 	VERIFY(err, !IS_ERR_OR_NULL(map));
@@ -1666,8 +1679,11 @@ static int fastrpc_mmap_create(struct fastrpc_file *fl, int fd,
 bail:
 	if (map)
 		ktime_get_real_ts64(&map->map_end_time);
-	if (err && map)
+	if (err && map) {
+		/* never listed: nobody else can hold it, even with KEEP_MAP */
+		map->refs = 1;
 		fastrpc_mmap_free(map, 0);
+	}
 	return err;
 }
 
@@ -2195,6 +2211,106 @@ static void context_save_interrupted(struct smq_invoke_ctx *ctx)
 	spin_unlock(&ctx->fl->hlock);
 }
 
+/* The callback may still be at work when polling has ended the invoke */
+static uint64_t fastrpc_ctx_rsp_seq(struct smq_invoke_ctx *ctx)
+{
+	struct fastrpc_channel_ctx *chan = &gfa.channel[ctx->fl->cid];
+	unsigned long irq_flags = 0;
+	uint64_t seq;
+
+	spin_lock_irqsave(&chan->ctxlock, irq_flags);
+	seq = ctx->rsp_seq;
+	spin_unlock_irqrestore(&chan->ctxlock, irq_flags);
+	return seq;
+}
+
+/*
+ * End the hold of an invoke on its DMA handles. If the DSP got the message, it
+ * keeps each handle until it returns the fd, unless a later response has
+ * returned it already. seq is the number of its response. Without one (0), as
+ * after a restart, only a response still to come can end the hold of the DSP.
+ * Caller holds map_mutex.
+ */
+static void fastrpc_ctx_put_dma_handles(struct smq_invoke_ctx *ctx,
+		uint64_t seq)
+{
+	int i = REMOTE_SCALARS_INBUFS(ctx->sc) +
+			REMOTE_SCALARS_OUTBUFS(ctx->sc);
+	int end = REMOTE_SCALARS_LENGTH(ctx->sc);
+
+	if (!seq)
+		seq = atomic64_read(&ctx->fl->rsp_seq) + 1;
+	for (; i < end; i++) {
+		struct fastrpc_mmap *map = ctx->maps[i];
+
+		if (!map)
+			continue;
+		ctx->maps[i] = NULL;
+		map->ctx_refs--;
+		if (ctx->msg_sent && seq > map->dma_return_seq) {
+			if (seq > map->dma_handle_seq)
+				map->dma_handle_seq = seq;
+			if (!map->dma_handle_refs) {
+				/* our reference passes to the DSP */
+				map->dma_handle_refs = 1;
+				continue;
+			}
+		}
+		fastrpc_mmap_free(map, 0);
+	}
+}
+
+/*
+ * The DSP returned a DMA handle fd with response seq. Only its own hold ends
+ * here, users and invokes in flight keep theirs. Caller holds map_mutex.
+ */
+static void fastrpc_return_dma_handle(struct fastrpc_file *fl, uint64_t seq,
+		int fd)
+{
+	struct fastrpc_mmap *map;
+	struct hlist_node *n;
+
+	hlist_for_each_entry_safe(map, n, &fl->maps, hn) {
+		if (map->fd != fd)
+			continue;
+		if (seq > map->dma_return_seq)
+			map->dma_return_seq = seq;
+		if (map->dma_handle_refs && map->dma_handle_seq <= seq) {
+			map->dma_handle_refs = 0;
+			fastrpc_mmap_free(map, 0);
+		}
+	}
+}
+
+/*
+ * The invoke is over: leave its DMA handles to the DSP, then take back those
+ * the DSP returned. The own handles go first, so that the list also covers them.
+ */
+static void fastrpc_ctx_end_dma_handles(struct smq_invoke_ctx *ctx)
+{
+	uint64_t seq = fastrpc_ctx_rsp_seq(ctx);
+	uint64_t *fdlist;
+	int i;
+
+	mutex_lock(&ctx->fl->map_mutex);
+	fastrpc_ctx_put_dma_handles(ctx, seq);
+	/* without a response the list is not valid and may not even exist */
+	if (!seq)
+		goto bail;
+	fdlist = (uint64_t *)(smq_phy_page_start(ctx->sc,
+			smq_invoke_buf_start(ctx->rpra, ctx->sc)) +
+			REMOTE_SCALARS_LENGTH(ctx->sc));
+	for (i = 0; i < M_FDLIST; i++) {
+		int fd = (int)READ_ONCE(fdlist[i]);
+
+		if (!fd)
+			break;
+		fastrpc_return_dma_handle(ctx->fl, seq, fd);
+	}
+bail:
+	mutex_unlock(&ctx->fl->map_mutex);
+}
+
 static void context_free(struct smq_invoke_ctx *ctx)
 {
 	uint32_t i = 0;
@@ -2204,6 +2320,7 @@ static void context_free(struct smq_invoke_ctx *ctx)
 	int cid = ctx->fl->cid;
 	struct fastrpc_channel_ctx *chan = &me->channel[cid];
 	unsigned long irq_flags = 0;
+	uint64_t seq;
 
 	i = (uint32_t)GET_TABLE_IDX_FROM_CTXID(ctx->ctxid);
 
@@ -2218,6 +2335,7 @@ static void context_free(struct smq_invoke_ctx *ctx)
 			}
 		}
 	}
+	seq = ctx->rsp_seq;
 	spin_unlock_irqrestore(&chan->ctxlock, irq_flags);
 
 	spin_lock(&ctx->fl->hlock);
@@ -2233,6 +2351,7 @@ static void context_free(struct smq_invoke_ctx *ctx)
 			ctx->maps[i]->ctx_refs--;
 		fastrpc_mmap_free(ctx->maps[i], 0);
 	}
+	fastrpc_ctx_put_dma_handles(ctx, seq);
 	mutex_unlock(&ctx->fl->map_mutex);
 
 	fastrpc_buf_free(ctx->buf, 1);
@@ -2271,6 +2390,12 @@ static void context_notify_user(struct smq_invoke_ctx *ctx,
 {
 	fastrpc_pm_awake(ctx->fl, gcinfo[ctx->fl->cid].secure);
 	ctx->retval = retval;
+	/*
+	 * The only place that numbers a response, before anyone can see it. The
+	 * final one replaces the early one, a hint does not count.
+	 */
+	if (rsp_flags != USER_EARLY_SIGNAL)
+		ctx->rsp_seq = atomic64_inc_return(&ctx->fl->rsp_seq);
 	ctx->rsp_flags = (enum fastrpc_response_flags)rsp_flags;
 	trace_fastrpc_context_complete(ctx->fl->cid, (uint64_t)ctx, retval,
 			ctx->msg.invoke.header.ctx, ctx->handle, ctx->sc);
@@ -2513,7 +2638,7 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 	size_t rlen = 0, copylen = 0, metalen = 0, lrpralen = 0, templen = 0;
 	size_t totallen = 0; //header and non ion copy buf len
 	int i, oix;
-	int err = 0, j = 0;
+	int err = 0;
 	int mflags = 0;
 	uint64_t *fdlist = NULL;
 	uint32_t *crclist = NULL;
@@ -2559,18 +2684,13 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 			err = fastrpc_mmap_create(ctx->fl, ctx->fds[i],
 					FASTRPC_ATTR_NOVA, 0, 0, dmaflags,
 					&ctx->maps[i]);
-		if (!err && ctx->maps[i])
-			ctx->maps[i]->dma_handle_refs++;
 		if (err) {
-			for (j = bufs; j < i; j++) {
-				if (ctx->maps[j] && ctx->maps[j]->dma_handle_refs) {
-					ctx->maps[j]->dma_handle_refs--;
-					fastrpc_mmap_free(ctx->maps[j], 0);
-				}
-			}
+			/* context_free drops the handles taken so far */
 			mutex_unlock(&ctx->fl->map_mutex);
 			goto bail;
 		}
+		if (ctx->maps[i])
+			ctx->maps[i]->ctx_refs++;
 		ipage += 1;
 	}
 	mutex_unlock(&ctx->fl->map_mutex);
@@ -2720,33 +2840,13 @@ static int get_args(uint32_t kernel, struct smq_invoke_ctx *ctx)
 		rpra[i].buf.pv = buf;
 	}
 	PERF_END);
-	/* Since we are not holidng map_mutex during get args whole time
-	 * it is possible that dma handle map may be removed by some invalid
-	 * fd passed by DSP. Inside the lock check if the map present or not
-	 */
-	mutex_lock(&ctx->fl->map_mutex);
+	/* this invoke holds its handle maps, they cannot go away meanwhile */
 	for (i = bufs; i < bufs + handles; ++i) {
-		struct fastrpc_mmap *mmap = NULL;
-		/* check if map  was created */
 		if (ctx->maps[i]) {
-			/* check if map still exist */
-			if (!fastrpc_mmap_find(ctx->fl, ctx->fds[i], 0, 0,
-				0, false, &mmap)) {
-				if (mmap) {
-					pages[i].addr = mmap->phys;
-					pages[i].size = mmap->size;
-				}
-
-			} else {
-				/* map already freed by some other call */
-				mutex_unlock(&ctx->fl->map_mutex);
-				ADSPRPC_ERR("could not find map associated with dma handle fd %d\n",
-					ctx->fds[i]);
-				goto bail;
-			}
+			pages[i].addr = ctx->maps[i]->phys;
+			pages[i].size = ctx->maps[i]->size;
 		}
 	}
-	mutex_unlock(&ctx->fl->map_mutex);
 	fdlist = (uint64_t *)&pages[bufs + handles];
 	crclist = (uint32_t *)&fdlist[M_FDLIST];
 	/* reset fds, crc and early wakeup hint memory */
@@ -2900,7 +3000,6 @@ static int put_args(uint32_t kernel, struct smq_invoke_ctx *ctx,
 	uint32_t sc = ctx->sc;
 	struct smq_invoke_buf *list;
 	struct smq_phy_page *pages;
-	struct fastrpc_mmap *mmap;
 	uint64_t *fdlist;
 	uint32_t *crclist = NULL, *poll = NULL;
 	uint64_t *perf_dsp_list = NULL;
@@ -2918,6 +3017,9 @@ static int put_args(uint32_t kernel, struct smq_invoke_ctx *ctx,
 	crclist = (uint32_t *)(fdlist + M_FDLIST);
 	poll = (uint32_t *)(crclist + M_CRCLIST);
 	perf_dsp_list = (uint64_t *)(poll + 1);
+
+	/* before anything that can fail */
+	fastrpc_ctx_end_dma_handles(ctx);
 
 	for (i = inbufs; i < inbufs + outbufs; ++i) {
 		if (!ctx->maps[i]) {
@@ -2941,19 +3043,6 @@ static int put_args(uint32_t kernel, struct smq_invoke_ctx *ctx,
 			ctx->maps[i] = NULL;
 		}
 	}
-	mutex_lock(&ctx->fl->map_mutex);
-	for (i = 0; i < M_FDLIST; i++) {
-		if (!fdlist[i])
-			break;
-		if (!fastrpc_mmap_find(ctx->fl, (int)fdlist[i], 0, 0,
-					0, false, &mmap)) {
-			if (mmap && mmap->dma_handle_refs) {
-				mmap->dma_handle_refs = 0;
-				fastrpc_mmap_free(mmap, 0);
-			}
-		}
-	}
-	mutex_unlock(&ctx->fl->map_mutex);
 	if (ctx->crc && crclist && rpra)
 		K_COPY_TO_USER(err, kernel, ctx->crc,
 			crclist, M_CRCLIST*sizeof(uint32_t));
@@ -3118,7 +3207,11 @@ static int fastrpc_invoke_send(struct smq_invoke_ctx *ctx,
 		msg = &msg_temp;
 	}
 
+	/* set first: once sent, the response may free an async ctx at any time */
+	ctx->msg_sent = true;
 	err = rpmsg_send(channel_ctx->rpdev->ept, (void *)msg, sizeof(*msg));
+	if (err)
+		ctx->msg_sent = false;
 	mutex_unlock(&channel_ctx->rpmsg_mutex);
 	trace_fastrpc_rpmsg_send(cid, (uint64_t)ctx, msg->invoke.header.ctx,
 		handle, sc, msg->invoke.page.addr, msg->invoke.page.size);
@@ -3557,8 +3650,11 @@ read_async_job:
 		PERF(ctx->fl->profile, GET_COUNTER(perf_counter, PERF_INVARGS),
 		inv_args(ctx);
 		PERF_END);
-		if (ctx->retval != 0)
+		if (ctx->retval != 0) {
+			/* no output, but the DSP may have returned handles */
+			fastrpc_ctx_end_dma_handles(ctx);
 			goto bail;
+		}
 		PERF(ctx->fl->profile, GET_COUNTER(perf_counter, PERF_PUTARGS),
 		VERIFY(ierr, 0 == (ierr = put_args(0, ctx, NULL)));
 		PERF_END);

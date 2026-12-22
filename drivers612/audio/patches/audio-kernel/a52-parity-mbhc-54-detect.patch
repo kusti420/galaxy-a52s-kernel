@@ -1,0 +1,97 @@
+Jack plug detection as Samsung 5.4 on a52sxq (cross connection, ADC scale, ground detection, 3 s re-read).
+
+diff --git a/asoc/codecs/wcd-mbhc-adc.c b/asoc/codecs/wcd-mbhc-adc.c
+index 4ebfb2be..4215e062 100644
+--- a/asoc/codecs/wcd-mbhc-adc.c
++++ b/asoc/codecs/wcd-mbhc-adc.c
+@@ -25,7 +25,7 @@
+ 
+ #define WCD_MBHC_ADC_HS_THRESHOLD_MV    1700
+ #define WCD_MBHC_ADC_HPH_THRESHOLD_MV   75
+-#define WCD_MBHC_ADC_MICBIAS_MV         1800
++#define WCD_MBHC_ADC_MICBIAS_MV         2800	/* a52sxq: Samsung 5.4 (Qualcomm: 1800) */
+ #define WCD_MBHC_FAKE_INS_RETRY         4
+ 
+ static int wcd_mbhc_get_micbias(struct wcd_mbhc *mbhc)
+@@ -53,7 +53,7 @@ static int wcd_mbhc_get_micbias(struct wcd_mbhc *mbhc)
+ static int wcd_get_voltage_from_adc(u8 val, int micbias)
+ {
+ 	/* Formula for calculating voltage from ADC
+-	 * Voltage = ADC_RESULT*12.5mV*V_MICBIAS/1.8
++	 * Voltage = ADC_RESULT*12.5mV*V_MICBIAS/WCD_MBHC_ADC_MICBIAS_MV
+ 	 */
+ 	return ((val * 125 * micbias)/(WCD_MBHC_ADC_MICBIAS_MV * 10));
+ }
+@@ -293,6 +293,9 @@ static int wcd_check_cross_conn(struct wcd_mbhc *mbhc)
+ 	u8 adc_en = 0;
+ 
+ 	pr_debug("%s: enter\n", __func__);
++	if (mbhc->mbhc_cfg->no_spl_headset)
++		return 0;
++
+ 	/* Check for button press and plug detection */
+ 	if (wcd_swch_level_remove(mbhc)) {
+ 		pr_debug("%s: Switch level is low\n", __func__);
+@@ -842,7 +845,8 @@ correct_plug_type:
+ 		} else {
+ 			pr_debug("%s: cable might be headset: %d\n", __func__,
+ 				 plug_type);
+-			if (plug_type != MBHC_PLUG_TYPE_GND_MIC_SWAP) {
++			if (plug_type != MBHC_PLUG_TYPE_GND_MIC_SWAP &&
++			    !mbhc->mbhc_cfg->no_spl_headset) {
+ 				plug_type = wcd_mbhc_get_plug_from_adc(
+ 						mbhc, output_mv);
+ 				if (!spl_hs_reported &&
+diff --git a/asoc/codecs/wcd-mbhc-v2.c b/asoc/codecs/wcd-mbhc-v2.c
+index 5a9d2bf9..54ed71eb 100644
+--- a/asoc/codecs/wcd-mbhc-v2.c
++++ b/asoc/codecs/wcd-mbhc-v2.c
+@@ -1668,6 +1668,7 @@ int wcd_mbhc_start(struct wcd_mbhc *mbhc, struct wcd_mbhc_config *mbhc_cfg)
+ 	struct snd_soc_component *component;
+ 	struct snd_soc_card *card;
+ 	const char *usb_c_dt = "qcom,msm-mbhc-usbc-audio-supported";
++	const char *gnd_det = "qcom,msm-mbhc-gnd-det";
+ 
+ 	if (!mbhc || !mbhc_cfg)
+ 		return -EINVAL;
+@@ -1694,6 +1695,11 @@ int wcd_mbhc_start(struct wcd_mbhc *mbhc, struct wcd_mbhc_config *mbhc_cfg)
+ 			"%s: skipping USB c analog configuration\n", __func__);
+ 	}
+ 
++	mbhc_cfg->gnd_det_en =
++		of_property_read_bool(card->dev->of_node, gnd_det);
++	dev_info(card->dev, "%s: gnd_det_en %d\n", __func__,
++		 mbhc_cfg->gnd_det_en);
++
+ 	/* Parse fsa switch handle */
+ 	if (mbhc_cfg->enable_usbc_analog) {
+ 		dev_dbg(mbhc->component->dev, "%s: usbc analog enabled\n",
+diff --git a/asoc/lahaina.c b/asoc/lahaina.c
+index 86d536da..914b77b5 100644
+--- a/asoc/lahaina.c
++++ b/asoc/lahaina.c
+@@ -967,6 +967,7 @@ static struct wcd_mbhc_config wcd_mbhc_cfg = {
+ 	.anc_micbias = MIC_BIAS_2,
+ 	.enable_anc_mic_detect = false,
+ 	.moisture_duty_cycle_en = true,
++	.no_spl_headset = true,	/* a52sxq: as on Samsung 5.4 */
+ };
+ 
+ /* set audio task affinity to core 1 & 2 */
+diff --git a/include/asoc/wcd-mbhc-v2.h b/include/asoc/wcd-mbhc-v2.h
+index 934ce3c2..20fdb91a 100644
+--- a/include/asoc/wcd-mbhc-v2.h
++++ b/include/asoc/wcd-mbhc-v2.h
+@@ -439,6 +439,12 @@ struct wcd_mbhc_config {
+ 	bool enable_anc_mic_detect;
+ 	u32 enable_usbc_analog;
+ 	bool moisture_duty_cycle_en;
++	/*
++	 * Samsung 5.4 mbhc_spl_headset = false, as on a52sxq: no GND/MIC cross
++	 * connection check and no early report from the plug correction loop.
++	 * Inverted so that other boards keep the behaviour they have.
++	 */
++	bool no_spl_headset;
+ };
+ 
+ struct wcd_mbhc_intr {

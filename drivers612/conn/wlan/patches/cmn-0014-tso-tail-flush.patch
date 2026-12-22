@@ -1,0 +1,39 @@
+--- a/dp/wifi3.0/dp_tx.c
++++ b/dp/wifi3.0/dp_tx.c
+@@ -2179,6 +2179,7 @@
+ 	struct dp_soc *soc = pdev->soc;
+ 	struct dp_tx_desc_s *tx_desc;
+ 	bool is_cce_classified = false;
++	bool enqueued = false;
+ 	QDF_STATUS status;
+ 	uint16_t htt_tcl_metadata = 0;
+ 	struct dp_tx_queue *tx_q = &msdu_info->tx_queue;
+@@ -2203,6 +2204,19 @@
+ 				tx_q->desc_pool_id);
+ 
+ 		if (!tx_desc) {
++			/*
++			 * Earlier TSO segments may have deferred the TCL head
++			 * write to the last segment. A preparation failure skips
++			 * tx_hw_enqueue and its normal error flush. Publish the
++			 * queued prefix through the same PM-aware path.
++			 */
++			if (enqueued && msdu_info->frm_type == dp_tx_frm_tso &&
++			    i + 1 == msdu_info->num_seg) {
++				dp_tx_is_hp_update_required(i, msdu_info);
++				dp_tx_check_and_flush_hp(soc, QDF_STATUS_E_FAILURE,
++							 msdu_info);
++			}
++
+ 			if (msdu_info->frm_type == dp_tx_frm_me) {
+ 				prep_desc_fail++;
+ 				dp_tx_me_free_buf(pdev,
+@@ -2372,6 +2386,8 @@
+ 			goto done;
+ 		}
+ 
++		enqueued = true;
++
+ 		/*
+ 		 * TODO
+ 		 * if tso_info structure can be modified to have curr_seg

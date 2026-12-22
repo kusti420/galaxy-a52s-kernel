@@ -1,0 +1,109 @@
+--- a/fs/exfat/super.c
++++ b/fs/exfat/super.c
+@@ -864,6 +864,62 @@
+ 	inode_init_once(&ei->vfs_inode);
+ }
+ 
++/* Samsung SystemUI observes this path for removable-volume errors. */
++static struct kset *sdfat_kset;
++static struct kobject *ro_event;
++
++static void exfat_event_release(struct kobject *kobj)
++{
++	kfree(kobj);
++}
++
++static const struct kobj_type exfat_event_type = {
++	.release = exfat_event_release,
++};
++
++static void exfat_event_exit(void)
++{
++	kobject_put(ro_event);
++	if (sdfat_kset)
++		kset_unregister(sdfat_kset);
++}
++
++static void exfat_event_init(void)
++{
++	struct kobject *event;
++
++	sdfat_kset = kset_create_and_add("sdfat", NULL, fs_kobj);
++	if (!sdfat_kset)
++		return;
++	event = kzalloc(sizeof(*event), GFP_KERNEL);
++	if (!event)
++		goto unregister;
++	event->kset = sdfat_kset;
++	if (kobject_init_and_add(event, &exfat_event_type, NULL, "uevent")) {
++		kobject_put(event);
++		goto unregister;
++	}
++	ro_event = event;
++	return;
++unregister:
++	kset_unregister(sdfat_kset);
++	sdfat_kset = NULL;
++}
++
++void exfat_notify_readonly(struct super_block *sb)
++{
++	struct block_device *bdev = sb->s_bdev;
++	char major[24], minor[24];
++	char *env[] = { major, minor, NULL };
++
++	if (!ro_event || !bdev || test_bit(GD_DEAD, &bdev->bd_disk->state))
++		return;
++
++	snprintf(major, sizeof(major), "MAJOR=%u", MAJOR(bdev->bd_dev));
++	snprintf(minor, sizeof(minor), "MINOR=%u", MINOR(bdev->bd_dev));
++	kobject_uevent_env(ro_event, KOBJ_CHANGE, env);
++}
++
+ static int __init init_exfat_fs(void)
+ {
+ 	int err;
+@@ -881,6 +937,7 @@
+ 		goto shutdown_cache;
+ 	}
+ 
++	exfat_event_init();
+ 	err = register_filesystem(&exfat_fs_type);
+ 	if (err)
+ 		goto destroy_cache;
+@@ -888,6 +945,7 @@
+ 	return 0;
+ 
+ destroy_cache:
++	exfat_event_exit();
+ 	kmem_cache_destroy(exfat_inode_cachep);
+ shutdown_cache:
+ 	exfat_cache_shutdown();
+@@ -903,6 +961,7 @@
+ 	rcu_barrier();
+ 	kmem_cache_destroy(exfat_inode_cachep);
+ 	unregister_filesystem(&exfat_fs_type);
++	exfat_event_exit();
+ 	exfat_cache_shutdown();
+ }
+ 
+--- a/fs/exfat/misc.c
++++ b/fs/exfat/misc.c
+@@ -43,6 +43,7 @@
+ 	} else if (opts->errors == EXFAT_ERRORS_RO && !sb_rdonly(sb)) {
+ 		sb->s_flags |= SB_RDONLY;
+ 		exfat_err(sb, "Filesystem has been set read-only");
++		exfat_notify_readonly(sb);
+ 	}
+ }
+ 
+--- a/fs/exfat/exfat_fs.h
++++ b/fs/exfat/exfat_fs.h
+@@ -541,6 +541,7 @@
+ void exfat_free_upcase_table(struct exfat_sb_info *sbi);
+ 
+ /* exfat/misc.c */
++void exfat_notify_readonly(struct super_block *sb);
+ void __exfat_fs_error(struct super_block *sb, int report, const char *fmt, ...)
+ 		__printf(3, 4) __cold;
+ #define exfat_fs_error(sb, fmt, args...)          \

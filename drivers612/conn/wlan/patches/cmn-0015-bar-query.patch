@@ -1,0 +1,236 @@
+--- a/dp/wifi3.0/dp_internal.h
++++ b/dp/wifi3.0/dp_internal.h
+@@ -1561,6 +1561,4 @@
+ void dp_rx_tid_stats_cb(struct dp_soc *soc, void *cb_ctxt,
+ 	union hal_reo_status *reo_status);
+-void dp_rx_bar_stats_cb(struct dp_soc *soc, void *cb_ctxt,
+-		union hal_reo_status *reo_status);
+ uint16_t dp_tx_me_send_convert_ucast(struct cdp_soc_t *soc, uint8_t vdev_id,
+ 				     qdf_nbuf_t nbuf,
+@@ -1589,5 +1587,5 @@
+ int dp_peer_rxtid_stats(struct dp_peer *peer,
+ 			dp_rxtid_stats_cmd_cb dp_stats_cmd_cb,
+-			void *cb_ctxt);
++			void *cb_ctxt, bool *send_failed);
+ QDF_STATUS
+ dp_set_pn_check_wifi3(struct cdp_soc_t *soc, uint8_t vdev_id,
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -8401,38 +8401,4 @@
+ 
+ /**
+- * dp_rx_bar_stats_cb(): BAR received stats callback
+- * @soc: SOC handle
+- * @cb_ctxt: Call back context
+- * @reo_status: Reo status
+- *
+- * return: void
+- */
+-void dp_rx_bar_stats_cb(struct dp_soc *soc, void *cb_ctxt,
+-	union hal_reo_status *reo_status)
+-{
+-	struct dp_pdev *pdev = (struct dp_pdev *)cb_ctxt;
+-	struct hal_reo_queue_status *queue_status = &(reo_status->queue_status);
+-
+-	if (!dp_check_pdev_exists(soc, pdev)) {
+-		dp_err_rl("pdev doesn't exist");
+-		return;
+-	}
+-
+-	if (!qdf_atomic_read(&soc->cmn_init_done))
+-		return;
+-
+-	if (queue_status->header.status != HAL_REO_CMD_SUCCESS) {
+-		DP_PRINT_STATS("REO stats failure %d",
+-			       queue_status->header.status);
+-		qdf_atomic_set(&(pdev->stats_cmd_complete), 1);
+-		return;
+-	}
+-
+-	pdev->stats.rx.bar_recv_cnt += queue_status->bar_rcvd_cnt;
+-	qdf_atomic_set(&(pdev->stats_cmd_complete), 1);
+-
+-}
+-
+-/**
+  * dp_aggregate_vdev_stats(): Consolidate stats at VDEV level
+  * @vdev: DP VDEV handle
+@@ -8865,5 +8831,5 @@
+ 
+ 	dp_print_peer_stats(peer);
+-	dp_peer_rxtid_stats(peer, dp_rx_tid_stats_cb, NULL);
++	dp_peer_rxtid_stats(peer, dp_rx_tid_stats_cb, NULL, NULL);
+ 
+ 	dp_peer_unref_delete(peer, DP_MOD_ID_CDP);
+@@ -12711,5 +12677,6 @@
+ 
+ 	rx_stats_sent_cnt =
+-		dp_peer_rxtid_stats(peer, dp_rx_hw_stats_cb, rx_hw_stats);
++		dp_peer_rxtid_stats(peer, dp_rx_hw_stats_cb,
++				    rx_hw_stats, NULL);
+ 	if (!rx_stats_sent_cnt) {
+ 		dp_err("no tid stats sent successfully");
+--- a/dp/wifi3.0/dp_peer.c
++++ b/dp/wifi3.0/dp_peer.c
+@@ -5232,4 +5232,5 @@
+  * @dp_stats_cmd_cb: REO command callback function
+  * @cb_ctxt: Callback context
++ * @send_failed: Optional sticky flag for rejected stats commands
+  *
+  * Return: count of tid stats cmd send succeeded
+@@ -5237,5 +5238,5 @@
+ int dp_peer_rxtid_stats(struct dp_peer *peer,
+ 			dp_rxtid_stats_cmd_cb dp_stats_cmd_cb,
+-			void *cb_ctxt)
++			void *cb_ctxt, bool *send_failed)
+ {
+ 	struct dp_soc *soc = peer->vdev->pdev->soc;
+@@ -5272,4 +5273,6 @@
+ 			if (QDF_IS_STATUS_SUCCESS(status))
+ 				stats_cmd_sent_cnt++;
++			else if (send_failed)
++				*send_failed = true;
+ 
+ 			/* Flush REO descriptor from HW cache to update stats
+--- a/dp/wifi3.0/dp_stats.c
++++ b/dp/wifi3.0/dp_stats.c
+@@ -17,4 +17,6 @@
+  * PERFORMANCE OF THIS SOFTWARE.
+  */
++#include <linux/refcount.h>
++#include <linux/wait.h>
+ #include "qdf_types.h"
+ #include "dp_peer.h"
+@@ -72,5 +74,4 @@
+ #define DP_RXDMA_ERR_LENGTH (6 * HAL_RXDMA_ERR_MAX)
+ #define DP_REO_ERR_LENGTH (6 * HAL_REO_ERR_MAX)
+-#define STATS_PROC_TIMEOUT        (HZ / 1000)
+ 
+ #define dp_stats_alert(params...) QDF_TRACE_FATAL(QDF_MODULE_ID_DP_STATS, params)
+@@ -6373,14 +6374,36 @@
+ }
+ 
+-/*
+- * dp_aggregate_pdev_ctrl_frames_stats()- function to agreegate peer stats
+- * Current scope is bar received count
+- *
+- * @soc : Datapath SOC handle
+- * @peer: Datapath peer handle
+- * @arg : argument to iterate function
+- *
+- * Return: void
+- */
++struct dp_bar_result {
++	uint32_t count;
++	bool partial;
++};
++
++/* A timed-out query remains private to its outstanding REO callbacks. */
++struct dp_bar_query {
++	refcount_t refs;
++	wait_queue_head_t wait;
++	atomic_t replies;
++	atomic_t count;
++	atomic_t failed;
++};
++
++static void dp_rx_bar_stats_cb(struct dp_soc *soc, void *cb_ctxt,
++			       union hal_reo_status *reo_status)
++{
++	struct dp_bar_query *query = cb_ctxt;
++	struct hal_reo_queue_status *status = &reo_status->queue_status;
++
++	if (status->header.status == HAL_REO_CMD_SUCCESS)
++		atomic_add(status->bar_rcvd_cnt, &query->count);
++	else
++		atomic_set(&query->failed, status->header.status);
++
++	/* Publish the result before the waiter sees the final reply. */
++	atomic_inc_return(&query->replies);
++	wake_up(&query->wait);
++	if (refcount_dec_and_test(&query->refs))
++		qdf_mem_free(query);
++}
++
+ static void
+ dp_peer_ctrl_frames_stats_get(struct dp_soc *soc,
+@@ -6388,16 +6411,36 @@
+ 			      void *arg)
+ {
+-	uint32_t waitcnt;
+-	struct dp_pdev *pdev = peer->vdev->pdev;
+-
+-	waitcnt = 0;
+-	dp_peer_rxtid_stats(peer, dp_rx_bar_stats_cb, pdev);
+-	while (!(qdf_atomic_read(&pdev->stats_cmd_complete)) &&
+-	       waitcnt < 10) {
+-		schedule_timeout_interruptible(
+-				STATS_PROC_TIMEOUT);
+-		waitcnt++;
+-	}
+-	qdf_atomic_set(&pdev->stats_cmd_complete, 0);
++	struct dp_bar_result *bar = arg;
++	struct dp_bar_query *query;
++	int sent, failure;
++
++	query = qdf_mem_malloc(sizeof(*query));
++	if (!query) {
++		bar->partial = true;
++		return;
++	}
++
++	/* Replies can arrive inline. Reserve one reference per possible TID
++	 * plus the caller, then return unused references with the caller's.
++	 */
++	refcount_set(&query->refs, DP_MAX_TIDS + 1);
++	init_waitqueue_head(&query->wait);
++	atomic_set(&query->replies, 0);
++	atomic_set(&query->count, 0);
++	atomic_set(&query->failed, 0);
++	sent = dp_peer_rxtid_stats(peer, dp_rx_bar_stats_cb, query,
++				   &bar->partial);
++	if (sent && wait_event_interruptible_timeout(query->wait,
++			atomic_read_acquire(&query->replies) == sent,
++			msecs_to_jiffies(10)) <= 0)
++		bar->partial = true;
++	failure = atomic_read(&query->failed);
++	if (failure) {
++		DP_PRINT_STATS("REO stats failure %d", failure);
++		bar->partial = true;
++	}
++	bar->count += atomic_read(&query->count);
++	if (refcount_sub_and_test(DP_MAX_TIDS + 1 - sent, &query->refs))
++		qdf_mem_free(query);
+ }
+ 
+@@ -6578,4 +6621,6 @@
+ dp_print_pdev_rx_stats(struct dp_pdev *pdev)
+ {
++	struct dp_bar_result bar = {0};
++
+ 	DP_PRINT_STATS("PDEV Rx Stats:\n");
+ 	DP_PRINT_STATS("Received From HW (Per Rx Ring):");
+@@ -6639,8 +6684,10 @@
+ 
+ 	dp_pdev_iterate_peer_lock_safe(pdev, dp_peer_ctrl_frames_stats_get,
+-				       NULL, DP_MOD_ID_GENERIC_STATS);
+-	/* Get bar_recv_cnt */
+-	DP_PRINT_STATS("BAR Received Count: = %u",
+-		       pdev->stats.rx.bar_recv_cnt);
++				       &bar, DP_MOD_ID_GENERIC_STATS);
++	/* Queue stats are sampled without clearing the hardware counters. */
++	if (!bar.partial)
++		WRITE_ONCE(pdev->stats.rx.bar_recv_cnt, bar.count);
++	DP_PRINT_STATS("BAR Received Count: = %u%s", bar.count,
++		       bar.partial ? " (partial)" : "");
+ 
+ 	DP_PRINT_STATS("RX Buffer Pool Stats:\n");
+--- a/dp/wifi3.0/dp_types.h
++++ b/dp/wifi3.0/dp_types.h
+@@ -2721,6 +2721,4 @@
+ 	qdf_atomic_t mc_num_vap_attached;
+ 
+-	qdf_atomic_t stats_cmd_complete;
+-
+ #ifdef IPA_OFFLOAD
+ 	ipa_uc_op_cb_type ipa_uc_op_cb;

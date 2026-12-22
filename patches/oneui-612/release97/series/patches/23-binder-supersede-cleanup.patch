@@ -1,0 +1,20 @@
+Stable: 60a9f7323ae7 binder: fix is_failure flag for superseded transaction cleanup
+Upstream: 22c135635fdd9816c0ef140d6de7b2e4fdf73e89
+Stable: 7fd609fb0e9d binder: fix leaked fd fixups on TF_UPDATE_TXN supersede
+Upstream: c4c02084d6687d5cd5edccaf52cc45e5160f1184
+Applied: unchanged
+
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -3127,8 +3127,9 @@ static int binder_proc_transaction(struct binder_transaction *t,
+ 		t_outdated->buffer = NULL;
+ 		buffer->transaction = NULL;
+ 		trace_binder_transaction_update_buffer_release(buffer);
+-		binder_release_entire_buffer(proc, NULL, buffer, false);
++		binder_release_entire_buffer(proc, NULL, buffer, true);
+ 		binder_alloc_free_buf(&proc->alloc, buffer);
++		binder_free_txn_fixups(t_outdated);
+ 		kfree(t_outdated);
+ 		binder_stats_deleted(BINDER_STAT_TRANSACTION);
+ 	}

@@ -1,0 +1,84 @@
+--- a/kernel/power/wakeup_reason.c
++++ b/kernel/power/wakeup_reason.c
+@@ -63,10 +63,8 @@
+ static int wakeup_reason;
+ static char non_irq_wake_reason[MAX_SUSPEND_ABORT_LEN];
+ 
+-static ktime_t last_monotime; /* monotonic time before last suspend */
+-static ktime_t curr_monotime; /* monotonic time after last suspend */
+-static ktime_t last_stime; /* monotonic boottime offset before last suspend */
+-static ktime_t curr_stime; /* monotonic boottime offset after last suspend */
++static ktime_t start_mono, start_sleep;
++static ktime_t last_awake_duration, last_sleep_duration;
+ 
+ static void init_node(struct wakeup_irq_node *p, int irq)
+ {
+@@ -330,25 +328,17 @@
+ static ssize_t last_suspend_time_show(struct kobject *kobj,
+ 			struct kobj_attribute *attr, char *buf)
+ {
+-	struct timespec64 sleep_time;
+-	struct timespec64 total_time;
+-	struct timespec64 suspend_resume_time;
+-
+-	/*
+-	 * total_time is calculated from monotonic bootoffsets because
+-	 * unlike CLOCK_MONOTONIC it include the time spent in suspend state.
+-	 */
+-	total_time = ktime_to_timespec64(ktime_sub(curr_stime, last_stime));
+-
+-	/*
+-	 * suspend_resume_time is calculated as monotonic (CLOCK_MONOTONIC)
+-	 * time interval before entering suspend and post suspend.
+-	 */
+-	suspend_resume_time =
+-		ktime_to_timespec64(ktime_sub(curr_monotime, last_monotime));
+-
+-	/* sleep_time = total_time - suspend_resume_time */
+-	sleep_time = timespec64_sub(total_time, suspend_resume_time);
++	struct timespec64 sleep_time, suspend_resume_time;
++	unsigned long flags;
++	ktime_t awake, asleep;
++
++	spin_lock_irqsave(&wakeup_reason_lock, flags);
++	awake = last_awake_duration;
++	asleep = last_sleep_duration;
++	spin_unlock_irqrestore(&wakeup_reason_lock, flags);
++
++	suspend_resume_time = ktime_to_timespec64(awake);
++	sleep_time = ktime_to_timespec64(asleep);
+ 
+ 	/* Prevent negative durations caused by mismatched clock interval races. */
+ 	if (suspend_resume_time.tv_sec < 0)
+@@ -374,19 +364,23 @@
+ static int wakeup_reason_pm_event(struct notifier_block *notifier,
+ 		unsigned long pm_event, void *unused)
+ {
++	unsigned long flags;
++	ktime_t mono, sleep;
++
+ 	switch (pm_event) {
+ 	case PM_SUSPEND_PREPARE:
+-		/* monotonic time since boot */
+-		last_monotime = ktime_get();
+-		/* monotonic time since boot including the time spent in suspend */
+-		last_stime = ktime_get_boottime();
++		start_mono = ktime_get();
++		/* Read accumulated sleep without skew between clock samples. */
++		start_sleep = ktime_mono_to_any(0, TK_OFFS_BOOT);
+ 		clear_wakeup_reasons();
+ 		break;
+ 	case PM_POST_SUSPEND:
+-		/* monotonic time since boot */
+-		curr_monotime = ktime_get();
+-		/* monotonic time since boot including the time spent in suspend */
+-		curr_stime = ktime_get_boottime();
++		mono = ktime_get();
++		sleep = ktime_mono_to_any(0, TK_OFFS_BOOT);
++		spin_lock_irqsave(&wakeup_reason_lock, flags);
++		last_awake_duration = ktime_sub(mono, start_mono);
++		last_sleep_duration = ktime_sub(sleep, start_sleep);
++		spin_unlock_irqrestore(&wakeup_reason_lock, flags);
+ 		print_wakeup_sources();
+ 		break;
+ 	default:

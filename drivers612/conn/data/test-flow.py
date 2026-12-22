@@ -42,6 +42,9 @@ static int dfc_mode,fail,live;
 #define list_del(p) do{if(flow && (void*)(p)==(void*)&flow->list)flow=NULL;}while(0)
 #define list_empty(p) (!flow&&!shared)
 #define netif_tx_wake_all_queues(d) do{for(int j=0;j<32;j++)(d)->run[j]=1;}while(0)
+#define qmi_rmnet_note_flow(...)
+#define qmi_rmnet_log_bearer(...)
+#define pr_info_ratelimited(...)
 #define dfc_send_ack(...) abort()
 #define qmi_rmnet_flow_control(d,i,on) ((d)->run[i]=(on))
 

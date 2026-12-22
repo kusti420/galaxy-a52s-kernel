@@ -149,10 +149,8 @@ out:
 	if (!desc)
 		return;
 
-	while (desc->depth > 0) {
-		enable_irq(irq);
-		input_info(true, pdata->dev, "%s: depth: %d\n", __func__, desc->depth);
-	}
+	/* Balance only the disable taken when this work was queued. */
+	enable_irq(irq);
 }
 
 int sec_input_handler_start(struct device *dev)
@@ -172,8 +170,9 @@ int sec_input_handler_start(struct device *dev)
 		if (!pdata->resume_done.done) {
 			if (!IS_ERR_OR_NULL(pdata->irq_workqueue)) {
 				input_info(true, dev, "%s: disable irq and queue waiting work\n", __func__);
-				disable_irq_nosync(gpio_to_irq(pdata->irq_gpio));
-				queue_work(pdata->irq_workqueue, &pdata->irq_work);
+				disable_irq_nosync(irq);
+				if (!queue_work(pdata->irq_workqueue, &pdata->irq_work))
+					enable_irq(irq);
 			} else {
 				input_err(true, dev, "%s: irq_workqueue not exist\n", __func__);
 			}

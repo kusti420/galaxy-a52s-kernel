@@ -1,0 +1,199 @@
+diff --git a/arch/arm64/kvm/mmu.c b/arch/arm64/kvm/mmu.c
+index b6c5168..2ba16c6 100644
+--- a/arch/arm64/kvm/mmu.c
++++ b/arch/arm64/kvm/mmu.c
+@@ -12,6 +12,7 @@
+ #include <linux/io.h>
+ #include <linux/hugetlb.h>
+ #include <linux/interval_tree_generic.h>
++#include <linux/pagemap.h>
+ #include <linux/sched/signal.h>
+ #include <trace/events/kvm.h>
+ #include <asm/pgalloc.h>
+@@ -2001,6 +2002,36 @@ void pkvm_release_ppage(struct kvm_pinned_page *ppage, bool dirty)
+ 	}
+ }
+ 
++/*
++ * Synchronise the folios with truncate_inode_partial_folio(). After this
++ * function returns, the latter will observe the pin on the folio and will
++ * fall back on the host stage-2 fault robust slow path.
++ */
++static int pkvm_sync_folios(struct list_head *ppages)
++{
++	struct kvm_pinned_page *ppage;
++	struct folio *folio = NULL;
++
++	list_for_each_entry(ppage, ppages, list_node) {
++		struct page *page = pfn_to_page(ppage->pfn);
++		int ret;
++
++		if (folio == page_folio(page))
++			continue;
++
++		folio = page_folio(page);
++		if (!folio_test_swapbacked(folio))
++			continue;
++
++		ret = folio_lock_killable(folio);
++		if (ret)
++			return ret;
++		folio_unlock(folio);
++	}
++
++	return 0;
++}
++
+ static int pkvm_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa, size_t size,
+ 			  struct kvm_memory_slot *memslot)
+ {
+@@ -2054,6 +2085,10 @@ static int pkvm_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa, size_t s
+ 		goto free_pages;
+ 	}
+ 
++	ret = pkvm_sync_folios(&ppages);
++	if (ret)
++		goto free_ppages;
++
+ 	ret = __pkvm_topup_stage2_memcache(vcpu, &ppages);
+ 	if (ret)
+ 		goto free_ppages;
+diff --git a/drivers/base/base.h b/drivers/base/base.h
+index c4ffd09..44b74aa 100644
+--- a/drivers/base/base.h
++++ b/drivers/base/base.h
+@@ -247,6 +247,7 @@ void device_links_driver_cleanup(struct device *dev);
+ void device_links_no_driver(struct device *dev);
+ bool device_links_busy(struct device *dev);
+ void device_links_unbind_consumers(struct device *dev);
++bool device_link_flag_is_sync_state_only(u32 flags);
+ void fw_devlink_drivers_done(void);
+ void fw_devlink_probing_done(void);
+ 
+diff --git a/drivers/base/core.c b/drivers/base/core.c
+index ba9b4cb..b00f335 100644
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -287,7 +287,7 @@ static bool device_is_ancestor(struct device *dev, struct device *target)
+ #define DL_MARKER_FLAGS		(DL_FLAG_INFERRED | \
+ 				 DL_FLAG_CYCLE | \
+ 				 DL_FLAG_MANAGED)
+-static inline bool device_link_flag_is_sync_state_only(u32 flags)
++bool device_link_flag_is_sync_state_only(u32 flags)
+ {
+ 	return (flags & ~DL_MARKER_FLAGS) == DL_FLAG_SYNC_STATE_ONLY;
+ }
+diff --git a/drivers/base/power/main.c b/drivers/base/power/main.c
+index b59cfe6..cbf2865 100644
+--- a/drivers/base/power/main.c
++++ b/drivers/base/power/main.c
+@@ -279,7 +279,8 @@ static void dpm_wait_for_suppliers(struct device *dev, bool async)
+ 	 * walking.
+ 	 */
+ 	list_for_each_entry_rcu_locked(link, &dev->links.suppliers, c_node)
+-		if (READ_ONCE(link->status) != DL_STATE_DORMANT)
++		if (READ_ONCE(link->status) != DL_STATE_DORMANT &&
++		    !device_link_flag_is_sync_state_only(link->flags))
+ 			dpm_wait(link->supplier, async);
+ 
+ 	device_links_read_unlock(idx);
+@@ -336,7 +337,8 @@ static void dpm_wait_for_consumers(struct device *dev, bool async)
+ 	 * unregistration).
+ 	 */
+ 	list_for_each_entry_rcu_locked(link, &dev->links.consumers, s_node)
+-		if (READ_ONCE(link->status) != DL_STATE_DORMANT)
++		if (READ_ONCE(link->status) != DL_STATE_DORMANT &&
++		    !device_link_flag_is_sync_state_only(link->flags))
+ 			dpm_wait(link->consumer, async);
+ 
+ 	device_links_read_unlock(idx);
+diff --git a/fs/fs-writeback.c b/fs/fs-writeback.c
+index 247eb71..df73300 100644
+--- a/fs/fs-writeback.c
++++ b/fs/fs-writeback.c
+@@ -1192,6 +1192,11 @@ void cgroup_writeback_umount(struct super_block *sb)
+ 		 * will then drain it.
+ 		 */
+ 		synchronize_rcu();
++		/*
++		 * Use rcu_barrier() to wait for all pending callbacks to
++		 * ensure that all in-flight wb switches are in the workqueue.
++		 */
++		rcu_barrier();
+ 		flush_workqueue(isw_wq);
+ 	}
+ }
+diff --git a/mm/truncate.c b/mm/truncate.c
+index 196f1e4..e90ed40 100644
+--- a/mm/truncate.c
++++ b/mm/truncate.c
+@@ -22,6 +22,10 @@
+ #include <linux/shmem_fs.h>
+ #include <linux/cleancache.h>
+ #include <linux/rmap.h>
++#include <linux/uaccess.h>
++#ifdef CONFIG_ARM64
++#include <asm/virt.h>
++#endif
+ #include "internal.h"
+ 
+ #undef CREATE_TRACE_POINTS
+@@ -209,6 +213,49 @@ static int try_folio_split_or_unmap(struct folio *folio)
+ }
+ 
+ /*
++ * Return true if the folio is at risk of being inaccessible, that is if the
++ * folio is pinned while pKVM is enabled.
++ */
++static bool folio_maybe_hyp_protected(struct folio *folio)
++{
++#ifdef CONFIG_ARM64
++	if (!is_pkvm_initialized())
++		return false;
++
++	return folio_test_swapbacked(folio) && folio_maybe_dma_pinned(folio);
++#else
++	return false;
++#endif
++}
++
++static void truncate_zero_range(struct folio *folio, size_t offset, size_t length)
++{
++	bool zeroed = false;
++	const void *zeroes;
++
++	if (!folio_maybe_hyp_protected(folio)) {
++		folio_zero_range(folio, offset, length);
++		return;
++	}
++
++	zeroes = page_address(ZERO_PAGE(0));
++	while (length) {
++		size_t len = min_t(size_t, length, PAGE_SIZE - offset_in_page(offset));
++		void *kaddr = kmap_local_folio(folio, offset);
++
++		if (!copy_to_kernel_nofault(kaddr, zeroes, len))
++			zeroed = true;
++
++		kunmap_local(kaddr);
++
++		offset += len;
++		length -= len;
++	}
++	if (zeroed)
++		flush_dcache_folio(folio);
++}
++
++/*
+  * Handle partial folios.  The folio may be entirely within the
+  * range if a split has raced with us.  If not, we zero the part of the
+  * folio that's within the [start, end] range, and then split the folio if
+@@ -246,7 +293,7 @@ bool truncate_inode_partial_folio(struct folio *folio, loff_t start, loff_t end)
+ 	 * anyway if the page split fails.
+ 	 */
+ 	if (!mapping_inaccessible(folio->mapping))
+-		folio_zero_range(folio, offset, length);
++		truncate_zero_range(folio, offset, length);
+ 
+ 	cleancache_invalidate_page(folio->mapping, &folio->page);
+ 	if (folio_needs_release(folio))

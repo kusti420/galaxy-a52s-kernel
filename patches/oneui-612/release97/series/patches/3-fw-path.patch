@@ -1,0 +1,115 @@
+--- a/drivers/base/firmware_loader/main.c
++++ b/drivers/base/firmware_loader/main.c
+@@ -488,55 +488,51 @@
+ 	"/lib/firmware"
+ };
+ 
+-static char strpath[PATH_SIZE * CUSTOM_FW_PATH_COUNT];
++static DEFINE_MUTEX(fw_path_lock);
++/* Allow a trailing sysfs newline after ten full-length entries. */
++static char strpath[PATH_SIZE * CUSTOM_FW_PATH_COUNT + 1];
++
+ static int firmware_param_path_set(const char *val, const struct kernel_param *kp)
+ {
+-	int i;
+-	char *path, *end;
+-
+-	strscpy(strpath, val, sizeof(strpath));
+-	/* Remove leading and trailing spaces from path */
+-	path = strim(strpath);
+-	for (i = 0; path && i < CUSTOM_FW_PATH_COUNT; i++) {
+-		end = strchr(path, ',');
+-
+-		/* Skip continuous token case, for example ',,,' */
+-		if (end == path) {
+-			i--;
+-			path = ++end;
++	char *paths[CUSTOM_FW_PATH_COUNT];
++	char *cursor, *token;
++	int i, count = 0, ret = -E2BIG;
++
++	mutex_lock(&fw_path_lock);
++	if (strscpy(strpath, val, sizeof(strpath)) < 0)
++		goto out;
++
++	cursor = strim(strpath);
++	while ((token = strsep(&cursor, ","))) {
++		if (!*token)
+ 			continue;
+-		}
+-
+-		if (end != NULL)
+-			*end = '\0';
+-		else {
+-			/* end of the string reached and no other tockens ','  */
+-			strscpy(fw_path_para[i], path, PATH_SIZE);
+-			break;
+-		}
+-
+-		strscpy(fw_path_para[i], path, PATH_SIZE);
+-		path = ++end;
+-	}
+-
+-	return 0;
++		if (count == CUSTOM_FW_PATH_COUNT || strlen(token) >= PATH_SIZE)
++			goto out;
++		paths[count++] = token;
++	}
++
++	/* Validate the whole replacement before dropping the old search paths. */
++	for (i = 0; i < count; i++)
++		strscpy(fw_path_para[i], paths[i], PATH_SIZE);
++	for (; i < CUSTOM_FW_PATH_COUNT; i++)
++		fw_path_para[i][0] = 0;
++	ret = 0;
++out:
++	mutex_unlock(&fw_path_lock);
++	return ret;
+ }
+ 
+ static int firmware_param_path_get(char *buffer, const struct kernel_param *kp)
+ {
+ 	int count = 0, i;
+ 
+-	for (i = 0; i < CUSTOM_FW_PATH_COUNT; i++) {
+-		if (strlen(fw_path_para[i]) != 0)
+-			count += scnprintf(buffer + count, PATH_SIZE, "%s%s", fw_path_para[i], ",");
+-	}
+-
+-	if (count == 0)
+-		return 0;
+-
+-	buffer[count - 1] = '\0';
+-
+-	return count - 1;
++	mutex_lock(&fw_path_lock);
++	for (i = 0; i < CUSTOM_FW_PATH_COUNT && fw_path_para[i][0]; i++)
++		count += scnprintf(buffer + count, PATH_SIZE + 1, "%s%s",
++				   i ? "," : "", fw_path_para[i]);
++	mutex_unlock(&fw_path_lock);
++
++	return count;
+ }
+ /*
+  * Typical usage is that passing 'firmware_class.path=/vendor,/firwmare_mnt'
+@@ -583,8 +579,11 @@
+ 		size_t *file_size_ptr = NULL;
+ 
+ 		/* skip the unset customized path */
+-		if (!fw_path[i][0])
++		mutex_lock(&fw_path_lock);
++		if (!fw_path[i][0]) {
++			mutex_unlock(&fw_path_lock);
+ 			continue;
++		}
+ 
+ 		/* strip off \n from customized path */
+ 		maxlen = strlen(fw_path[i]);
+@@ -597,6 +596,7 @@
+ 		len = snprintf(path, PATH_MAX, "%.*s/%s%s",
+ 			       maxlen, fw_path[i],
+ 			       fw_priv->fw_name, suffix);
++		mutex_unlock(&fw_path_lock);
+ 		if (len >= PATH_MAX) {
+ 			rc = -ENAMETOOLONG;
+ 			break;

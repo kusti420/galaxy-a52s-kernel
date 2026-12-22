@@ -1,0 +1,20 @@
+--- a/asoc/msm-pcm-q6-v2.c
++++ b/asoc/msm-pcm-q6-v2.c
+@@ -1175,7 +1175,7 @@
+ 			/*pr_debug("%s:fbytes =%lu: xfer=%d size=%d\n",
+ 				 __func__, fbytes, xfer, size);*/
+ 			rc = copy_from_iter((void __force *)bufptr, xfer, iter);
+-			if (rc == 0) {
++			if (!rc || rc != xfer) {
+ 				ret = -EFAULT;
+ 				pr_err("%s: copy_from_user failed\n",
+ 					__func__);
+@@ -1364,7 +1364,7 @@
+ 		}
+ 
+ 		rc = copy_to_iter((void __force *)bufptr+offset, xfer, iter);
+-		if (rc == 0) {
++		if (!rc || rc != xfer) {
+ 			pr_err("Failed to copy buf to user\n");
+ 			ret = -EFAULT;
+ 			q6asm_cpu_buf_release(OUT, prtd->audio_client);

@@ -1,0 +1,20 @@
+diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
+index 4544b3d1..da051024 100644
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -239,10 +239,13 @@ void apply_kernelsu_rules()
+     ksu_typeattribute(db, KERNEL_SU_DOMAIN, "netdomain");
+     ksu_typeattribute(db, KERNEL_SU_DOMAIN, "bluetoothdomain");
+ 
+-    // Create unconstrained file type
++    // init opens the daemon before transitioning to its requested ksu domain.
+     ksu_type(db, KERNEL_SU_FILE, "file_type");
+     ksu_typeattribute(db, KERNEL_SU_FILE, "mlstrustedobject");
+-    ksu_allow(db, "domain", KERNEL_SU_FILE, ALL, ALL);
++    ksu_allow(db, "init", KERNEL_SU_FILE, "file", "getattr");
++    ksu_allow(db, "init", KERNEL_SU_FILE, "file", "open");
++    ksu_allow(db, "init", KERNEL_SU_FILE, "file", "read");
++    ksu_allow(db, "init", KERNEL_SU_FILE, "file", "execute");
+ 
+     // allow all!
+     ksu_allow(db, KERNEL_SU_DOMAIN, ALL, ALL, ALL);

@@ -1,0 +1,403 @@
+soc/qcom/dcvs/memlat: stock 5.4 L3 floor/ceiling nodes for the One UI perf service
+
+Adds the 5.4 scalar and frequency-table paths (Hz) to the AP sampling monitors of the three
+matched yupik L3 groups. Native (kHz) and legacy writers share one ordered pair of limits.
+
+diff --git a/drivers/soc/qcom/dcvs/memlat.c b/drivers/soc/qcom/dcvs/memlat.c
+--- a/drivers/soc/qcom/dcvs/memlat.c
++++ b/drivers/soc/qcom/dcvs/memlat.c
+@@ -35,6 +35,11 @@
+ #include <linux/qcom_scmi_vendor.h>
+ #include <linux/cpu_phys_log_map.h>
+ #include "trace-dcvs.h"
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/namei.h>
++#include <linux/magic.h>
++#include "a52_l3_bounds.h"
+ 
+ #define MAX_MEMLAT_GRPS	NUM_DCVS_HW_TYPES
+ #define FP_NAME		"memlat_fp"
+@@ -173,6 +178,8 @@
+ 
+ /* cur_freq is maintained by sampling algorithm only */
+ struct memlat_mon {
++	struct a52_l3_bounds l3_bounds;
++	bool l3_legacy;
+ 	struct device			*dev;
+ 	struct memlat_group		*memlat_grp;
+ 	enum mon_type			type;
+@@ -198,6 +205,7 @@
+ };
+ 
+ struct memlat_group {
++	struct kobject *legacy_root;
+ 	struct device			*dev;
+ 	struct kobject			*dcvs_kobj;
+ 	enum dcvs_hw_type		hw_type;
+@@ -402,6 +410,21 @@
+ 		return count;                                                   \
+ }
+ 
++/* Legacy and native writers share one ordered pair and the native sampling vote. */
++static void a52_l3_commit(struct memlat_mon *mon, bool minimum, u64 hz)
++{
++	struct memlat_group *grp = mon->memlat_grp;
++
++	lockdep_assert_held(&mon->sysfs_lock);
++	a52_l3_set_bound(&mon->l3_bounds, minimum, hz, grp->hw_min_freq, grp->hw_max_freq);
++	if (minimum)
++		WRITE_ONCE(mon->min_freq, a52_l3_effective_khz(mon->l3_bounds.low_hz));
++	else
++		WRITE_ONCE(mon->max_freq, a52_l3_effective_khz(mon->l3_bounds.high_hz));
++}
++
++#include "a52_l3_legacy.inc"
++
+ static ssize_t store_min_freq(struct kobject *kobj,
+ 			struct attribute *attr, const char *buf,
+ 			size_t count)
+@@ -416,9 +439,14 @@
+ 	ret = kstrtouint(buf, 10, &freq);
+ 	if (ret < 0)
+ 		return ret;
++	mutex_lock(&mon->sysfs_lock);
++	if (mon->l3_legacy) {
++		a52_l3_commit(mon, true, (u64)freq * 1000);
++		mutex_unlock(&mon->sysfs_lock);
++		return count;
++	}
+ 	freq = max(freq, grp->hw_min_freq);
+ 	freq = min(freq, mon->max_freq);
+-	mutex_lock(&mon->sysfs_lock);
+ 	if ((mon->type & CPUCP_MON) && ops) {
+ 		msg.hw_type = grp->hw_type;
+ 		msg.mon_idx = mon->index;
+@@ -450,9 +478,14 @@
+ 	ret = kstrtouint(buf, 10, &freq);
+ 	if (ret < 0)
+ 		return ret;
++	mutex_lock(&mon->sysfs_lock);
++	if (mon->l3_legacy) {
++		a52_l3_commit(mon, false, (u64)freq * 1000);
++		mutex_unlock(&mon->sysfs_lock);
++		return count;
++	}
+ 	freq = max(freq, mon->min_freq);
+ 	freq = min(freq, grp->hw_max_freq);
+-	mutex_lock(&mon->sysfs_lock);
+ 	if ((mon->type & CPUCP_MON) && ops) {
+ 		msg.hw_type = grp->hw_type;
+ 		msg.mon_idx = mon->index;
+@@ -2227,6 +2260,13 @@
+ 	mon->min_freq = memlat_grp->hw_min_freq;
+ 	mon->max_freq = memlat_grp->hw_max_freq;
+ 	mon->cur_freq = mon->min_freq;
++	mutex_init(&mon->sysfs_lock);
++	ret = a52_l3_cpu(mon);
++	mon->l3_legacy = ret >= 0;
++	if (mon->l3_legacy) {
++		mon->l3_bounds.low_hz = mon->min_freq * 1000;
++		mon->l3_bounds.high_hz = mon->max_freq * 1000;
++	}
+ 
+ 	if (mon->is_compute)
+ 		ret = kobject_init_and_add(&mon->kobj, &compute_mon_ktype,
+@@ -2241,7 +2281,12 @@
+ 	}
+ 
+ 	mon->index = memlat_grp->num_inited_mons++;
+-	mutex_init(&mon->sysfs_lock);
++	if (mon->l3_legacy) {
++		int err = a52_l3_publish(mon, cpumask_first(&mon->cpus));
++
++		if (err)
++			dev_warn(dev, "legacy L3 frequency files unavailable: %d\n", err);
++	}
+ unlock_out_init:
+ 	if (memlat_grps_and_mons_inited()) {
+ 		memlat_data->inited = true;
+diff --git a/drivers/soc/qcom/dcvs/a52_l3_bounds.h b/drivers/soc/qcom/dcvs/a52_l3_bounds.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/soc/qcom/dcvs/a52_l3_bounds.h
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* All four views are updated together under the native monitor's sysfs_lock. */
++struct a52_l3_bounds {
++	u32 low_hz;
++	u32 high_hz;
++};
++
++static inline void a52_l3_set_bound(struct a52_l3_bounds *bounds, bool minimum,
++				    u64 hz, u32 hw_min_khz, u32 hw_max_khz)
++{
++	if (minimum)
++		bounds->low_hz = clamp_t(u64, hz, (u64)hw_min_khz * 1000, bounds->high_hz);
++	else
++		bounds->high_hz = clamp_t(u64, hz, bounds->low_hz, (u64)hw_max_khz * 1000);
++}
++
++/* DCVS picks the first available OPP >= its kHz vote. Ceil preserves the
++ * same OPP boundary for any exact Hz request, for either bound.
++ */
++static inline u32 a52_l3_effective_khz(u32 hz)
++{
++	return hz / 1000 + !!(hz % 1000);
++}
+diff --git a/drivers/soc/qcom/dcvs/a52_l3_legacy.inc b/drivers/soc/qcom/dcvs/a52_l3_legacy.inc
+new file mode 100644
+--- /dev/null
++++ b/drivers/soc/qcom/dcvs/a52_l3_legacy.inc
+@@ -0,0 +1,251 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* The exact QTI Yupik L3 monitor ABI. No separate voter or saved client state. */
++struct a52_l3_node {
++	struct kobject kobj;
++	struct kobject *cluster;
++	struct memlat_mon *mon;
++};
++
++static int a52_l3_cpu(struct memlat_mon *mon)
++{
++	static const struct { const char *name; int first, last; } ids[] = {
++		{ "soc:qcom,memlat:l3:silver", 0, 3 },
++		{ "soc:qcom,memlat:l3:gold", 4, 6 },
++		{ "soc:qcom,memlat:l3:prime", 7, 7 },
++	};
++	unsigned int i;
++	int cpu;
++
++	if (!of_machine_is_compatible("qcom,yupik") || mon->is_compute ||
++	    !(mon->type & SAMPLING_MON) || (mon->type & CPUCP_MON) ||
++	    mon->memlat_grp->hw_type != DCVS_L3 ||
++	    mon->memlat_grp->hw_max_freq > U32_MAX / 1000)
++		return -1;
++	for (i = 0; i < ARRAY_SIZE(ids); i++) {
++		if (strcmp(dev_name(mon->dev), ids[i].name))
++			continue;
++		if (cpumask_weight(&mon->cpus) != ids[i].last - ids[i].first + 1)
++			return -1;
++		for (cpu = ids[i].first; cpu <= ids[i].last; cpu++)
++			if (!cpumask_test_cpu(cpu, &mon->cpus))
++				return -1;
++		return ids[i].first;
++	}
++	return -1;
++}
++
++/* Walk the caller's actual sysfs mount with its credentials. Pin and verify
++ * the real native file before opening it, including on a passed legacy fd.
++ */
++static struct file *a52_l3_open(struct memlat_mon *mon, const char *name, bool write)
++{
++	bool table = !strcmp(name, "available_frequencies");
++	struct kobject *parent = table ? mon->memlat_grp->dcvs_kobj : &mon->kobj;
++	struct kernfs_node *kn;
++	struct path path;
++	char filename[144];
++	struct file *f;
++	int ret;
++
++	scnprintf(filename, sizeof(filename), "/sys/devices/system/cpu/bus_dcvs/L3/%s%s%s",
++		  table ? "" : dev_name(mon->dev), table ? "" : "/", name);
++	kn = sysfs_get_dirent(parent->sd, name);
++	if (!kn)
++		return ERR_PTR(-ENODEV);
++	ret = kern_path(filename, 0, &path);
++	if (ret) {
++		kernfs_put(kn);
++		return ERR_PTR(ret);
++	}
++	if (path.dentry->d_sb->s_magic != SYSFS_MAGIC ||
++	    d_inode(path.dentry)->i_private != kn)
++		f = ERR_PTR(-EXDEV);
++	else
++		f = file_open_root(&path, "", write ? O_WRONLY : O_RDONLY, 0);
++	path_put(&path);
++	kernfs_put(kn);
++	return f;
++}
++
++static ssize_t a52_l3_table(struct file *f, char *out)
++{
++	char *input, *cursor, *token;
++	loff_t pos = 0;
++	ssize_t ret;
++	size_t used = 0;
++	u32 khz, hz;
++
++	input = kmalloc(PAGE_SIZE, GFP_KERNEL);
++	if (!input)
++		return -ENOMEM;
++	ret = kernel_read(f, input, PAGE_SIZE - 1, &pos);
++	if (ret < 0)
++		goto done;
++	if (!ret || input[ret - 1] != '\n') {
++		ret = -EOVERFLOW;
++		goto done;
++	}
++	input[ret - 1] = 0;
++	cursor = input;
++	while ((token = strsep(&cursor, " \t")) != NULL) {
++		char word[16];
++		int len;
++
++		if (!*token)
++			continue;
++		ret = kstrtou32(token, 10, &khz);
++		if (ret)
++			goto done;
++		if (check_mul_overflow(khz, 1000U, &hz)) {
++			ret = -ERANGE;
++			goto done;
++		}
++		len = scnprintf(word, sizeof(word), "%u ", hz);
++		if (used + len + 2 > PAGE_SIZE) {
++			ret = -EOVERFLOW;
++			goto done;
++		}
++		memcpy(out + used, word, len);
++		used += len;
++	}
++	if (!used) {
++		ret = -ENODATA;
++		goto done;
++	}
++	out[used++] = '\n';
++	out[used] = 0;
++	ret = used;
++done:
++	kfree(input);
++	return ret;
++}
++
++static ssize_t a52_l3_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
++{
++	struct memlat_mon *mon = container_of(kobj, struct a52_l3_node, kobj)->mon;
++	const char *name = attr->attr.name;
++	struct file *f = a52_l3_open(mon, name, false);
++	loff_t pos = 0;
++	ssize_t ret;
++
++	if (IS_ERR(f))
++		return PTR_ERR(f);
++	if (!strcmp(name, "available_frequencies")) {
++		ret = a52_l3_table(f, buf);
++	} else {
++		ret = rw_verify_area(READ, f, &pos, 1);
++		if (!ret) {
++			mutex_lock(&mon->sysfs_lock);
++			ret = sysfs_emit(buf, "%u\n", !strcmp(name, "min_freq") ?
++					 mon->l3_bounds.low_hz : mon->l3_bounds.high_hz);
++			mutex_unlock(&mon->sysfs_lock);
++		}
++	}
++	fput(f);
++	return ret;
++}
++
++static ssize_t a52_l3_store(struct kobject *kobj, struct kobj_attribute *attr,
++			    const char *buf, size_t count)
++{
++	struct memlat_mon *mon = container_of(kobj, struct a52_l3_node, kobj)->mon;
++	const char *name = attr->attr.name;
++	struct file *f = a52_l3_open(mon, name, true);
++	loff_t pos = 0;
++	u32 hz;
++	int ret;
++
++	if (IS_ERR(f))
++		return PTR_ERR(f);
++	ret = rw_verify_area(WRITE, f, &pos, count);
++	if (!ret)
++		ret = kstrtou32(buf, 10, &hz);
++	if (!ret) {
++		mutex_lock(&mon->sysfs_lock);
++		a52_l3_commit(mon, !strcmp(name, "min_freq"), hz);
++		mutex_unlock(&mon->sysfs_lock);
++	}
++	fput(f);
++	return ret ? ret : count;
++}
++
++static struct kobj_attribute a52_l3_min = __ATTR(min_freq, 0644, a52_l3_show, a52_l3_store);
++static struct kobj_attribute a52_l3_max = __ATTR(max_freq, 0644, a52_l3_show, a52_l3_store);
++static struct kobj_attribute a52_l3_freqs = __ATTR(available_frequencies, 0644, a52_l3_show, NULL);
++static struct attribute *a52_l3_attrs[] = {
++	&a52_l3_min.attr, &a52_l3_max.attr, &a52_l3_freqs.attr, NULL,
++};
++ATTRIBUTE_GROUPS(a52_l3);
++
++static void a52_l3_release(struct kobject *kobj)
++{
++	kfree(container_of(kobj, struct a52_l3_node, kobj));
++}
++
++static const struct kobj_type a52_l3_type = {
++	.release = a52_l3_release,
++	.sysfs_ops = &kobj_sysfs_ops,
++	.default_groups = a52_l3_groups,
++};
++
++static void a52_l3_put(void *kobj)
++{
++	kobject_put(kobj);
++}
++
++static void a52_l3_remove(void *data)
++{
++	struct a52_l3_node *node = data;
++	struct kobject *cluster = node->cluster;
++
++	kobject_del(&node->kobj);
++	kobject_put(&node->kobj);
++	kobject_put(cluster);
++}
++
++/* Probe holds the group's mons_lock. Optional creation failure leaves the
++ * actual native monitor operating and is reported to the device log.
++ */
++static int a52_l3_publish(struct memlat_mon *mon, int cpu)
++{
++	struct memlat_group *grp = mon->memlat_grp;
++	struct a52_l3_node *node;
++	struct kobject *cluster;
++	struct device *cpu_root;
++	char name[24];
++	int ret;
++
++	if (!grp->legacy_root) {
++		struct kobject *root;
++
++		cpu_root = bus_get_dev_root(&cpu_subsys);
++		if (!cpu_root)
++			return -ENODEV;
++		root = kobject_create_and_add("memlat", &cpu_root->kobj);
++		put_device(cpu_root);
++		if (!root)
++			return -ENOMEM;
++		ret = devm_add_action_or_reset(grp->dev, a52_l3_put, root);
++		if (ret)
++			return ret;
++		grp->legacy_root = root;
++	}
++	node = kzalloc(sizeof(*node), GFP_KERNEL);
++	if (!node)
++		return -ENOMEM;
++	snprintf(name, sizeof(name), "c%d_memlat", cpu);
++	cluster = kobject_create_and_add(name, grp->legacy_root);
++	if (!cluster) {
++		kfree(node);
++		return -ENOMEM;
++	}
++	node->mon = mon;
++	node->cluster = cluster;
++	ret = kobject_init_and_add(&node->kobj, &a52_l3_type, cluster, "cpu%d-cpu-l3-lat", cpu);
++	if (ret) {
++		kobject_put(&node->kobj);
++		kobject_put(cluster);
++		return ret;
++	}
++	return devm_add_action_or_reset(mon->dev, a52_l3_remove, node);
++}

@@ -502,6 +502,7 @@ struct stm_ts_data {
 	struct sec_ts_plat_data *plat_data;
 	struct mutex lock;
 	bool probe_done;
+	bool pm_irq_masked;
 	struct sec_cmd_data sec;
 	int tx_count;
 	int rx_count;

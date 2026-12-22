@@ -42,11 +42,18 @@ enum {STATUS_VBUS_LOW, STATUS_VBUS_HIGH, SEC_INPUT_STATE_LPM, SEC_INPUT_STATE_PO
 #define mutex_lock(p) assert(!(*(p))++)
 #define mutex_unlock(p) assert(--(*(p))==0)
 #define TO_TOUCH_MODE 0
+#define IS_ERR_OR_NULL(p) (!(p))
+#define flush_work(w) ((void)(w))
+static int irq_depth;
+#define disable_irq(n) (irq_depth++)
+#define enable_irq(n) (irq_depth--)
 struct notifier_block {int unused;};
 struct stm_ts_data {
  struct notifier_block vbus_nb;
  int charger_mutex,charger_mode,charger_pending;
- struct {int power_state, shutdown_called, resume_done;
+ int modechange,irq; bool pm_irq_masked;
+ struct sec_ts_plat_data {int power_state, shutdown_called, resume_done;
+ void *irq_workqueue; int irq_work;
  void (*lpmode)(struct stm_ts_data *,int);} *plat_data;
  int (*stm_ts_write)(struct stm_ts_data *,u8 *,int,u8 *,int);
 };

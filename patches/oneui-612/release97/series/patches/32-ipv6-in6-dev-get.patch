@@ -1,0 +1,18 @@
+Stable: 1c206d461c68 ipv6: prevent in6_dev_get() from resurrecting inet6_dev
+Upstream: 0e243671bc7b8eaf00f83dd2f4367436dc0cff98
+Applied: unchanged
+
+diff --git a/include/net/addrconf.h b/include/net/addrconf.h
+--- a/include/net/addrconf.h
++++ b/include/net/addrconf.h
+@@ -386,8 +386,8 @@ static inline struct inet6_dev *in6_dev_get(const struct net_device *dev)
+ 
+ 	rcu_read_lock();
+ 	idev = rcu_dereference(dev->ip6_ptr);
+-	if (idev)
+-		refcount_inc(&idev->refcnt);
++	if (idev && !refcount_inc_not_zero(&idev->refcnt))
++		idev = NULL;
+ 	rcu_read_unlock();
+ 	return idev;
+ }

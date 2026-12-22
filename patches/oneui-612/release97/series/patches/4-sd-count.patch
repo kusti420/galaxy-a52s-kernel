@@ -1,0 +1,64 @@
+--- a/drivers/mmc/core/slot-gpio.c
++++ b/drivers/mmc/core/slot-gpio.c
+@@ -24,6 +24,8 @@
+ 	char *cd_label;
+ 	u32 cd_debounce_delay_ms;
+ 	int cd_irq;
++	int last_cd;
++	unsigned int cd_count;
+ };
+ 
+ static irqreturn_t mmc_gpio_cd_irqt(int irq, void *dev_id)
+@@ -31,7 +33,15 @@
+ 	/* Schedule a card detection after a debounce timeout */
+ 	struct mmc_host *host = dev_id;
+ 	struct mmc_gpio *ctx = host->slot.handler_priv;
++	int cd = mmc_gpio_get_cd(host);
++
++	if (cd >= 0) {
++		if (ctx->last_cd >= 0 && ctx->last_cd != cd &&
++		    ctx->cd_count < INT_MAX)
++			WRITE_ONCE(ctx->cd_count, ctx->cd_count + 1);
++		ctx->last_cd = cd;
++	}
+ 	trace_android_vh_mmc_gpio_cd_irqt(host);
+ 
+ 	host->trigger_card_event = true;
+ 	mmc_detect_change(host, msecs_to_jiffies(ctx->cd_debounce_delay_ms));
+@@ -102,6 +112,14 @@
+ }
+ EXPORT_SYMBOL(mmc_gpio_get_cd);
+ 
++unsigned int mmc_gpio_get_cd_count(struct mmc_host *host)
++{
++	struct mmc_gpio *ctx = host->slot.handler_priv;
++
++	return ctx ? READ_ONCE(ctx->cd_count) : 0;
++}
++EXPORT_SYMBOL_GPL(mmc_gpio_get_cd_count);
++
+ void mmc_gpiod_request_cd_irq(struct mmc_host *host)
+ {
+ 	struct mmc_gpio *ctx = host->slot.handler_priv;
+@@ -121,8 +139,10 @@
+ 		irq = gpiod_to_irq(ctx->cd_gpio);
+ 
+ 	if (irq >= 0) {
+-		if (!ctx->cd_gpio_isr)
++		if (!ctx->cd_gpio_isr) {
++			ctx->last_cd = mmc_gpio_get_cd(host);
+ 			ctx->cd_gpio_isr = mmc_gpio_cd_irqt;
++		}
+ 		ret = devm_request_threaded_irq(host->parent, irq,
+ 			NULL, ctx->cd_gpio_isr,
+ 			IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+--- a/include/linux/mmc/slot-gpio.h
++++ b/include/linux/mmc/slot-gpio.h
+@@ -14,6 +14,7 @@
+ struct mmc_host;
+ 
+ int mmc_gpio_get_ro(struct mmc_host *host);
++unsigned int mmc_gpio_get_cd_count(struct mmc_host *host);
+ int mmc_gpio_get_cd(struct mmc_host *host);
+ void mmc_gpio_set_cd_irq(struct mmc_host *host, int irq);
+ int mmc_gpiod_request_cd(struct mmc_host *host, const char *con_id,

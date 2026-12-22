@@ -1,0 +1,134 @@
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -20,6 +20,8 @@
+ #include <linux/mmu_notifier.h>
+ #include <linux/page_idle.h>
+ #include <linux/page_size_compat.h>
++#include <linux/freezer.h>
++#include <linux/module.h>
+ #include <linux/shmem_fs.h>
+ #include <linux/uaccess.h>
+ #include <linux/pkeys.h>
+@@ -1833,12 +1835,91 @@
+ /*
+  * a52sxq (2026-12-05): Samsung's /proc/<pid>/reclaim for One UI's RAM Plus (NandswapManager,
+  * libmemorymanager). Same command strings as the stock 5.4 kernel (fs/proc/task_mmu.c
+- * reclaim_write): "file", "anon", "all", "<start> <len>". 6.12 has no per-task zram LRU
+- * writeback, so "writeback" and "prefetch" fail with -EOPNOTSUPP instead of the file not
+- * existing (-ENOENT). Each range is paged out through do_madvise(MADV_PAGEOUT), the path
+- * process_madvise() uses.
++ * reclaim_write): "file", "anon", "all", "<start> <len>", "writeback", "prefetch". Each range
++ * is paged out through do_madvise(MADV_PAGEOUT), the path process_madvise() uses.
++ *
++ * "writeback" and "prefetch" move the task's zram pages to and from the zram backing device.
++ * zram.ko registers the two functions; without it they fail with -EOPNOTSUPP.
++ */
++enum a52_reclaim_type {
++	A52_RECLAIM_FILE, A52_RECLAIM_ANON, A52_RECLAIM_ALL, A52_RECLAIM_RANGE,
++	A52_RECLAIM_WRITEBACK, A52_RECLAIM_PREFETCH,
++};
++
++/*
++ * Keep in sync with drivers/block/zram/zram_drv.h. The modules look these functions up by name
++ * (symbol_get), without a CRC check: any change needs a new function name.
+  */
+-enum a52_reclaim_type { A52_RECLAIM_FILE, A52_RECLAIM_ANON, A52_RECLAIM_ALL, A52_RECLAIM_RANGE };
++struct a52_reclaim_zram_ops {
++	struct module *owner;
++	int (*writeback)(struct mm_struct *mm, int (*stop)(void));
++	int (*prefetch)(struct mm_struct *mm);
++};
++int a52_reclaim_zram_register_v1(const struct a52_reclaim_zram_ops *ops);
++void a52_reclaim_zram_unregister_v1(const struct a52_reclaim_zram_ops *ops);
++void a52_app_launch_set_v1(bool active);
++
++static const struct a52_reclaim_zram_ops __rcu *a52_reclaim_zram_ops;
++static bool a52_app_launch;
++
++int a52_reclaim_zram_register_v1(const struct a52_reclaim_zram_ops *ops)
++{
++	return cmpxchg((__force const struct a52_reclaim_zram_ops **)&a52_reclaim_zram_ops,
++		       NULL, ops) ? -EBUSY : 0;
++}
++EXPORT_SYMBOL_GPL(a52_reclaim_zram_register_v1);
++
++/* On return no new call can start. A running call holds a reference on ops->owner. */
++void a52_reclaim_zram_unregister_v1(const struct a52_reclaim_zram_ops *ops)
++{
++	cmpxchg((__force const struct a52_reclaim_zram_ops **)&a52_reclaim_zram_ops, ops, NULL);
++	synchronize_rcu();
++}
++EXPORT_SYMBOL_GPL(a52_reclaim_zram_unregister_v1);
++
++/* /sys/kernel/mm/vmscan/am_app_launch (a52sxq_mm_boost.ko): no writeback during a launch */
++void a52_app_launch_set_v1(bool active)
++{
++	WRITE_ONCE(a52_app_launch, active);
++}
++EXPORT_SYMBOL_GPL(a52_app_launch_set_v1);
++
++/* The conditions that end a writeback on 5.4, and a dying caller. */
++static int a52_reclaim_stop(void)
++{
++	if (fatal_signal_pending(current))
++		return -EINTR;
++	if (READ_ONCE(pm_freezing))
++		return -EPERM;
++	return READ_ONCE(a52_app_launch) ? -EBUSY : 0;
++}
++
++/* Drops the caller's reference on mm. */
++static int a52_reclaim_zram(struct mm_struct *mm, enum a52_reclaim_type type)
++{
++	const struct a52_reclaim_zram_ops *ops;
++	int ret;
++
++	/* Writing pages out takes time: do not keep the memory of an exiting task meanwhile. */
++	mmgrab(mm);
++	mmput(mm);
++
++	rcu_read_lock();
++	ops = rcu_dereference(a52_reclaim_zram_ops);
++	if (ops && !try_module_get(ops->owner))
++		ops = NULL;
++	rcu_read_unlock();
++
++	if (!ops) {
++		ret = -EOPNOTSUPP;
++	} else {
++		ret = type == A52_RECLAIM_WRITEBACK ? ops->writeback(mm, a52_reclaim_stop) :
++						      ops->prefetch(mm);
++		module_put(ops->owner);
++	}
++	mmdrop(mm);
++	return ret;
++}
+ 
+ static ssize_t a52_reclaim_write(struct file *file, const char __user *buf,
+ 				 size_t count, loff_t *ppos)
+@@ -1866,8 +1947,10 @@
+ 		type = A52_RECLAIM_ALL;
+ 	else if (isdigit(*type_buf))
+ 		type = A52_RECLAIM_RANGE;
+-	else if (!strcmp(type_buf, "writeback") || !strcmp(type_buf, "prefetch"))
+-		return -EOPNOTSUPP;
++	else if (!strcmp(type_buf, "writeback"))
++		type = A52_RECLAIM_WRITEBACK;
++	else if (!strcmp(type_buf, "prefetch"))
++		type = A52_RECLAIM_PREFETCH;
+ 	else
+ 		return -EINVAL;
+ 
+@@ -1900,6 +1983,12 @@
+ 	if (!mm)
+ 		return count;
+ 
++	if (type == A52_RECLAIM_WRITEBACK || type == A52_RECLAIM_PREFETCH) {
++		int err = a52_reclaim_zram(mm, type);
++
++		return err ? err : count;
++	}
++
+ 	if (type == A52_RECLAIM_RANGE) {
+ 		if (len)
+ 			do_madvise(mm, start, len, MADV_PAGEOUT);

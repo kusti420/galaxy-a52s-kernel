@@ -226,7 +226,190 @@
  
  #if (KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE)
  static void msm_fb_output_poll_changed(struct drm_device *dev)
-@@ -905,6 +926,30 @@
+@@ -119,10 +140,9 @@
+ 
+ static void msm_drm_display_thread_priority_worker(struct kthread_work *work)
+ {
+-	#if defined(sched_setscheduler)
+ 	int ret = 0;
+ 	struct sched_param param = { 0 };
+-	struct task_struct *task = current->group_leader;
++	struct task_struct *task = current;
+ 
+ 	/**
+ 	 * this priority was found during empiric testing to have appropriate
+@@ -134,7 +154,6 @@
+ 	if (ret)
+ 		pr_warn("pid:%d name:%s priority update failed: %d\n",
+ 			current->tgid, task->comm, ret);
+-	#endif
+ }
+ 
+ /**
+@@ -389,6 +408,7 @@
+ 	return kms->funcs->irq(kms);
+ }
+ 
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
+ static void msm_irq_preinstall(struct drm_device *dev)
+ {
+ 	struct msm_drm_private *priv = dev->dev_private;
+@@ -398,6 +418,7 @@
+ 
+ 	kms->funcs->irq_preinstall(kms);
+ }
++#endif
+ 
+ static int msm_irq_postinstall(struct drm_device *dev)
+ {
+@@ -413,14 +434,22 @@
+ }
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+-static int msm_irq_install(struct drm_device *dev, unsigned int irq)
++static int msm_irq_install(struct drm_device *dev, int irq)
+ {
++	struct msm_drm_private *priv = dev->dev_private;
+ 	int ret;
+ 
++	if (irq < 0)
++		return irq;
++
+ 	if (irq == IRQ_NOTCONNECTED)
+ 		return -ENOTCONN;
+ 
+-	msm_irq_preinstall(dev);
++	/* A positive IRQ records an action owned by this device. */
++	priv->kms->irq = 0;
++	ret = priv->kms->funcs->irq_preinstall(priv->kms);
++	if (ret)
++		return ret;
+ 
+ 	ret = request_irq(irq, msm_irq, 0, dev->driver->name, dev);
+ 	if (ret)
+@@ -432,6 +461,7 @@
+ 		return ret;
+ 	}
+ 
++	priv->kms->irq = irq;
+ 	return 0;
+ }
+ 
+@@ -440,8 +470,8 @@
+ 	struct msm_drm_private *priv = dev->dev_private;
+ 	struct msm_kms *kms = priv->kms;
+ 
+-	kms->funcs->irq_uninstall(kms);
+-	free_irq(kms->irq, dev);
++	if (kms && kms->irq >= 0)
++		kms->funcs->irq_uninstall(kms);
+ }
+ #else
+ static void msm_irq_uninstall(struct drm_device *dev)
+@@ -508,6 +538,17 @@
+ 		}
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
++	/* Drain color-processing IRQ producers before freeing CRTC event storage. */
++	if (kms && kms->irq > 0) {
++		irq_set_affinity_notifier(kms->irq, NULL);
++		free_irq(kms->irq, ddev);
++		kms->irq = 0;
++	}
++#endif
++	if (priv->pp_event_thread)
++		kthread_flush_worker(&priv->pp_event_worker);
++
+ 	drm_kms_helper_poll_fini(ddev);
+ 	if (kms && kms->funcs)
+ 		kms->funcs->debugfs_destroy(kms);
+@@ -544,6 +585,12 @@
+ 			       priv->vram.paddr, attrs);
+ 	}
+ 
++	/* Keep the worker alive through the KMS shutdown flushes. */
++	if (priv->pp_event_thread) {
++		kthread_stop(priv->pp_event_thread);
++		priv->pp_event_thread = NULL;
++	}
++
+ 	component_unbind_all(dev, ddev);
+ 	pm_runtime_put_sync(dev);
+ 
+@@ -711,14 +758,14 @@
+ 			kthread_run(kthread_worker_fn,
+ 				&priv->disp_thread[i].worker,
+ 				"crtc_commit:%d", priv->disp_thread[i].crtc_id);
+-		kthread_init_work(&priv->thread_priority_work,
+-				  msm_drm_display_thread_priority_worker);
+-		kthread_queue_work(&priv->disp_thread[i].worker, &priv->thread_priority_work);
+-		kthread_flush_work(&priv->thread_priority_work);
+-
+ 		if (IS_ERR(priv->disp_thread[i].thread)) {
+ 			DISP_DEV_ERR(dev, "failed to create crtc_commit kthread\n");
+ 			priv->disp_thread[i].thread = NULL;
++		} else {
++			kthread_init_work(&priv->thread_priority_work,
++					  msm_drm_display_thread_priority_worker);
++			kthread_queue_work(&priv->disp_thread[i].worker, &priv->thread_priority_work);
++			kthread_flush_work(&priv->thread_priority_work);
+ 		}
+ 
+ 		/* initialize event thread */
+@@ -736,14 +783,14 @@
+ 		 * frame_pending counters beyond 2. This can lead to commit
+ 		 * failure at crtc commit level.
+ 		 */
+-		kthread_init_work(&priv->thread_priority_work,
+-				  msm_drm_display_thread_priority_worker);
+-		kthread_queue_work(&priv->event_thread[i].worker, &priv->thread_priority_work);
+-		kthread_flush_work(&priv->thread_priority_work);
+-
+ 		if (IS_ERR(priv->event_thread[i].thread)) {
+ 			DISP_DEV_ERR(dev, "failed to create crtc_event kthread\n");
+ 			priv->event_thread[i].thread = NULL;
++		} else {
++			kthread_init_work(&priv->thread_priority_work,
++					  msm_drm_display_thread_priority_worker);
++			kthread_queue_work(&priv->event_thread[i].worker, &priv->thread_priority_work);
++			kthread_flush_work(&priv->thread_priority_work);
+ 		}
+ 
+ 		if ((!priv->disp_thread[i].thread) ||
+@@ -774,10 +821,6 @@
+ 	kthread_init_worker(&priv->pp_event_worker);
+ 	priv->pp_event_thread = kthread_run(kthread_worker_fn,
+ 			&priv->pp_event_worker, "pp_event");
+-	kthread_init_work(&priv->thread_priority_work, msm_drm_display_thread_priority_worker);
+-	kthread_queue_work(&priv->pp_event_worker, &priv->thread_priority_work);
+-	kthread_flush_work(&priv->thread_priority_work);
+-
+ 	if (IS_ERR(priv->pp_event_thread)) {
+ 		DISP_DEV_ERR(dev, "failed to create pp_event kthread\n");
+ 		ret = PTR_ERR(priv->pp_event_thread);
+@@ -785,6 +828,10 @@
+ 		return ret;
+ 	}
+ 
++	kthread_init_work(&priv->thread_priority_work, msm_drm_display_thread_priority_worker);
++	kthread_queue_work(&priv->pp_event_worker, &priv->thread_priority_work);
++	kthread_flush_work(&priv->thread_priority_work);
++
+ 	return 0;
+ }
+ 
+@@ -822,6 +869,9 @@
+ 		return kms;
+ 	}
+ 	priv->kms = kms;
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
++	kms->irq = -1; /* No preinstall yet. */
++#endif
+ 
+ 	/**
+ 	 * Since kms->funcs->hw_init(kms) might call
+@@ -905,6 +955,30 @@
  	return ret;
  }
  
@@ -257,7 +440,7 @@
  static int msm_drm_component_init(struct device *dev)
  {
  	struct platform_device *pdev = to_platform_device(dev);
-@@ -1012,7 +1057,7 @@
+@@ -1012,7 +1086,7 @@
  
  	/* create drm client only when fbdev is not supported */
  	if (!priv->fbdev) {
@@ -266,7 +449,16 @@
  		if (ret) {
  			DRM_ERROR("failed to init kms_client: %d\n", ret);
  			kms->client.dev = NULL;
-@@ -1078,6 +1123,10 @@
+@@ -1071,13 +1145,18 @@
+ 			kthread_flush_worker(&priv->event_thread[i].worker);
+ 	}
+ 
+-	kthread_flush_worker(&priv->pp_event_worker);
++	if (priv->pp_event_thread)
++		kthread_flush_worker(&priv->pp_event_worker);
+ }
+ 
+ /*
   * DRM operations:
   */
  
@@ -277,7 +469,7 @@
  static int context_init(struct drm_device *dev, struct drm_file *file)
  {
  	struct msm_file_private *ctx;
-@@ -1109,6 +1158,14 @@
+@@ -1109,6 +1188,14 @@
  
  static void context_close(struct msm_file_private *ctx)
  {
@@ -292,7 +484,7 @@
  	kfree(ctx);
  }
  
-@@ -1709,6 +1766,11 @@
+@@ -1709,6 +1796,11 @@
  
  	priv = dev->dev_private;
  
@@ -304,7 +496,7 @@
  	mutex_lock(&ctx->power_lock);
  
  	old_cnt = ctx->enable_refcnt;
-@@ -1844,6 +1906,146 @@
+@@ -1844,6 +1936,146 @@
  			DRM_UNLOCKED),
  };
  
@@ -451,7 +643,7 @@
  static const struct file_operations fops = {
  	.owner              = THIS_MODULE,
  	.open               = drm_open,
-@@ -1851,8 +2053,10 @@
+@@ -1851,8 +2083,10 @@
  #if (KERNEL_VERSION(6, 10, 0) <= LINUX_VERSION_CODE)
  	.fop_flags          = FOP_UNSIGNED_OFFSET,
  #endif
@@ -464,7 +656,7 @@
  	.poll               = drm_poll,
  	.read               = drm_read,
  #if (KERNEL_VERSION(6, 12, 0) > LINUX_VERSION_CODE)
-@@ -2446,6 +2650,11 @@
+@@ -2446,6 +2680,11 @@
  module_init(msm_drm_register);
  module_exit(msm_drm_unregister);
  
@@ -528,6 +720,17 @@
  
  static inline void __init msm_hdmi_register(void)
  {
+--- a/msm/msm_kms.h
++++ b/msm/msm_kms.h
+@@ -60,7 +60,7 @@
+ 	int (*hw_init)(struct msm_kms *kms);
+ 	int (*postinit)(struct msm_kms *kms);
+ 	/* irq handling: */
+-	void (*irq_preinstall)(struct msm_kms *kms);
++	int (*irq_preinstall)(struct msm_kms *kms);
+ 	int (*irq_postinstall)(struct msm_kms *kms);
+ 	void (*irq_uninstall)(struct msm_kms *kms);
+ 	irqreturn_t (*irq)(struct msm_kms *kms);
 --- a/msm/msm_smmu.c
 +++ b/msm/msm_smmu.c
 @@ -36,6 +36,11 @@
@@ -1248,7 +1451,30 @@
  		complete_all(&dsi_ctrl->irq_info.cmd_dma_done);
  	}
  
-@@ -3475,9 +3562,6 @@
+@@ -3237,6 +3324,22 @@
+ 	mutex_unlock(&dsi_ctrl->ctrl_lock);
+ }
+ 
++void dsi_ctrl_rearm_error_interrupt(struct dsi_ctrl *dsi_ctrl, bool spurious)
++{
++	unsigned long flags;
++
++	if (!dsi_ctrl || !dsi_ctrl->hw.ops.error_intr_ctrl)
++		return;
++
++	/* as in the handler: a spurious error during an ESD check stays off */
++	if (spurious && dsi_ctrl->esd_check_underway)
++		return;
++
++	spin_lock_irqsave(&dsi_ctrl->irq_info.irq_lock, flags);
++	dsi_ctrl->hw.ops.error_intr_ctrl(&dsi_ctrl->hw, true);
++	spin_unlock_irqrestore(&dsi_ctrl->irq_info.irq_lock, flags);
++}
++
+ int dsi_ctrl_soft_reset(struct dsi_ctrl *dsi_ctrl)
+ {
+ 	if (!dsi_ctrl)
+@@ -3475,9 +3578,6 @@
  
  	mutex_lock(&dsi_ctrl->ctrl_lock);
  
@@ -1258,7 +1484,7 @@
  	rc = dsi_ctrl_set_cmd_engine_state(dsi_ctrl, DSI_CTRL_ENGINE_ON, false);
  	if (rc) {
  		DSI_CTRL_ERR(dsi_ctrl, "failed to enable command engine: %d\n", rc);
-@@ -3485,6 +3569,10 @@
+@@ -3485,6 +3585,10 @@
  		goto error_disable_clks;
  	}
  
@@ -1269,7 +1495,7 @@
  	mutex_unlock(&dsi_ctrl->ctrl_lock);
  
  	return rc;
-@@ -3761,6 +3849,43 @@
+@@ -3761,6 +3865,43 @@
  	return 0;
  }
  
@@ -1313,7 +1539,7 @@
  /**
   * dsi_ctrl_set_power_state() - set power state for dsi controller
   * @dsi_ctrl:          DSI controller handle.
-@@ -4299,6 +4424,9 @@
+@@ -4299,6 +4440,9 @@
   */
  void dsi_ctrl_drv_register(void)
  {
@@ -1336,7 +1562,22 @@
  /**
   * enum dsi_power_state - defines power states for dsi controller.
   * @DSI_CTRL_POWER_VREG_OFF:    Digital and analog supplies for DSI controller
-@@ -661,6 +665,20 @@
+@@ -490,6 +494,14 @@
+ int dsi_ctrl_soft_reset(struct dsi_ctrl *dsi_ctrl);
+ 
+ /**
++ * dsi_ctrl_rearm_error_interrupt() - unmask the error interrupt that the
++ *	error handler left off for the recovery work
++ * @dsi_ctrl:	DSI controller handle. Clocks must be on.
++ * @spurious:	the handler flagged the error as spurious
++ */
++void dsi_ctrl_rearm_error_interrupt(struct dsi_ctrl *dsi_ctrl, bool spurious);
++
++/**
+  * dsi_ctrl_host_timing_update - reinitialize host with new timing values
+  * @dsi_ctrl:         DSI controller handle.
+  *
+@@ -661,6 +673,20 @@
   *
   * Return: error code.
   */
@@ -2123,7 +2364,73 @@
  	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
  			DSI_CORE_CLK, DSI_CLK_ON);
  	if (rc) {
-@@ -8197,6 +8574,55 @@
+@@ -8061,6 +8438,22 @@
+ 	return true;
+ }
+ 
++/*
++ * The error handler masks the DSI error interrupt and leaves it to the FIFO
++ * recovery work to unmask it, after the reset: one error per work run.
++ */
++static void dsi_display_rearm_error_interrupt(struct dsi_display *display)
++{
++	struct dsi_display_ctrl *ctrl;
++	int i;
++
++	display_for_each_ctrl(i, display) {
++		ctrl = &display->ctrl[i];
++		dsi_ctrl_rearm_error_interrupt(ctrl->ctrl,
++				display->is_spurious_interrupt);
++	}
++}
++
+ static void dsi_display_handle_fifo_underflow(struct work_struct *work)
+ {
+ 	struct dsi_display *display = NULL;
+@@ -8085,6 +8478,7 @@
+ 	dsi_display_clk_ctrl(display->dsi_clk_handle,
+ 			DSI_ALL_CLKS, DSI_CLK_ON);
+ 	dsi_display_soft_reset(display);
++	dsi_display_rearm_error_interrupt(display);
+ 	dsi_display_clk_ctrl(display->dsi_clk_handle,
+ 			DSI_ALL_CLKS, DSI_CLK_OFF);
+ 	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
+@@ -8112,7 +8506,6 @@
+ 
+ 	display = container_of(work, struct dsi_display, fifo_overflow_work);
+ 	if (!display || !display->panel ||
+-	    (display->panel->panel_mode != DSI_OP_VIDEO_MODE) ||
+ 	    atomic_read(&display->panel->esd_recovery_pending)) {
+ 		DSI_DEBUG("Invalid recovery use case\n");
+ 		return;
+@@ -8125,6 +8518,18 @@
+ 		return;
+ 	}
+ 
++	/* the recovery below is for video mode panels only */
++	if (display->panel->panel_mode != DSI_OP_VIDEO_MODE) {
++		dsi_display_clk_ctrl(display->dsi_clk_handle,
++				DSI_ALL_CLKS, DSI_CLK_ON);
++		dsi_display_soft_reset(display);
++		dsi_display_rearm_error_interrupt(display);
++		dsi_display_clk_ctrl(display->dsi_clk_handle,
++				DSI_ALL_CLKS, DSI_CLK_OFF);
++		mutex_unlock(&display->display_lock);
++		return;
++	}
++
+ 	DSI_INFO("handle DSI FIFO overflow error\n");
+ 	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
+ 
+@@ -8171,6 +8576,7 @@
+ 	 */
+ 	udelay(200);
+ end:
++	dsi_display_rearm_error_interrupt(display);
+ 	dsi_display_clk_ctrl(display->dsi_clk_handle,
+ 			DSI_ALL_CLKS, DSI_CLK_OFF);
+ 	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
+@@ -8197,6 +8603,55 @@
  	u32 version = 0;
  
  	display = container_of(work, struct dsi_display, lp_rx_timeout_work);
@@ -2179,7 +2486,7 @@
  	if (!display || !display->panel ||
  	    (display->panel->panel_mode != DSI_OP_VIDEO_MODE) ||
  	    atomic_read(&display->panel->esd_recovery_pending)) {
-@@ -8350,6 +8776,9 @@
+@@ -8350,6 +8805,9 @@
  	int rc = 0;
  	struct dsi_display_mode *mode;
  
@@ -2189,7 +2496,7 @@
  	if (!display) {
  		DSI_ERR("Invalid params\n");
  		return -EINVAL;
-@@ -8360,6 +8789,11 @@
+@@ -8360,6 +8818,11 @@
  		return -EINVAL;
  	}
  
@@ -2201,7 +2508,7 @@
  	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
  	mutex_lock(&display->display_lock);
  
-@@ -8484,6 +8918,17 @@
+@@ -8484,6 +8947,17 @@
  			}
  		}
  	}
@@ -2219,7 +2526,7 @@
  	goto error;
  
  error_ctrl_link_off:
-@@ -8503,6 +8948,10 @@
+@@ -8503,6 +8977,10 @@
  error:
  	mutex_unlock(&display->display_lock);
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -2230,7 +2537,7 @@
  	return rc;
  }
  
-@@ -8567,6 +9016,9 @@
+@@ -8567,6 +9045,9 @@
  	mutex_lock(&display->display_lock);
  	display->queue_cmd_waits = true;
  
@@ -2240,7 +2547,7 @@
  	display_for_each_ctrl(i, display) {
  		if (enable) {
  			/* send the commands to enable qsync */
-@@ -8588,6 +9040,11 @@
+@@ -8588,6 +9069,11 @@
  	}
  
  exit:
@@ -2252,7 +2559,7 @@
  	display->queue_cmd_waits = false;
  	SDE_EVT32(enable, display->panel->qsync_caps.qsync_min_fps, rc);
  	mutex_unlock(&display->display_lock);
-@@ -8657,14 +9114,33 @@
+@@ -8657,14 +9143,33 @@
  {
  	int rc = 0, ret = 0;
  	int i;
@@ -2286,7 +2593,7 @@
  		/*
  		 * acquire panel_lock to make sure no commands are in progress
  		 */
-@@ -8693,9 +9169,15 @@
+@@ -8693,9 +9198,15 @@
  wait_failure:
  		/* release panel_lock */
  		dsi_panel_release_panel_lock(display->panel);
@@ -2302,7 +2609,7 @@
  	if (!ret)
  		rc = dsi_display_set_roi(display, params->rois);
  
-@@ -8778,6 +9260,9 @@
+@@ -8778,6 +9289,9 @@
  {
  	int rc = 0;
  	struct dsi_display_mode *mode;
@@ -2312,7 +2619,7 @@
  
  	if (!display || !display->panel) {
  		DSI_ERR("Invalid params\n");
-@@ -8805,13 +9290,57 @@
+@@ -8805,13 +9319,57 @@
  			return -EINVAL;
  		}
  
@@ -2370,7 +2677,7 @@
  	mutex_lock(&display->display_lock);
  
  	mode = display->panel->cur_mode;
-@@ -8836,7 +9365,13 @@
+@@ -8836,7 +9394,13 @@
  	if ((mode->priv_info->dsc_enabled ||
  			mode->priv_info->vdc_enabled) &&
  		!(mode->dsi_mode_flags & DSI_MODE_FLAG_DMS_FPS)) {
@@ -2384,7 +2691,7 @@
  		if (rc) {
  			DSI_ERR("[%s] panel pps cmd update failed, rc=%d\n",
  				display->name, rc);
-@@ -8882,12 +9417,21 @@
+@@ -8882,12 +9446,21 @@
  error:
  	mutex_unlock(&display->display_lock);
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -2406,7 +2713,7 @@
  
  	if (!display) {
  		DSI_ERR("Invalid params\n");
-@@ -8909,18 +9453,36 @@
+@@ -8909,18 +9482,36 @@
  				display->name, rc);
  	}
  
@@ -2443,7 +2750,7 @@
  
  	if (!display) {
  		DSI_ERR("Invalid params\n");
-@@ -8929,10 +9491,21 @@
+@@ -8929,10 +9520,21 @@
  
  	mutex_lock(&display->display_lock);
  
@@ -2465,7 +2772,7 @@
  	if (display->poms_pending) {
  		if (display->config.panel_mode == DSI_OP_CMD_MODE)
  			dsi_panel_switch_cmd_mode_out(display->panel);
-@@ -8983,12 +9556,18 @@
+@@ -8983,12 +9585,18 @@
  int dsi_display_disable(struct dsi_display *display)
  {
  	int rc = 0;
@@ -2484,7 +2791,7 @@
  	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
  	mutex_lock(&display->display_lock);
  
-@@ -9043,6 +9622,9 @@
+@@ -9043,6 +9651,9 @@
  	}
  	mutex_unlock(&display->display_lock);
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -2494,7 +2801,7 @@
  	return rc;
  }
  
-@@ -9158,12 +9740,19 @@
+@@ -9158,12 +9769,19 @@
  int dsi_display_unprepare(struct dsi_display *display)
  {
  	int rc = 0;
@@ -2514,7 +2821,7 @@
  	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
  	mutex_lock(&display->display_lock);
  
-@@ -9224,6 +9813,9 @@
+@@ -9224,6 +9842,9 @@
  	dsi_display_unregister_error_handler(display);
  
  	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
@@ -5897,6 +6204,131 @@
  /**
   * to_sde_connector - convert drm_connector pointer to sde connector pointer
   * @X: Pointer to drm_connector structure
+--- a/msm/sde/sde_core_irq.c
++++ b/msm/sde/sde_core_irq.c
+@@ -426,14 +426,16 @@
+ }
+ #endif /* CONFIG_DEBUG_FS */
+ 
+-void sde_core_irq_preinstall(struct sde_kms *sde_kms)
++int sde_core_irq_preinstall(struct sde_kms *sde_kms)
+ {
+-	int i;
++	struct list_head *callbacks;
++	atomic_t *enable_counts, *irq_counts;
++	u32 count, i;
+ 	int rc;
+ 
+-	if (!sde_kms || !sde_kms->dev) {
++	if (!sde_kms || !sde_kms->dev || !sde_kms->hw_intr) {
+ 		SDE_ERROR("invalid sde_kms or dev\n");
+-		return;
++		return -EINVAL;
+ 	}
+ 
+ 	if (!sde_in_trusted_vm(sde_kms)) {
+@@ -441,7 +443,7 @@
+ 		if (rc < 0) {
+ 			SDE_ERROR("failed to enable power resource %d\n", rc);
+ 			SDE_EVT32(rc, SDE_EVTLOG_ERROR);
+-			return;
++			return rc;
+ 		}
+ 
+ 		sde_clear_all_irqs(sde_kms);
+@@ -450,28 +452,34 @@
+ 		pm_runtime_put_sync(sde_kms->dev->dev);
+ 	}
+ 
+-	spin_lock_init(&sde_kms->irq_obj.cb_lock);
+-
+-	/* Create irq callbacks for all possible irq_idx */
+-	sde_kms->irq_obj.total_irqs = sde_kms->hw_intr->sde_irq_map_size;
+-	sde_kms->irq_obj.irq_cb_tbl = kcalloc(sde_kms->irq_obj.total_irqs,
+-			sizeof(struct list_head), GFP_KERNEL);
+-	sde_kms->irq_obj.enable_counts = kcalloc(sde_kms->irq_obj.total_irqs,
+-			sizeof(atomic_t), GFP_KERNEL);
+-	sde_kms->irq_obj.irq_counts = kcalloc(sde_kms->irq_obj.total_irqs,
+-			sizeof(atomic_t), GFP_KERNEL);
+-	if (!sde_kms->irq_obj.irq_cb_tbl || !sde_kms->irq_obj.enable_counts
+-			|| !sde_kms->irq_obj.irq_counts)
+-		return;
++	/* Publish the callback tables together only after full initialization. */
++	count = sde_kms->hw_intr->sde_irq_map_size;
++	if (!count)
++		return -EINVAL;
++
++	callbacks = kcalloc(count, sizeof(*callbacks), GFP_KERNEL);
++	enable_counts = kcalloc(count, sizeof(*enable_counts), GFP_KERNEL);
++	irq_counts = kcalloc(count, sizeof(*irq_counts), GFP_KERNEL);
++	if (!callbacks || !enable_counts || !irq_counts) {
++		kfree(irq_counts);
++		kfree(enable_counts);
++		kfree(callbacks);
++		return -ENOMEM;
++	}
+ 
+-	for (i = 0; i < sde_kms->irq_obj.total_irqs; i++) {
+-		if (sde_kms->irq_obj.irq_cb_tbl)
+-			INIT_LIST_HEAD(&sde_kms->irq_obj.irq_cb_tbl[i]);
+-		if (sde_kms->irq_obj.enable_counts)
+-			atomic_set(&sde_kms->irq_obj.enable_counts[i], 0);
+-		if (sde_kms->irq_obj.irq_counts)
+-			atomic_set(&sde_kms->irq_obj.irq_counts[i], 0);
++	for (i = 0; i < count; i++) {
++		INIT_LIST_HEAD(&callbacks[i]);
++		atomic_set(&enable_counts[i], 0);
++		atomic_set(&irq_counts[i], 0);
+ 	}
++
++	spin_lock_init(&sde_kms->irq_obj.cb_lock);
++	sde_kms->irq_obj.irq_cb_tbl = callbacks;
++	sde_kms->irq_obj.enable_counts = enable_counts;
++	sde_kms->irq_obj.irq_counts = irq_counts;
++	sde_kms->irq_obj.total_irqs = count;
++
++	return 0;
+ }
+ 
+ int sde_core_irq_postinstall(struct sde_kms *sde_kms)
+@@ -490,11 +498,14 @@
+ 		return;
+ 	}
+ 
++	if (!sde_kms->irq_obj.total_irqs)
++		return;
++
+ 	rc = pm_runtime_resume_and_get(sde_kms->dev->dev);
+ 	if (rc < 0) {
+ 		SDE_ERROR("failed to enable power resource %d\n", rc);
+ 		SDE_EVT32(rc, SDE_EVTLOG_ERROR);
+-		return;
++		goto free_tables;
+ 	}
+ 
+ 	for (i = 0; i < sde_kms->irq_obj.total_irqs; i++)
+@@ -506,6 +517,7 @@
+ 	sde_disable_all_irqs(sde_kms);
+ 	pm_runtime_put_sync(sde_kms->dev->dev);
+ 
++free_tables:
+ 	spin_lock_irqsave(&sde_kms->irq_obj.cb_lock, irq_flags);
+ 	kfree(sde_kms->irq_obj.irq_cb_tbl);
+ 	kfree(sde_kms->irq_obj.enable_counts);
+--- a/msm/sde/sde_core_irq.h
++++ b/msm/sde/sde_core_irq.h
+@@ -12,9 +12,9 @@
+ /**
+  * sde_core_irq_preinstall - perform pre-installation of core IRQ handler
+  * @sde_kms:		SDE handle
+- * @return:		none
++ * @return:		0 on success or a negative error code
+  */
+-void sde_core_irq_preinstall(struct sde_kms *sde_kms);
++int sde_core_irq_preinstall(struct sde_kms *sde_kms);
+ 
+ /**
+  * sde_core_irq_postinstall - perform post-installation of core IRQ handler
 --- a/msm/sde/sde_core_perf.c
 +++ b/msm/sde/sde_core_perf.c
 @@ -23,6 +23,9 @@
@@ -7799,6 +8231,70 @@
  	/**
  	 * updates tearcheck configuration
  	 */
+--- a/msm/sde/sde_irq.c
++++ b/msm/sde/sde_irq.c
+@@ -82,28 +82,33 @@
+ 	return IRQ_NONE;
+ }
+ 
+-void sde_irq_preinstall(struct msm_kms *kms)
++int sde_irq_preinstall(struct msm_kms *kms)
+ {
+ 	struct sde_kms *sde_kms = to_sde_kms(kms);
++	int rc;
+ 
+ 	if (!sde_kms->dev || !sde_kms->dev->dev) {
+ 		pr_err("invalid device handles\n");
+-		return;
++		return -EINVAL;
+ 	}
+ 
+-	sde_core_irq_preinstall(sde_kms);
+-
+ 	sde_kms->irq_num = platform_get_irq(
+ 				to_platform_device(sde_kms->dev->dev),
+ 				0);
+ 	if (sde_kms->irq_num < 0) {
+ 		SDE_ERROR("invalid irq number %d\n", sde_kms->irq_num);
+-		return;
++		return sde_kms->irq_num;
+ 	}
+ 
++	rc = sde_core_irq_preinstall(sde_kms);
++	if (rc)
++		return rc;
++
+ 	/* disable irq until power event enables it */
+ 	if (!sde_kms->irq_enabled)
+ 		irq_set_status_flags(sde_kms->irq_num, IRQ_NOAUTOEN);
++
++	return 0;
+ }
+ 
+ int sde_irq_postinstall(struct msm_kms *kms)
+@@ -117,6 +122,8 @@
+ 	}
+ 
+ 	rc = sde_core_irq_postinstall(sde_kms);
++	if (!rc && sde_kms->irq_num > 0)
++		irq_set_affinity_notifier(sde_kms->irq_num, &sde_kms->affinity_notify);
+ 
+ 	return rc;
+ }
+--- a/msm/sde/sde_irq.h
++++ b/msm/sde/sde_irq.h
+@@ -24,9 +24,9 @@
+ /**
+  * sde_irq_preinstall - perform pre-installation of MDSS IRQ handler
+  * @kms:		pointer to kms context
+- * @return:		none
++ * @return:		0 on success or a negative error code
+  */
+-void sde_irq_preinstall(struct msm_kms *kms);
++int sde_irq_preinstall(struct msm_kms *kms);
+ 
+ /**
+  * sde_irq_postinstall - perform post-installation of MDSS IRQ handler
 --- a/msm/sde/sde_kms.c
 +++ b/msm/sde/sde_kms.c
 @@ -78,6 +78,9 @@
@@ -7953,6 +8449,26 @@
  	/* dump clock state before entering suspend */
  	if (sde_kms->pm_suspend_clk_dump)
  		_sde_kms_dump_clks_state(sde_kms);
+@@ -5228,7 +5284,7 @@
+ 	struct drm_device *dev;
+ 	struct msm_drm_private *priv;
+ 	struct platform_device *platformdev;
+-	int irq_num, rc = -EINVAL;
++	int rc = -EINVAL;
+ 
+ 	if (!kms) {
+ 		SDE_ERROR("invalid kms\n");
+@@ -5282,10 +5338,6 @@
+ 	sde_kms->affinity_notify.notify = sde_kms_irq_affinity_notify;
+ 	sde_kms->affinity_notify.release = sde_kms_irq_affinity_release;
+ 
+-	irq_num = platform_get_irq(to_platform_device(sde_kms->dev->dev), 0);
+-	SDE_DEBUG("Registering for notification of irq_num: %d\n", irq_num);
+-	irq_set_affinity_notifier(irq_num, &sde_kms->affinity_notify);
+-
+ 	if (sde_in_trusted_vm(sde_kms)) {
+ 		rc = sde_vm_trusted_init(sde_kms);
+ 		sde_dbg_set_hw_ownership_status(false);
 --- a/msm/sde/sde_kms.h
 +++ b/msm/sde/sde_kms.h
 @@ -110,7 +110,16 @@

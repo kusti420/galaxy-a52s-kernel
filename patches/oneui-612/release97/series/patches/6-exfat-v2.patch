@@ -1,0 +1,203 @@
+--- a/fs/exfat/exfat_fs.h
++++ b/fs/exfat/exfat_fs.h
+@@ -260,6 +260,7 @@
+ 	unsigned int dentries_per_clu; /* num of dentries per cluster */
+ 	unsigned int vol_flags; /* volume flags */
+ 	unsigned int vol_flags_persistent; /* volume flags to retain */
++	bool vol_flags_write_failed;
+ 	struct buffer_head *boot_bh; /* buffer_head of BOOT sector */
+ 
+ 	unsigned int map_clu; /* allocation bitmap start cluster */
+@@ -388,7 +389,7 @@
+ 
+ static inline void exfat_save_attr(struct inode *inode, unsigned short attr)
+ {
+-	if (exfat_mode_can_hold_ro(inode))
++	if (!exfat_mode_can_hold_ro(inode))
+ 		EXFAT_I(inode)->attr = attr & (EXFAT_ATTR_RWMASK | EXFAT_ATTR_READONLY);
+ 	else
+ 		EXFAT_I(inode)->attr = attr & EXFAT_ATTR_RWMASK;
+--- a/fs/exfat/fatent.c
++++ b/fs/exfat/fatent.c
+@@ -379,13 +379,7 @@
+ 			p_chain->flags = ALLOC_FAT_CHAIN;
+ 		}
+ 
+-		/* update allocation bitmap */
+-		if (exfat_set_bitmap(inode, new_clu, sync_bmap)) {
+-			ret = -EIO;
+-			goto free_cluster;
+-		}
+-
+-		/* update FAT table */
++		/* Initialize the free cluster before reserving it in the bitmap. */
+ 		if (p_chain->flags == ALLOC_FAT_CHAIN) {
+ 			if (exfat_ent_set(sb, new_clu, EXFAT_EOF_CLUSTER)) {
+ 				ret = -EIO;
+@@ -393,6 +387,12 @@
+ 			}
+ 		}
+ 
++		/* update allocation bitmap */
++		if (exfat_set_bitmap(inode, new_clu, sync_bmap)) {
++			ret = -EIO;
++			goto free_cluster;
++		}
++
+ 		if (p_chain->dir == EXFAT_EOF_CLUSTER) {
+ 			p_chain->dir = new_clu;
+ 		} else if (p_chain->flags == ALLOC_FAT_CHAIN) {
+@@ -402,12 +402,12 @@
+ 			}
+ 		}
+ 		p_chain->size++;
++		sbi->used_clusters++;
+ 
+ 		last_clu = new_clu;
+ 
+ 		if (p_chain->size == num_alloc) {
+ 			sbi->clu_srch_ptr = hint_clu;
+-			sbi->used_clusters += num_alloc;
+ 
+ 			mutex_unlock(&sbi->bitmap_lock);
+ 			return 0;
+--- a/fs/exfat/file.c
++++ b/fs/exfat/file.c
+@@ -188,9 +188,6 @@
+ 				clu.size--;
+ 			}
+ 		}
+-	} else {
+-		ei->flags = ALLOC_NO_FAT_CHAIN;
+-		ei->start_clu = EXFAT_EOF_CLUSTER;
+ 	}
+ 
+ 	if (i_size_read(inode) < ei->valid_size)
+@@ -213,6 +210,12 @@
+ 	if (__exfat_write_inode(inode, inode_needs_sync(inode)))
+ 		return -EIO;
+ 
++	/* Keep the old chain available until the empty entry is written. */
++	if (!i_size_read(inode)) {
++		ei->flags = ALLOC_NO_FAT_CHAIN;
++		ei->start_clu = EXFAT_EOF_CLUSTER;
++	}
++
+ 	/* cut off from the FAT chain */
+ 	if (ei->flags == ALLOC_FAT_CHAIN && last_clu != EXFAT_FREE_CLUSTER &&
+ 			last_clu != EXFAT_EOF_CLUSTER) {
+--- a/fs/exfat/inode.c
++++ b/fs/exfat/inode.c
+@@ -221,13 +221,20 @@
+ 				 * so fat-chain should be synced with
+ 				 * alloc-bitmap
+ 				 */
+-				exfat_chain_cont_cluster(sb, ei->start_clu,
+-					num_clusters);
+-				ei->flags = ALLOC_FAT_CHAIN;
++				if (exfat_chain_cont_cluster(sb, ei->start_clu,
++						num_clusters)) {
++					exfat_free_cluster(inode, &new_clu);
++					return -EIO;
++				}
+ 			}
+-			if (new_clu.flags == ALLOC_FAT_CHAIN)
+-				if (exfat_ent_set(sb, last_clu, new_clu.dir))
++			if (new_clu.flags == ALLOC_FAT_CHAIN) {
++				if (exfat_ent_set(sb, last_clu, new_clu.dir)) {
++					if (ei->flags == ALLOC_NO_FAT_CHAIN)
++						exfat_free_cluster(inode, &new_clu);
+ 					return -EIO;
++				}
++				ei->flags = ALLOC_FAT_CHAIN;
++			}
+ 		}
+ 
+ 		num_clusters += num_to_be_allocated;
+--- a/fs/exfat/namei.c
++++ b/fs/exfat/namei.c
+@@ -339,8 +339,10 @@
+ 		if (ret)
+ 			return ret;
+ 
+-		if (exfat_zeroed_cluster(inode, clu.dir))
++		if (exfat_zeroed_cluster(inode, clu.dir)) {
++			exfat_free_cluster(inode, &clu);
+ 			return -EIO;
++		}
+ 
+ 		if (ei->start_clu == EXFAT_EOF_CLUSTER) {
+ 			ei->start_clu = clu.dir;
+@@ -353,14 +355,22 @@
+ 			/* no-fat-chain bit is disabled,
+ 			 * so fat-chain should be synced with alloc-bitmap
+ 			 */
+-			exfat_chain_cont_cluster(sb, p_dir->dir, p_dir->size);
+-			p_dir->flags = ALLOC_FAT_CHAIN;
+-			hint_femp.cur.flags = ALLOC_FAT_CHAIN;
++			if (exfat_chain_cont_cluster(sb, p_dir->dir, p_dir->size)) {
++				exfat_free_cluster(inode, &clu);
++				return -EIO;
++			}
+ 		}
+ 
+-		if (clu.flags == ALLOC_FAT_CHAIN)
+-			if (exfat_ent_set(sb, last_clu, clu.dir))
++		if (clu.flags == ALLOC_FAT_CHAIN) {
++			if (exfat_ent_set(sb, last_clu, clu.dir)) {
++				/* A contiguous directory still ignores its FAT entries. */
++				if (p_dir->flags == ALLOC_NO_FAT_CHAIN)
++					exfat_free_cluster(inode, &clu);
+ 				return -EIO;
++			}
++			p_dir->flags = ALLOC_FAT_CHAIN;
++			hint_femp.cur.flags = ALLOC_FAT_CHAIN;
++		}
+ 
+ 		if (hint_femp.cur.dir == EXFAT_EOF_CLUSTER)
+ 			exfat_chain_set(&hint_femp.cur, clu.dir, 0, clu.flags);
+--- a/fs/exfat/super.c
++++ b/fs/exfat/super.c
+@@ -54,9 +54,9 @@
+ 
+ 	/* If there are some dirty buffers in the bdev inode */
+ 	mutex_lock(&sbi->s_lock);
+-	sync_blockdev(sb->s_bdev);
+-	if (exfat_clear_volume_dirty(sb))
+-		err = -EIO;
++	err = sync_blockdev(sb->s_bdev);
++	if (!err)
++		err = exfat_clear_volume_dirty(sb);
+ 	mutex_unlock(&sbi->s_lock);
+ 	return err;
+ }
+@@ -95,8 +95,12 @@
+ 	/* retain persistent-flags */
+ 	new_flags |= sbi->vol_flags_persistent;
+ 
+-	/* flags are not changed */
+-	if (sbi->vol_flags == new_flags)
++	/*
++	 * Flags are not changed. Retry a failed write only when marking the
++	 * volume clean (sync), not on every modification of a failing card.
++	 */
++	if (sbi->vol_flags == new_flags &&
++	    (!sbi->vol_flags_write_failed || (new_flags & VOLUME_DIRTY)))
+ 		return 0;
+ 
+ 	sbi->vol_flags = new_flags;
+@@ -112,7 +116,13 @@
+ 	set_buffer_uptodate(sbi->boot_bh);
+ 	mark_buffer_dirty(sbi->boot_bh);
+ 
+-	__sync_dirty_buffer(sbi->boot_bh, REQ_SYNC | REQ_FUA | REQ_PREFLUSH);
++	/* Writeback may have taken and failed the dirty buffer first. */
++	if (__sync_dirty_buffer(sbi->boot_bh, REQ_SYNC | REQ_FUA | REQ_PREFLUSH) ||
++	    !buffer_uptodate(sbi->boot_bh)) {
++		sbi->vol_flags_write_failed = true;
++		return -EIO;
++	}
++	sbi->vol_flags_write_failed = false;
+ 
+ 	return 0;
+ }

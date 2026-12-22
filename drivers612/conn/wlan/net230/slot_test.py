@@ -24,6 +24,20 @@ failure = resume[resume.index('retval = rpm_callback(callback, dev);'):resume.in
 start = c.index('static int ',c.index('static bool icnss_is_smp2p_valid'))
 end = c.index('bool icnss_is_low_power(',start)
 m = h.index('enum icnss_smp2p_msg_id {')
+# The bounded wait for a host SSR reply. test-host-ssr.py replaces this block
+# with a clock and a work queue; here only the wake reference is counted.
+wait_model = r'''
+struct delayed_work { bool pending; };
+unsigned int host_ssr_timeout_ms = 10000;
+bool host_ssr_test_drop;
+int held;
+#define READ_ONCE(x) (x)
+#define msecs_to_jiffies(x) (x)
+#define schedule_delayed_work(w,t) ((w)->pending ? false : ((w)->pending = true))
+#define cancel_delayed_work(w) ((w)->pending = false)
+#define icnss_pm_stay_awake(p) (assert(locked), held++)
+#define icnss_pm_relax(p) (assert(locked && held > 0), held--)
+'''
 src = h[m:h.index('};',m)+2]+r'''
 #include <stdbool.h>
 #include <errno.h>
@@ -32,12 +46,13 @@ src = h[m:h.index('};',m)+2]+r'''
 enum smp2p_out_entry { ICNSS_SMP2P_OUT_POWER_SAVE, EP, SOC };
 enum { ICNSS_FW_DOWN=1, ICNSS_FW_READY=2, ICNSS_SOC_WAKE_DONE=4 };
 struct slot { unsigned short seq; unsigned *smem_state; };
+''' + wait_model + r'''
 struct device;
 struct ops { int (*pm_suspend)(struct device *); int (*runtime_suspend)(struct device *); int (*pm_resume)(struct device *); int (*runtime_resume)(struct device *); };
 enum {ICNSS_MAGIC=1,WCN6750_DEVICE_ID,WCN7750_DEVICE_ID,WCN8750_DEVICE_ID,
  WCN6450_DEVICE_ID,ADRASTEA_DEVICE_ID,ICNSS_DRIVER_PROBED=8,
  ICNSS_PD_RESTART=16, ICNSS_MODE_ON=32, ICNSS_PM_SUSPEND=64};
-struct icnss_priv { struct ops *ops; int magic,device_id; struct { int pm_suspend_err, pm_suspend, pm_resume_err, pm_resume; } stats; struct slot smp2p_info[3]; int state; bool legacy_ipc_transport, power_slot_ssr, power_slot_reported; };
+struct icnss_priv { struct ops *ops; int magic,device_id; struct { int pm_suspend_err, pm_suspend, pm_resume_err, pm_resume; } stats; struct slot smp2p_info[3]; int state; bool legacy_ipc_transport, power_slot_ssr, power_slot_reported, host_ssr_awake; struct delayed_work host_ssr_work; };
 static int locked, fail, suspended, undone;
 struct device { struct icnss_priv *p; struct { int runtime_error, memalloc_noio, status; } power; };
 #define ICNSS_SMP2P_OUT_EP_POWER_SAVE EP
@@ -237,7 +252,7 @@ int main(void) {
    p.state=ICNSS_FW_READY|ICNSS_MODE_ON;
    assert(!icnss_prevent_l1(&d) && slot==ICNSS_PCI_EP_POWER_SAVE_EXIT);
  }
- assert(!locked);
+ assert(!locked && !held);
  printf("4 PM writers + 2 suspend callbacks, %d failures, separate EP/SOC, FW_DOWN, reset, new boot and failed write checked\n",bad);
  return bad!=0;
 }

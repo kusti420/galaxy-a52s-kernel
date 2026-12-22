@@ -1,0 +1,35 @@
+Stable: fd20cc68bbdb usb: gadget: f_fs: Prevent deadlock during ep0 read loop
+Upstream: 569dd7e5dcffe1e1c6b26ca2cd3be57eb433e082
+Applied: unchanged
+
+diff --git a/drivers/usb/gadget/function/f_fs.c b/drivers/usb/gadget/function/f_fs.c
+--- a/drivers/usb/gadget/function/f_fs.c
++++ b/drivers/usb/gadget/function/f_fs.c
+@@ -548,6 +548,7 @@ static ssize_t ffs_ep0_read(struct file *file, char __user *buf,
+ 	if (ffs_setup_state_clear_cancelled(ffs) == FFS_SETUP_CANCELLED)
+ 		return -EIDRM;
+ 
++retry:
+ 	/* Acquire mutex */
+ 	ret = ffs_mutex_lock(&ffs->mutex, file->f_flags & O_NONBLOCK);
+ 	if (ret < 0)
+@@ -582,10 +583,15 @@ static ssize_t ffs_ep0_read(struct file *file, char __user *buf,
+ 			break;
+ 		}
+ 
+-		if (wait_event_interruptible_exclusive_locked_irq(ffs->ev.waitq,
+-							ffs->ev.count)) {
+-			ret = -EINTR;
+-			break;
++		if (!ffs->ev.count) {
++			spin_unlock_irq(&ffs->ev.waitq.lock);
++			mutex_unlock(&ffs->mutex);
++
++			if (wait_event_interruptible_exclusive(ffs->ev.waitq,
++							       ffs->ev.count))
++				return -EINTR;
++
++			goto retry;
+ 		}
+ 
+ 		/* unlocks spinlock */

@@ -1,0 +1,83 @@
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -1109,7 +1109,7 @@
+ 						clki->curr_freq,
+ 						clki->max_freq);
+ 
+-				clki->curr_freq = clki->max_freq;
++				WRITE_ONCE(clki->curr_freq, clki->max_freq);
+ 
+ 			} else if (!scale_up && clki->min_freq) {
+ 				if (clki->curr_freq == clki->min_freq)
+@@ -1126,7 +1126,7 @@
+ 						"scaled down", clki->name,
+ 						clki->curr_freq,
+ 						clki->min_freq);
+-				clki->curr_freq = clki->min_freq;
++				WRITE_ONCE(clki->curr_freq, clki->min_freq);
+ 			}
+ 		}
+ 		dev_dbg(hba->dev, "%s: clk: %s, rate: %lu\n", __func__,
+@@ -1162,6 +1162,8 @@
+ 					__func__, clki->name, freq, ret);
+ 				return ret;
+ 			}
++
++			WRITE_ONCE(clki->curr_freq, freq);
+ 
+ 			trace_ufshcd_clk_scaling(hba,
+ 				(scaling_down ? "scaled down" : "scaled up"),
+@@ -1547,6 +1549,19 @@
+ 	devfreq_resume_device(hba->devfreq);
+ }
+ 
++static int ufshcd_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
++{
++	struct ufs_hba *hba = dev_get_drvdata(dev);
++	struct ufs_clk_info *clki;
++
++	/* Devfreq is registered only with a nonempty clock list. Its
++	 * frequency table describes the first clock, including OPP index 0.
++	 */
++	clki = list_first_entry(&hba->clk_list_head, struct ufs_clk_info, list);
++	*freq = READ_ONCE(clki->curr_freq);
++	return 0;
++}
++
+ static int ufshcd_devfreq_target(struct device *dev,
+ 				unsigned long *freq, u32 flags)
+ {
+@@ -1580,14 +1595,14 @@
+ 	spin_lock_irqsave(hba->host->host_lock, irq_flags);
+ 	if (ufshcd_eh_in_progress(hba)) {
+ 		spin_unlock_irqrestore(hba->host->host_lock, irq_flags);
+-		return 0;
++		return ufshcd_devfreq_get_cur_freq(dev, freq);
+ 	}
+ 
+ 	/* Skip scaling clock when clock scaling is suspended */
+ 	if (hba->clk_scaling.is_suspended) {
+ 		spin_unlock_irqrestore(hba->host->host_lock, irq_flags);
+ 		dev_warn(hba->dev, "clock scaling is suspended, skip");
+-		return 0;
++		return ufshcd_devfreq_get_cur_freq(dev, freq);
+ 	}
+ 
+ 	if (!hba->clk_scaling.active_reqs)
+@@ -9299,6 +9314,7 @@
+ 	.wb_flush_threshold		= UFS_WB_BUF_REMAIN_PERCENT(40),
+ 	.devfreq_profile.polling_ms	= 100,
+ 	.devfreq_profile.target		= ufshcd_devfreq_target,
++	.devfreq_profile.get_cur_freq	= ufshcd_devfreq_get_cur_freq,
+ 	.devfreq_profile.get_dev_status	= ufshcd_devfreq_get_dev_status,
+ 	.ondemand_data.upthreshold	= 70,
+ 	.ondemand_data.downdifferential	= 5,
+@@ -9613,7 +9629,7 @@
+ 					clki->max_freq, ret);
+ 				goto out;
+ 			}
+-			clki->curr_freq = clki->max_freq;
++			WRITE_ONCE(clki->curr_freq, clki->max_freq);
+ 		}
+ 		dev_dbg(dev, "%s: clk: %s, rate: %lu\n", __func__,
+ 				clki->name, clk_get_rate(clki->clk));

@@ -1,0 +1,19 @@
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -1829,11 +1829,14 @@
+ 		goto out_rel;
+ 
+ 	err = ufshcd_devfreq_scale(hba, freq, true);
+-	if (err)
++	if (err) {
+ 		dev_err(hba->dev, "%s: failed to scale clocks up %d\n",
+ 				__func__, err);
+-	else
++		hba->clk_scaling.is_enabled = true;
++		ufshcd_resume_clkscaling(hba);
++	} else {
+ 		hba->clk_scaling.target_freq = freq;
++	}
+ 
+ out_rel:
+ 	ufshcd_release(hba);

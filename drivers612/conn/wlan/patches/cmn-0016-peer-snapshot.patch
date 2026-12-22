@@ -1,0 +1,124 @@
+--- a/dp/wifi3.0/dp_peer.h
++++ b/dp/wifi3.0/dp_peer.h
+@@ -352,9 +352,9 @@
+  * @arg		: argument need to be passed to func
+  * @mod_id	: module_id
+  *
+- * Return: void
+- */
+-static inline void
++ * Return: true if every listed peer could be collected
++ */
++static inline bool
+ dp_pdev_iterate_peer_lock_safe(struct dp_pdev *pdev,
+ 			       dp_peer_iter_func *func,
+ 			       void *arg,
+@@ -365,58 +365,65 @@
+ 	struct dp_soc *soc = NULL;
+ 	struct dp_vdev *vdev = NULL;
+ 	struct dp_peer **peer_array[DP_PDEV_MAX_VDEVS] = {0};
+-	int i = 0;
+-	int j = 0;
+-	uint32_t num_peers[DP_PDEV_MAX_VDEVS] = {0};
++	uint32_t collected[DP_PDEV_MAX_VDEVS] = {0};
++	uint32_t i = 0, j, capacity;
++	bool complete = true;
+ 
+ 	if (!pdev || !pdev->soc)
+-		return;
++		return false;
+ 
+ 	soc = pdev->soc;
+ 
+ 	qdf_spin_lock_bh(&pdev->vdev_list_lock);
+ 	DP_PDEV_ITERATE_VDEV_LIST(pdev, vdev) {
+-		num_peers[i] = vdev->num_peers;
+-		peer_array[i] = qdf_mem_malloc(num_peers[i] *
+-					       sizeof(struct dp_peer *));
+-		if (!peer_array[i])
++		if (i >= DP_PDEV_MAX_VDEVS) {
++			complete = false;
+ 			break;
+-
++		}
++
++		/* Sample the count under the same lock as the list. */
+ 		qdf_spin_lock_bh(&vdev->peer_list_lock);
++		capacity = vdev->num_peers;
++		if (!capacity) {
++			qdf_spin_unlock_bh(&vdev->peer_list_lock);
++			continue;
++		}
++		peer_array[i] = qdf_mem_malloc_atomic(capacity * sizeof(*peer_array[i]));
++		if (!peer_array[i]) {
++			complete = false;
++			qdf_spin_unlock_bh(&vdev->peer_list_lock);
++			continue;
++		}
++
+ 		TAILQ_FOREACH_SAFE(peer, &vdev->peer_list,
+-				   peer_list_elem,
+-				   tmp_peer) {
+-			if (j >= num_peers[i])
++				   peer_list_elem, tmp_peer) {
++			if (collected[i] >= capacity) {
++				complete = false;
+ 				break;
+-
+-			if (dp_peer_get_ref(soc, peer, mod_id) ==
+-					QDF_STATUS_SUCCESS) {
+-				peer_array[i][j] = peer;
+-
+-				j = (j + 1);
+ 			}
++			if (dp_peer_get_ref(soc, peer, mod_id) !=
++			    QDF_STATUS_SUCCESS) {
++				complete = false;
++				continue;
++			}
++			peer_array[i][collected[i]++] = peer;
+ 		}
+ 		qdf_spin_unlock_bh(&vdev->peer_list_lock);
+-		i = (i + 1);
++		i++;
+ 	}
+ 	qdf_spin_unlock_bh(&pdev->vdev_list_lock);
+ 
+-	for (i = 0; i < DP_PDEV_MAX_VDEVS; i++) {
+-		if (!peer_array[i])
+-			break;
+-
+-		for (j = 0; j < num_peers[i]; j++) {
++	/* Callbacks may change the topology. Release exactly the refs saved. */
++	for (i = 0; i < DP_PDEV_MAX_VDEVS && peer_array[i]; i++) {
++		for (j = 0; j < collected[i]; j++) {
+ 			peer = peer_array[i][j];
+-
+-			if (!peer)
+-				continue;
+-
+ 			(*func)(soc, peer, arg);
+ 			dp_peer_unref_delete(peer, mod_id);
+ 		}
+-
+ 		qdf_mem_free(peer_array[i]);
+ 	}
++
++	return complete;
+ }
+ 
+ /**
+--- a/dp/wifi3.0/dp_stats.c
++++ b/dp/wifi3.0/dp_stats.c
+@@ -6682,8 +6682,9 @@
+ 	DP_PRINT_STATS("	Failed frag alloc = %u",
+ 		       pdev->stats.replenish.frag_alloc_fail);
+ 
+-	dp_pdev_iterate_peer_lock_safe(pdev, dp_peer_ctrl_frames_stats_get,
+-				       &bar, DP_MOD_ID_GENERIC_STATS);
++	if (!dp_pdev_iterate_peer_lock_safe(pdev, dp_peer_ctrl_frames_stats_get,
++					    &bar, DP_MOD_ID_GENERIC_STATS))
++		bar.partial = true;
+ 	/* Queue stats are sampled without clearing the hardware counters. */
+ 	if (!bar.partial)
+ 		WRITE_ONCE(pdev->stats.rx.bar_recv_cnt, bar.count);

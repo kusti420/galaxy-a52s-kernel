@@ -325,8 +325,9 @@ the 6.12 board tree carries the same `mbhc-button-thres` and `imp-table` as 5.4)
 | `detect_extn_cable` | false | true | false |
 | `linein_th` | 59000 | 5000 | 59000 |
 | `moisture_en` | true | false | false (NOT changed) |
-| `gnd_det_en` | false | false (default) | same |
-| `mbhc_spl_headset` | false | field not in the 6.12 struct | - |
+| `gnd_det_en` | true (DT `qcom,msm-mbhc-gnd-det`; the initializer says false) | false (DT read missing) | from DT, as 5.4 |
+| `mbhc_spl_headset` | false: no GND/MIC cross-connection check (the first one is also compiled out by SLOW_DET), no early report from the correction loop | no such field, so both ran | `no_spl_headset = true`, as 5.4 |
+| `WCD_MBHC_ADC_MICBIAS_MV` (jack ADC scaling) | 2800 | 1800 (mic read 1.56 times too high) | 2800 |
 | impedance table (`imp-table`, 8 rows min/max/gain) + digital gain offset | `CONFIG_SND_SOC_IMPED_SENSING`: `wcd938x.c:4201`, `wcd938x-mbhc.c:594`, event `SEC_WCD_BOLERO_EVT_IMPED_TRUE` to bolero / rx-macro | absent | NOT ported |
 | slow insertion detect | `CONFIG_SND_SOC_WCD_MBHC_SLOW_DET` in `wcd-mbhc-v2.h/.c`, `wcd938x_disable_bcs_before_slow_insert` | absent | NOT ported |
 | surge protection fields `WCD_MBHC_EN_SURGE_PROTECTION_HPHL/R` | register fields | done differently on 6.12 (surge off/on around Z-det in `wcd938x-mbhc.c`) | - |
@@ -339,6 +340,13 @@ parses `mbhc-button-thres` with `#list-det-cells` exactly as 5.4 (first cell bec
 `CONFIG_SEC_FACTORY` is not set in the ROM kernel config); the two config values.
 Effect of the thresholds: with the Qualcomm defaults a Samsung headset's buttons land in the
 wrong bins (button 0 reached up to 75 instead of 13).
+
+Jack detection was compared again on 2026-12-22: the two rows above were wrong before that date
+(initializer compared instead of the DT override; users of the missing field not read).
+`test-mbhc-parity.py` runs the 5.4 and the 6.12 detection code on simulated plugs. Still
+different: without SLOW_DET every plug is re-read for 3 s, so a mic contact that arrives late is
+taken as a headset (5.4: headphone); first insertion debounce is 96 ms (5.4: 512 ms; changes no
+final state in the test); headset button mic bias mode (needs a real headset first).
 
 Why `moisture_en` was left: enabling it changes the insertion flow (`wcd-mbhc-v2.c:908,
 1073, 1419`, `wcd-mbhc-adc.c`), and 5.4 runs it together with the Samsung slow-detect /

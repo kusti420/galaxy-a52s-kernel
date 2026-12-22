@@ -1,0 +1,67 @@
+--- a/fs/exfat/balloc.c
++++ b/fs/exfat/balloc.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/blkdev.h>
++#include <linux/pagemap.h>
+ #include <linux/slab.h>
+ #include <linux/bitmap.h>
+ #include <linux/buffer_head.h>
+@@ -170,6 +171,26 @@
+ 	kvfree(sbi->vol_amap);
+ }
+ 
++void exfat_retry_bitmap(struct super_block *sb)
++{
++	struct exfat_sb_info *sbi = EXFAT_SB(sb);
++	unsigned int i;
++
++	/* A previous fsync may already have consumed the mapping error. */
++	if (sb_rdonly(sb) || !sbi->vol_amap ||
++	    !filemap_check_wb_err(sb->s_bdev->bd_mapping, 0))
++		return;
++
++	mutex_lock(&sbi->bitmap_lock);
++	for (i = 0; i < sbi->map_sectors; i++) {
++		struct buffer_head *bh = sbi->vol_amap[i];
++
++		if (buffer_write_io_error(bh) && !buffer_uptodate(bh))
++			exfat_update_bh(bh, 0);
++	}
++	mutex_unlock(&sbi->bitmap_lock);
++}
++
+ int exfat_set_bitmap(struct inode *inode, unsigned int clu, bool sync)
+ {
+ 	int i, b;
+--- a/fs/exfat/exfat_fs.h
++++ b/fs/exfat/exfat_fs.h
+@@ -452,6 +452,7 @@
+ /* balloc.c */
+ int exfat_load_bitmap(struct super_block *sb);
+ void exfat_free_bitmap(struct exfat_sb_info *sbi);
++void exfat_retry_bitmap(struct super_block *sb);
+ int exfat_set_bitmap(struct inode *inode, unsigned int clu, bool sync);
+ int exfat_clear_bitmap(struct inode *inode, unsigned int clu, bool sync);
+ unsigned int exfat_find_free_bitmap(struct super_block *sb, unsigned int clu);
+--- a/fs/exfat/file.c
++++ b/fs/exfat/file.c
+@@ -530,6 +530,7 @@
+ 	if (err)
+ 		return err;
+ 
++	exfat_retry_bitmap(inode->i_sb);
+ 	err = sync_blockdev(inode->i_sb->s_bdev);
+ 	if (err)
+ 		return err;
+--- a/fs/exfat/super.c
++++ b/fs/exfat/super.c
+@@ -54,6 +54,7 @@
+ 
+ 	/* If there are some dirty buffers in the bdev inode */
+ 	mutex_lock(&sbi->s_lock);
++	exfat_retry_bitmap(sb);
+ 	err = sync_blockdev(sb->s_bdev);
+ 	if (!err)
+ 		err = exfat_clear_volume_dirty(sb);

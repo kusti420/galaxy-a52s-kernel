@@ -1,0 +1,124 @@
+soc: qcom: rpmh: keep a TCS in use until its interrupt
+
+rpmh_write_async() switched the interrupt of its TCS off and marked it free as soon as it was triggered.
+5.4 and mainline keep it in use until the interrupt. Freed early, check_for_req_inflight() misses a vote
+for the same resource that is still in flight ("the h/w does not like" that), and rpmh_rsc_ctrlr_is_busy()
+lets the CPU cluster power off with it. Seen on a phone: two votes for the ARC resource 0x30000 within
+40 us from both TCSes, 7 times a minute.
+The request must then outlive the caller, so it is allocated and freed in rpmh_tx_done(), as in 5.4.
+
+diff -ru a/drivers/soc/qcom/rpmh.c b/drivers/soc/qcom/rpmh.c
+--- a/drivers/soc/qcom/rpmh.c	2026-12-22 19:45:35.758759311 +0200
++++ b/drivers/soc/qcom/rpmh.c	2026-12-22 19:45:35.770762880 +0200
+@@ -78,12 +78,14 @@
+ 	struct rpmh_request *rpm_msg = container_of(msg, struct rpmh_request,
+ 						    msg);
+ 	struct completion *compl = rpm_msg->completion;
+-
+-	if (!compl)
+-		return;
++	bool free = rpm_msg->needs_free;
+ 
+ 	/* Signal the blocking thread we are done */
+-	complete(compl);
++	if (compl)
++		complete(compl);
++
++	if (free)
++		kfree(rpm_msg);
+ }
+ 
+ static struct cache_req *get_non_batch_cache_req(struct rpmh_ctrlr *ctrlr, u32 addr)
+@@ -220,23 +222,34 @@
+ int rpmh_write_async(const struct device *dev, enum rpmh_state state,
+ 		     const struct tcs_cmd *cmd, u32 n)
+ {
+-	DEFINE_RPMH_MSG_ONSTACK(dev, state, NULL, rpm_msg);
+ 	struct rpmh_ctrlr *ctrlr = get_rpmh_ctrlr(dev);
++	struct rpmh_request *rpm_msg;
+ 	int ret;
+ 
+ 	if (rpmh_standalone)
+ 		return 0;
+ 
+-	rpm_msg.msg.wait_for_compl = false;
+ 	ret = check_ctrlr_state(ctrlr, state);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = __fill_rpmh_msg(&rpm_msg, state, cmd, n);
++	/* The controller uses the request until its interrupt, long after we return */
++	rpm_msg = kzalloc(sizeof(*rpm_msg), GFP_ATOMIC);
++	if (!rpm_msg)
++		return -ENOMEM;
++
++	rpm_msg->dev = dev;
++	rpm_msg->needs_free = true;
++
++	ret = __fill_rpmh_msg(rpm_msg, state, cmd, n);
++	if (!ret)
++		ret = __rpmh_write(dev, state, rpm_msg);
++
++	/* An error means that it was not sent: rpmh_tx_done() will not see it */
+ 	if (ret)
+-		return ret;
++		kfree(rpm_msg);
+ 
+-	return __rpmh_write(dev, state, &rpm_msg);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(rpmh_write_async);
+ 
+diff -ru a/drivers/soc/qcom/rpmh-internal.h b/drivers/soc/qcom/rpmh-internal.h
+--- a/drivers/soc/qcom/rpmh-internal.h	2026-12-22 19:45:35.758838599 +0200
++++ b/drivers/soc/qcom/rpmh-internal.h	2026-12-22 19:45:35.770677650 +0200
+@@ -87,12 +87,14 @@
+  * @cmd: the payload that will be part of the @msg
+  * @completion: triggered when request is done
+  * @dev: the device making the request
++ * @needs_free: allocated for a request nobody waits for, freed when it is done
+  */
+ struct rpmh_request {
+ 	struct tcs_request msg;
+ 	struct tcs_cmd cmd[MAX_RPMH_PAYLOAD];
+ 	struct completion *completion;
+ 	const struct device *dev;
++	bool needs_free;
+ };
+ 
+ /**
+diff -ru a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+--- a/drivers/soc/qcom/rpmh-rsc.c	2026-12-22 19:45:35.758805307 +0200
++++ b/drivers/soc/qcom/rpmh-rsc.c	2026-12-22 19:45:35.770907793 +0200
+@@ -831,25 +831,20 @@
+ 	/* Clear stale IRQs if any */
+ 	writel_relaxed(BIT(tcs_id), drv->tcs_base + drv->regs[RSC_DRV_IRQ_CLEAR]);
+ 
+-	if (msg->wait_for_compl || (msg->state == RPMH_ACTIVE_ONLY_STATE &&
+-	    tcs->type != ACTIVE_TCS))
+-		enable_tcs_irq(drv, tcs_id, true);
+-	else
+-		enable_tcs_irq(drv, tcs_id, false);
++	/*
++	 * The TCS stays in use until its interrupt, also when nobody waits for the request.
++	 * Freed earlier, a vote for the same resource could go out from another TCS while this
++	 * one is in flight, and the CPU cluster could power off with it.
++	 */
++	enable_tcs_irq(drv, tcs_id, true);
+ 
+ 	__tcs_set_trigger(drv, tcs_id, true);
+ #if IS_ENABLED(CONFIG_IPC_LOGGING)
+ 	ipc_log_string(drv->ipc_log_ctx, "TCS trigger: m=%d wait_for_compl=%u",
+ 		       tcs_id, msg->wait_for_compl);
+ #endif
+-	if (!msg->wait_for_compl)
+-		clear_bit(tcs_id, drv->tcs_in_use);
+-
+ 	spin_unlock_irq(&drv->lock);
+ 
+-	if (!msg->wait_for_compl)
+-		wake_up(&drv->tcs_wait);
+-
+ 	return 0;
+ }
+ 

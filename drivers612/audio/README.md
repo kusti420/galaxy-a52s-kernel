@@ -69,6 +69,9 @@ Fixes found on hardware (one patch each in `patches/audio-kernel/`, applied in `
 - `a52-parity-fe-pcm-bt-slim.patch`, then `a52-parity-mbhc-samsung-cfg.patch` (2026-11-18, 5.4
   parity: hw:24 and hw:43 are PCMs, BT back ends for `qcom,wcn-btfm`, Samsung headset button
   thresholds; compiled only): see `PARITY-FIXES.md` and `BT-SLIM-HANDOFF.md`.
+- `a52-parity-mbhc-54-detect.patch` (2026-12-22, 5.4 parity for 3.5 mm jack detection;
+  `test-mbhc-parity.py`, not tried with a plug): see `PARITY-FIXES.md`. It adds a field to
+  `struct wcd_mbhc_config`: ship `mbhc_dlkm`, the codec and the machine modules together.
 - `a52-voice-cal-assign-direction.patch` (2026-11-15, rb16 call with heavy far-end noise):
   the donor's hyp_assign_phys -> qcom_scm_assign_mem conversion put the RECLAIM vmids
   (source LPASS|ADSP_HEAP, dest HLOS) into the two LEND calls, `voice_get_cal()` (q6voice) and
