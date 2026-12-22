@@ -95,6 +95,8 @@ struct sec_nfc_info {
 	struct sec_nfc_platform_data *pdata;
 	struct sec_nfc_i2c_info i2c_info;
 	struct nfc_wake_lock nfc_wake_lock;
+	/* IRQ timeouts must never expire a SEC_NFC_WAKEUP request. */
+	struct nfc_wake_lock nfc_request_lock;
 	struct nfc_wake_lock nfc_clk_wake_lock;
 	bool clk_ctl;
 	bool clk_state;
@@ -107,6 +109,7 @@ struct sec_nfc_info {
 	bool clk_irq_requested;
 	bool clk_req_gpio_requested;
 	bool pvdd_enabled;
+	bool irq_wake_enabled;	/* data IRQ armed as a wakeup IRQ, see sec_nfc_irq_wake() */
 	struct class *test_class;
 	struct class *sec_class;
 };
@@ -661,6 +664,26 @@ static bool sec_nfc_check_pin_status(struct sec_nfc_platform_data *pdata,
 	return true;
 }
 
+/*
+ * a52sxq 6.12: the only place that arms the data IRQ for wakeup, at most once. The HAL goes
+ * BOOTLOADER -> FIRMWARE -> OFF on every NFC cycle: 5.4 enabled the wakeup twice and disabled
+ * it once, so it stayed armed with NFC off. Callers hold info->mutex (or are in remove).
+ */
+static void sec_nfc_irq_wake(struct sec_nfc_info *info, bool on)
+{
+	int irq = info->i2c_info.i2c_dev->irq;
+	int ret;
+
+	if (info->irq_wake_enabled == on)
+		return;
+
+	ret = on ? enable_irq_wake(irq) : disable_irq_wake(irq);
+	if (ret)
+		NFC_LOG_ERR("irq wake %d failed: %d\n", on, ret);
+	else
+		info->irq_wake_enabled = on;
+}
+
 static void sec_nfc_set_mode(struct sec_nfc_info *info,
 					enum sec_nfc_mode mode)
 {
@@ -734,14 +757,14 @@ pin_setting_retry:
 		gpio_direction_output(pdata->ven, SEC_NFC_PW_ON);
 		sec_nfc_clk_ctl_enable(info);
 		nfc_state_print(info);
-		enable_irq_wake(info->i2c_info.i2c_dev->irq);
+		sec_nfc_irq_wake(info, true);
 		msleep(SEC_NFC_VEN_WAIT_TIME/2);
 
 		/* Workaround: FIRM or VEN is not set sometimes */
 		if (retry_count-- > 0 && !sec_nfc_check_pin_status(pdata, mode)) {
 			NFC_LOG_INFO("Pin setting retry\n");
 			sec_nfc_clk_ctl_disable(info);
-			disable_irq_wake(info->i2c_info.i2c_dev->irq);
+			sec_nfc_irq_wake(info, false);
 			goto pin_setting_retry;
 		}
 #ifdef CONFIG_SEC_ESE_COLDRESET
@@ -769,9 +792,10 @@ pin_setting_retry:
 #endif
 		sec_nfc_clk_ctl_disable(info);
 		nfc_state_print(info);
-		disable_irq_wake(info->i2c_info.i2c_dev->irq);
+		sec_nfc_irq_wake(info, false);
 	}
 
+	wake_unlock(&info->nfc_request_lock);
 	if (wake_lock_active(&info->nfc_wake_lock))
 		wake_unlock(&info->nfc_wake_lock);
 
@@ -924,8 +948,8 @@ static long sec_nfc_ioctl(struct file *file, unsigned int cmd,
 
 	case SEC_NFC_SLEEP:
 		if (info->mode != SEC_NFC_MODE_BOOTLOADER) {
-			if (wake_lock_active(&info->nfc_wake_lock))
-				wake_unlock(&info->nfc_wake_lock);
+			if (wake_lock_active(&info->nfc_request_lock))
+				wake_unlock(&info->nfc_request_lock);
 #ifdef CONFIG_SEC_ESE_COLDRESET
 			mutex_lock(&sleep_wake_mutex);
 			sleep_wakeup_state[IDX_SLEEP_WAKEUP_NFC] = false;
@@ -945,8 +969,8 @@ static long sec_nfc_ioctl(struct file *file, unsigned int cmd,
 			sleep_wakeup_state[IDX_SLEEP_WAKEUP_NFC] = true;
 			mutex_unlock(&sleep_wake_mutex);
 #endif
-			if (!wake_lock_active(&info->nfc_wake_lock))
-				wake_lock(&info->nfc_wake_lock);
+			if (!wake_lock_active(&info->nfc_request_lock))
+				wake_lock(&info->nfc_request_lock);
 		}
 		break;
 
@@ -965,14 +989,15 @@ static long sec_nfc_ioctl(struct file *file, unsigned int cmd,
 			sec_nfc_clk_ctl_enable(info);
 			msleep(20);
 			gpio_set_value_cansleep(pdata->firm, SEC_NFC_FW_ON);
-			enable_irq_wake(info->i2c_info.i2c_dev->irq);
+			sec_nfc_irq_wake(info, true);
 		} else if (new == SEC_NFC_NPT_CMD_OFF) {
 			NFC_LOG_INFO("NPT: NFC OFF mode NPT - Turn off VEN.\n");
+			wake_unlock(&info->nfc_request_lock);
 			info->mode = SEC_NFC_MODE_OFF;
 			gpio_set_value_cansleep(pdata->firm, SEC_NFC_FW_OFF);
 			gpio_set_value(pdata->ven, SEC_NFC_PW_OFF);
 			sec_nfc_clk_ctl_disable(info);
-			disable_irq_wake(info->i2c_info.i2c_dev->irq);
+			sec_nfc_irq_wake(info, false);
 		}
 		break;
 /*[END] NPT*/
@@ -1047,6 +1072,9 @@ static int sec_nfc_close(struct inode *inode, struct file *file)
 	NFC_LOG_INFO("%s\n", __func__);
 
 	mutex_lock(&info->mutex);
+	/* WAKEUP is accepted even when set_mode(OFF) would be a no-op. */
+	if (info->mode == SEC_NFC_MODE_OFF)
+		wake_unlock(&info->nfc_request_lock);
 	sec_nfc_set_mode(info, SEC_NFC_MODE_OFF);
 	mutex_unlock(&info->mutex);
 
@@ -1476,6 +1504,12 @@ static int __sec_nfc_probe(struct device *dev)
 		}
 	}
 
+	wake_lock_init(&info->nfc_request_lock, WAKE_LOCK_SUSPEND, "nfc_request_lock");
+	if (!info->nfc_request_lock.ws) {
+		ret = -ENOMEM;
+		goto err_dev_reg;
+	}
+
 	info->miscdev.minor = MISC_DYNAMIC_MINOR;
 	info->miscdev.name = SEC_NFC_DRIVER_NAME;
 	info->miscdev.fops = &sec_nfc_fops;
@@ -1596,6 +1630,7 @@ err_gpio_ven:
 		gpio_free(pdata->clk_req);
 	misc_deregister(&info->miscdev);
 err_dev_reg:
+	wake_lock_destroy(&info->nfc_request_lock);
 	wake_lock_destroy(&info->nfc_wake_lock);
 	wake_lock_destroy(&info->nfc_clk_wake_lock);
 	mutex_destroy(&info->mutex);
@@ -1662,6 +1697,7 @@ static void __sec_nfc_remove(struct device *dev, bool i2c_ready)
 	if (pdata->clk)
 		clk_put(pdata->clk);
 
+	wake_lock_destroy(&info->nfc_request_lock);
 	wake_lock_destroy(&info->nfc_wake_lock);
 	wake_lock_destroy(&info->nfc_clk_wake_lock);
 

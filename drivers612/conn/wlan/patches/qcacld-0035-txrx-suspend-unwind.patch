@@ -1,0 +1,17 @@
+--- a/core/dp/txrx3.0/dp_txrx.h
++++ b/core/dp/txrx3.0/dp_txrx.h
+@@ -270,8 +270,12 @@
+ 	}
+
+ 	qdf_status = dp_rx_tm_suspend(&dp_ext_hdl->rx_tm_hdl);
+-	if (QDF_IS_STATUS_ERROR(qdf_status) && refill_thread->enabled)
+-		dp_rx_refill_thread_resume(refill_thread);
++	if (QDF_IS_STATUS_ERROR(qdf_status)) {
++		/* The caller does not resume what failed to suspend. */
++		if (refill_thread->enabled)
++			dp_rx_refill_thread_resume(refill_thread);
++		goto ret;
++	}
+
+ 	cdp_set_tx_pause(soc, true);
+ ret:

@@ -1,0 +1,7 @@
+diff --git a/kgsl.c b/kgsl.c
+index cfcf689e..7fa00d6b 100644
+--- a/kgsl.c
++++ b/kgsl.c
+@@ -1535 +1535 @@ static int kgsl_open(struct inode *inodep, struct file *filep)
+-	result = pm_runtime_get_sync(&device->pdev->dev);
++	result = pm_runtime_resume_and_get(&device->pdev->dev);

@@ -76,16 +76,24 @@ also has `cpu_cluster_policy "7,4,0"`, which 5.4 never used either.
 - **Timing and aggregation (same as 5.4):** head values for head_time. Then the tail values, held
   until tail_time after release, or a 60 s safety timer while the finger stays down. With tail 0 the
   boost ends at head end. Across all active instances, each resource gets the maximum value. A
-  resource is released only when no instance holds it. Device types and key ids come from the same
-  decoder as 5.4: TRACKING_ID slot counting gives touch/multitouch, VOL/POWER is key, BACK/HOME is
+  resource is released only when no instance holds it. Device types follow 5.4:
+  TRACKING_ID slot counting gives touch/multitouch, VOL/POWER is key, BACK/HOME is
   touchkey, MSC_SCAN+KEY is keyboard or mouse, BTN_TOUCH+ABS_PRESSURE is pen, BTN_TOOL_PEN is hover.
 
-## Port changes (behaviour kept, mechanics changed)
+## Port changes
+- **Grouped input.** Each MSC_SCAN consumes only its adjacent EV_KEY. Its boost ID comes from
+  that key so a release in a different packet still matches. Run `./check-packets.sh` on a
+  Linux host to replay grouped and separate keyboard and mouse presses and releases.
 - **Input handler instead of the evdev.c patch, so GKI is unchanged.** The handler uses Samsung's own
   `_HANDLER` id table (MT touchscreen, touchpad, any EV_KEY device). It uses `.events` only and
   always returns `count`, so it never consumes an event. The event path copies only packets that can
   produce a device type into a 64-entry ring and queues a work item. Packets over 100 events are
   dropped, as 5.4 did with "Exceed max event number".
+- **Touch state survives packet loss.** Every relevant packet updates that device's contact
+  count from live input slots before the drop decision. Devices without a slot array use
+  per-handle tracking edges. The worker reconciles both packet boundaries and the final
+  count on drain. A poll close or disconnect retires only that device's contacts. Run
+  `./check-contacts.sh` on a Linux host to replay drops, closes and simultaneous devices.
 - **Piggyback open.** The handle is opened only after `dev->users > 0`, meaning Android's EventHub
   already opened the device, and it is closed again when it is the last user. A deferrable poll checks
   this (1 s, then 5 s), so the handler never calls a driver's open() or close() itself. This matters

@@ -1330,6 +1330,7 @@ extern void sec_bat_set_tx_event(struct sec_battery_info *battery,
 	unsigned int tx_event_val, unsigned int tx_event_mask);
 extern void sec_bat_set_current_event(struct sec_battery_info *battery, unsigned int current_event_val, unsigned int current_event_mask);
 extern void sec_bat_set_temp_control_test(struct sec_battery_info *battery, bool temp_enable);
+extern void sec_bat_update_capacity(struct sec_battery_info *battery);
 extern void sec_bat_get_battery_info(struct sec_battery_info *battery);
 extern int sec_bat_set_charging_current(struct sec_battery_info *battery);
 extern void sec_bat_aging_check(struct sec_battery_info *battery);

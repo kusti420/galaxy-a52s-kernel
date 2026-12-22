@@ -1,0 +1,62 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index a57a9924..bbaea054 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -2499,8 +2499,10 @@ static void ipa3_qmi_service_init_worker(struct work_struct *work)
+ 	ipa3_qmi_ctx->num_ipa_offload_connection = 0;
+ 	ipa3_svc_handle = vzalloc(sizeof(*ipa3_svc_handle));
+ 
+-	if (!ipa3_svc_handle)
+-		goto destroy_ipa_A7_svc_wq;
++	if (!ipa3_svc_handle) {
++		IPAERR_BOOTUP("Failed to allocate ipa_a5 service handle\n");
++		goto free_qmi_ctx;
++	}
+ 
+ 	rc = qmi_handle_init(ipa3_svc_handle,
+ 		QMI_IPA_MAX_MSG_LEN,
+@@ -2534,8 +2536,10 @@ qmi_client_start:
+ 	/* Create a Local client port for QMI communication */
+ 	ipa_q6_clnt = vzalloc(sizeof(*ipa_q6_clnt));
+ 
+-	if (!ipa_q6_clnt)
++	if (!ipa_q6_clnt) {
++		IPAERR_BOOTUP("Failed to allocate Q6 client handle\n");
+ 		goto destroy_clnt_req_wq;
++	}
+ 
+ 	rc = qmi_handle_init(ipa_q6_clnt,
+ 		QMI_IPA_MAX_MSG_LEN,
+@@ -2543,7 +2547,7 @@ qmi_client_start:
+ 		client_handlers);
+ 
+ 	if (rc < 0) {
+-		IPAERR_BOOTUP("Creating clnt handle failed\n");
++		IPAERR_BOOTUP("Creating clnt handle failed %d\n", rc);
+ 		goto destroy_qmi_client_handle;
+ 	}
+ 
+@@ -2553,7 +2557,7 @@ qmi_client_start:
+ 		IPA_Q6_SERVICE_INS_ID);
+ 
+ 	if (rc < 0) {
+-		IPAERR_BOOTUP("Adding Q6 Svc failed\n");
++		IPAERR_BOOTUP("Adding Q6 Svc failed %d\n", rc);
+ 		goto deregister_qmi_client;
+ 	}
+ 
+@@ -2573,12 +2577,12 @@ deregister_qmi_srv:
+ 	if (!ipa3_is_apq())
+ 		qmi_handle_release(ipa3_svc_handle);
+ destroy_qmi_handle:
+-	vfree(ipa3_qmi_ctx);
+-destroy_ipa_A7_svc_wq:
+ 	if (!ipa3_is_apq()) {
+ 		vfree(ipa3_svc_handle);
+ 		ipa3_svc_handle = NULL;
+ 	}
++free_qmi_ctx:
++	vfree(ipa3_qmi_ctx);
+ 	ipa3_qmi_ctx = NULL;
+ }
+ 

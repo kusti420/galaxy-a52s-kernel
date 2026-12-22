@@ -1,0 +1,18 @@
+Subject: usb: skip QMI service cleanup when no probe created it
+
+Module unload can precede the first platform probe. Keep teardown
+unchanged for an initialized service.
+
+--- a/sound/usb/usb_audio_qmi_svc.c
++++ b/sound/usb/usb_audio_qmi_svc.c
+@@ -1953,6 +1953,10 @@
+ {
+ 	struct uaudio_qmi_svc *svc = uaudio_svc;
+ 
++	/* Service creation is deferred until the first platform probe. */
++	if (!svc)
++		return;
++
+ 	qmi_handle_release(svc->uaudio_svc_hdl);
+ 	kfree(svc->uaudio_svc_hdl);
+ 	ipc_log_context_destroy(svc->uaudio_ipc_log);

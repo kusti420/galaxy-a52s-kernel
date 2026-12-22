@@ -1,0 +1,11 @@
+--- a/htc/htc_recv.c
++++ b/htc/htc_recv.c
+@@ -468,7 +468,7 @@
+ 				reason_code = HTC_GET_FIELD(htc_msg,
+ 							    HTC_UNKNOWN_MSG,
+ 							    METADATA);
+-				htc_credit_record(HTC_SUSPEND_ACK,
++				htc_credit_record(HTC_SUSPEND_NACK,
+ 					pEndpoint->TxCredits,
+ 					HTC_PACKET_QUEUE_DEPTH(
+ 					&pEndpoint->TxQueue));

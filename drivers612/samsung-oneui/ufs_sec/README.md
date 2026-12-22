@@ -32,7 +32,7 @@ and the JSON formats in it, and **no `unique_number` attribute**. The node list 
 | /sys/class/sec/ufs/lt | 0444 | `"%01x\n"` bDeviceLifeTimeEstA | real; the health descriptor is re-read on each read (as in 5.4) |
 | /sys/class/sec/ufs/lc | 0664 | `"%u\n"`, RAM only (stores u32) | as 5.4 |
 | /sys/class/sec/ufs/man_id | 0444 | `"%04x\n"` wManufacturerID | real (`hba->dev_info`) |
-| /sys/class/sec/ufs/transferred_cnt | 0444 | `"%llu\n"` | **0** (5.4 counted in ufs-qcom completions; 6.12 has no counter) |
+| /sys/class/sec/ufs/transferred_cnt | 0444 | `"%llu\n"` | Cumulative READ(10)/WRITE(10) issued bytes since hook registration, using the 5.4 4 KiB CDB block unit. Returns ENODATA if registration fails. |
 | /sys/class/sec/ufs/sec_wb_enable | 0664 | `"Enabled\n"` / `"off\n"`, refcount store | **no-op**: refcount kept, WriteBooster not switched (the GKI core owns WB) |
 | /sys/class/scsi_host/host0/SEC_UFS_{op,uic_cmd,uic_err,fatal,utp,query}_cnt, SEC_UFS_err_sum, sense_err_count, sense_err_logging | 0444 | 5.4 JSON-ish strings | **all counters 0** (5.4 fed them from Samsung hooks inside ufshcd.c) |
 | /sys/class/scsi_host/host0/unique_number | 0440 | same string as `un` | **only with `legacy_shost_un=1`** (default 0, see below) |

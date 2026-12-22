@@ -447,6 +447,8 @@ PYEOF
 		say "WALT=1: $(grep -c '/cpufreq/policy' "$W/dspboot/a52sxq_tunables.h") cpufreq rows (governor walt + tunables) at the end of the table + 300 s governor guard"; fi
 	say "ADDON=vendor_boot: a52sxq_dsp_boot with $(grep -c '{ "/sys/' "$W/dspboot/a52sxq_tunables.h") built-in bus DCVS tunables"
 fi
+# Keep __FILE__ identical across variant-specific work directories.
+echo 'ccflags-y += -fmacro-prefix-map=$(src)=drivers612/realboot/modules/dspboot' >> "$W/dspboot/Kbuild"
 "${KMAKE[@]}" M="$W/dspboot" KBUILD_BUILD_USER=android-build KBUILD_BUILD_HOST=localhost modules > "$W/dspboot.log" 2>&1 \
 	|| { tail -20 "$W/dspboot.log"; fail "a52sxq_dsp_boot build"; }
 cp "$W/dspboot/a52sxq_dsp_boot.ko" "$W/a52sxq_dsp_boot.ko"; "$CLANG/llvm-strip" --strip-debug "$W/a52sxq_dsp_boot.ko"
@@ -631,6 +633,15 @@ fi
 if [ "${USBACC:-0}" = 1 ]; then
 	for m in mii usbnet cdc_ether cdc_ncm r8152 asix ax88179_178a; do xmod powerpd "$(distko $m)"; done
 	say "USBACC=1: mii usbnet cdc_ether cdc_ncm r8152 asix ax88179_178a added to the first stage after stage powerpd"
+	if [ "$KSER" = 612 ]; then
+		mkdir -p "$W/rndis_host"
+		cp "$BSP/kernel/drivers/net/usb/rndis_host.c" "$W/rndis_host/"
+		patch --batch -s -d "$W/rndis_host" -p1 < "$TOP/drivers612/samsung-oneui/usb_accessory/rndis-gki-parser.patch"
+		echo 'obj-m := rndis_host.o' > "$W/rndis_host/Kbuild"
+		"${KMAKE[@]}" M="$W/rndis_host" modules
+		xmod powerpd "$W/rndis_host/rndis_host.ko"
+		say "USBACC=1: RNDIS host driver included after USB Ethernet dependencies"
+	fi
 fi
 if [ "${SAMSUNG_HID:-0}" = 1 ]; then
 	xmod powerpd "$TOP/drivers612/samsung-oneui/hid_samsung/out/hid-samsung.ko"

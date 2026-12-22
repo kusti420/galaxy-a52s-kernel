@@ -1,0 +1,167 @@
+--- a/core/hdd/src/wlan_hdd_apf.c
++++ b/core/hdd/src/wlan_hdd_apf.c
+@@ -115,6 +115,7 @@
+ {
+ 	struct sk_buff *skb;
+ 	uint32_t nl_buf_len;
++	int ret;
+ 
+ 	hdd_enter();
+ 
+@@ -141,9 +142,9 @@
+ 		goto nla_put_failure;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
++	ret = cfg80211_vendor_cmd_reply(skb);
+ 	hdd_exit();
+-	return 0;
++	return ret;
+ 
+ nla_put_failure:
+ 	kfree_skb(skb);
+@@ -576,7 +577,7 @@
+ 		goto fail;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
++	ret = cfg80211_vendor_cmd_reply(skb);
+ 
+ 	hdd_debug("Reading APF work memory from offset 0x%X:",
+ 		  read_mem_params.addr_offset);
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -10953,9 +10953,7 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
+-
+-	return errno;
++	return cfg80211_vendor_cmd_reply(skb);
+ }
+ 
+ /**
+@@ -14466,11 +14464,11 @@
+ 		goto nla_put_failure;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
++	ret_val = cfg80211_vendor_cmd_reply(skb);
+ 
+ 	hdd_exit();
+ 
+-	return 0;
++	return ret_val;
+ 
+ nla_put_failure:
+ 	kfree_skb(skb);
+@@ -15243,11 +15241,11 @@
+ 		goto failure;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
++	ret = cfg80211_vendor_cmd_reply(skb);
+ 
+ 	hdd_exit();
+ 
+-	return 0;
++	return ret;
+ 
+ failure:
+ 	kfree_skb(skb);
+@@ -16522,7 +16520,7 @@
+ 		}
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
++	err = cfg80211_vendor_cmd_reply(skb);
+ exit:
+ 	osif_request_put(request);
+ 	return err;
+@@ -16680,8 +16678,7 @@
+ 		goto nla_put_failure;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
+-	return 0;
++	return cfg80211_vendor_cmd_reply(skb);
+ 
+ nla_put_failure:
+ 	kfree_skb(skb);
+--- a/core/hdd/src/wlan_hdd_disa.c
++++ b/core/hdd/src/wlan_hdd_disa.c
+@@ -111,13 +111,14 @@
+  * hdd_post_encrypt_decrypt_msg_rsp () - send encrypt/decrypt data to user space
+  * @encrypt_decrypt_rsp_params: encrypt/decrypt response parameters
+  *
+- * Return: none
++ * Return: 0 on success or a negative errno
+  */
+ static int hdd_post_encrypt_decrypt_msg_rsp(struct hdd_context *hdd_ctx,
+ 	struct disa_encrypt_decrypt_resp_params *resp)
+ {
+ 	struct sk_buff *skb;
+ 	uint32_t nl_buf_len;
++	int ret;
+ 
+ 	hdd_enter();
+ 
+@@ -137,9 +138,9 @@
+ 		}
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
++	ret = cfg80211_vendor_cmd_reply(skb);
+ 	hdd_exit();
+-	return 0;
++	return ret;
+ 
+ nla_put_failure:
+ 	kfree_skb(skb);
+--- a/core/hdd/src/wlan_hdd_ext_scan.c
++++ b/core/hdd/src/wlan_hdd_ext_scan.c
+@@ -1555,8 +1555,7 @@
+ 		goto nla_put_failure;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
+-	return 0;
++	return cfg80211_vendor_cmd_reply(skb);
+ 
+ nla_put_failure:
+ 	kfree_skb(skb);
+--- a/core/hdd/src/wlan_hdd_fw_state.c
++++ b/core/hdd/src/wlan_hdd_fw_state.c
+@@ -97,8 +97,7 @@
+ 		goto nla_put_failure;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
+-	return 0;
++	return cfg80211_vendor_cmd_reply(skb);
+ 
+ nla_put_failure:
+ 	kfree_skb(skb);
+--- a/core/hdd/src/wlan_hdd_hw_capability.c
++++ b/core/hdd/src/wlan_hdd_hw_capability.c
+@@ -115,8 +115,7 @@
+ 		goto nla_put_failure;
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
+-	return 0;
++	return cfg80211_vendor_cmd_reply(skb);
+ 
+ nla_put_failure:
+ 	kfree_skb(skb);
+@@ -186,8 +185,7 @@
+ 			ret = -ETIMEDOUT;
+ 		} else {
+ 			priv = osif_request_priv(request);
+-			hdd_post_isolation(hdd_ctx, priv);
+-			ret = 0;
++			ret = hdd_post_isolation(hdd_ctx, priv);
+ 		}
+ 	}
+ 	osif_request_put(request);

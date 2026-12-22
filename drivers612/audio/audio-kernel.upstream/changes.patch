@@ -701,7 +701,20 @@
  };
  
  struct msm_dai_q6_spdif_dai_data {
-@@ -4049,7 +4053,21 @@
+@@ -1227,10 +1231,8 @@
+ 	{"Secondary SPDIF Capture","SEC_SPDIF_TX"},
+ 	{"AFE Playback","PCM_RX"},
+ 	{"AFE Capture", "PCM_TX"},
+-	{"AFE-PROXY RX","AFE Playback1"},
+-	{"PCM_RX1","AFE Loopback Capture"},
+-	{"AFE_LOOPBACK_TX","AFE Capture"},
+-	{"PCM_TX","AFE-PROXY TX"},
++	{"AFE Playback1","PCM_RX1"},
++	{"AFE Loopback Capture","AFE_LOOPBACK_TX"},
+ 	{"Internal BT-SCO Playback","INT_BT_SCO_RX"},
+ 	{"Internal BT-A2DP Playback","INT_BT_A2DP_RX"},
+ 	{"Internal BT-SCO Capture","INT_BT_SCO_TX"},
+@@ -4049,7 +4051,21 @@
  				ucontrol->value.bytes.data + format_size,
  				sizeof(struct asm_enc_lc3_cfg_t));
  			break;
@@ -724,7 +737,7 @@
  		default:
  			pr_debug("%s: Ignore enc config for unknown format = %d\n",
  				 __func__, dai_data->enc_config.format);
-@@ -4410,6 +4428,94 @@
+@@ -4410,6 +4426,94 @@
  	return 0;
  }
  
@@ -819,7 +832,7 @@
  static const struct snd_kcontrol_new afe_enc_config_controls[] = {
  	{
  		.access = (SNDRV_CTL_ELEM_ACCESS_READWRITE |
-@@ -4444,7 +4550,20 @@
+@@ -4444,7 +4548,20 @@
  	},
  	SOC_ENUM_EXT("LC3 Channel Mode", lc3_chs_mode_enum[0],
  			msm_dai_q6_lc3_channel_mode_get,
@@ -841,7 +854,7 @@
  };
  
  static int  msm_dai_q6_afe_dec_cfg_info(struct snd_kcontrol *kcontrol,
-@@ -4585,6 +4704,13 @@
+@@ -4585,6 +4702,13 @@
  	case DEC_FMT_MP3:
  		/* No decoder specific data available */
  		break;
@@ -855,7 +868,7 @@
  	default:
  		pr_err("%s: Invalid format %d\n",
  				__func__, dai_data->dec_config.format);
-@@ -4631,6 +4757,13 @@
+@@ -4631,6 +4755,13 @@
  			ucontrol->value.bytes.data + format_size,
  			sizeof(struct asm_aptx_ad_dec_cfg_t));
  		break;
@@ -869,7 +882,7 @@
  	default:
  		pr_err("%s: Invalid format %d\n",
  				__func__, dai_data->dec_config.format);
-@@ -4996,6 +5129,12 @@
+@@ -4996,6 +5127,12 @@
  				snd_ctl_new1(&afe_enc_config_controls[6],
  				dai));
  		rc = snd_ctl_add(dai->component->card->snd_card,
@@ -882,6 +895,35 @@
  				snd_ctl_new1(&avd_drift_config_controls[2],
  					dai));
  		break;
+@@ -5736,7 +5873,7 @@
+ };
+ 
+ 
+-static struct platform_driver msm_auxpcm_dev_driver = {
++static struct platform_driver msm_auxpcm_dev_driver __maybe_unused = {
+ 	.probe  = msm_auxpcm_dev_probe,
+ 	.remove = msm_auxpcm_dev_remove,
+ 	.driver = {
+@@ -16310,7 +16447,9 @@
+ dai_q6_dev_fail:
+ 	platform_driver_unregister(&msm_dai_q6);
+ dai_q6_fail:
++#ifndef CONFIG_AUXPCM_DISABLE
+ 	platform_driver_unregister(&msm_auxpcm_dev_driver);
++#endif
+ 	return rc;
+ }
+ 
+@@ -16326,7 +16465,9 @@
+ 	platform_driver_unregister(&msm_dai_q6_mi2s_driver);
+ 	platform_driver_unregister(&msm_dai_q6_dev);
+ 	platform_driver_unregister(&msm_dai_q6);
++#ifndef CONFIG_AUXPCM_DISABLE
+ 	platform_driver_unregister(&msm_auxpcm_dev_driver);
++#endif
+ }
+ 
+ /* Module information */
 --- a/asoc/msm-lsm-client.c
 +++ b/asoc/msm-lsm-client.c
 @@ -4,6 +4,7 @@
@@ -2292,6 +2334,32 @@
  endif
 --- a/asoc/codecs/bolero/bolero-cdc.c
 +++ b/asoc/codecs/bolero/bolero-cdc.c
+@@ -108,9 +108,9 @@
+ 	}
+ 
+ 	if (priv->macro_params[VA_MACRO].dev) {
+-		pm_runtime_get_sync(priv->macro_params[VA_MACRO].dev);
+-		if (!bolero_check_core_votes(priv->macro_params[VA_MACRO].dev))
+-			goto ssr_err;
++		ret = bolero_pm_get_sync(priv->macro_params[VA_MACRO].dev);
++		if (ret)
++			goto err;
+ 	}
+ 
+ 	if (priv->version < BOLERO_VERSION_2_0) {
+@@ -159,9 +159,9 @@
+ 		goto ssr_err;
+ 	}
+ 	if (priv->macro_params[VA_MACRO].dev) {
+-		pm_runtime_get_sync(priv->macro_params[VA_MACRO].dev);
+-		if (!bolero_check_core_votes(priv->macro_params[VA_MACRO].dev))
+-			goto ssr_err;
++		ret = bolero_pm_get_sync(priv->macro_params[VA_MACRO].dev);
++		if (ret)
++			goto err;
+ 	}
+ 
+ 	if (priv->version < BOLERO_VERSION_2_0) {
 @@ -259,6 +259,12 @@
  				priv->component,
  				BOLERO_MACRO_EVT_HPHR_HD2_ENABLE, data);
@@ -2350,9 +2418,58 @@
  			__func__, "lpass_core_hw_vote", ret);
  		lpass_core_hw_vote = NULL;
  		ret = 0;
+@@ -1518,15 +1553,14 @@
+ 		if (ret < 0) {
+ 			dev_err(dev, "%s:lpass core hw enable failed\n",
+ 				__func__);
+-			goto audio_vote;
++			goto done;
+ 		}
+ 	}
+-	priv->core_hw_vote_count++;
+ 
+ audio_vote:
+ 	if (priv->lpass_audio_hw_vote == NULL) {
+ 		dev_dbg(dev, "%s: Invalid lpass audio hw node\n", __func__);
+-		goto done;
++		goto commit;
+ 	}
+ 
+ 	if (priv->core_audio_vote_count == 0) {
+@@ -1535,15 +1569,21 @@
+ 			if (__ratelimit(&rtl))
+ 				dev_err(dev, "%s:lpass audio hw enable failed\n",
+ 					__func__);
++			if (priv->lpass_core_hw_vote && !priv->core_hw_vote_count)
++				digital_cdc_rsc_mgr_hw_vote_disable(
++					priv->lpass_core_hw_vote, dev);
+ 			goto done;
+ 		}
+ 	}
+ 	priv->core_audio_vote_count++;
+ 
++commit:
++	if (priv->lpass_core_hw_vote)
++		priv->core_hw_vote_count++;
+ done:
+ 	mutex_unlock(&priv->vote_lock);
+ 	pm_runtime_set_autosuspend_delay(priv->dev, BOLERO_AUTO_SUSPEND_DELAY);
+-	return 0;
++	return ret;
+ }
+ EXPORT_SYMBOL(bolero_runtime_resume);
+ 
 --- a/asoc/codecs/bolero/bolero-cdc.h
 +++ b/asoc/codecs/bolero/bolero-cdc.h
-@@ -60,6 +60,7 @@
+@@ -8,6 +8,7 @@
+ 
+ #include <sound/soc.h>
+ #include <linux/regmap.h>
++#include <linux/pm_runtime.h>
+ 
+ #define BOLERO_VERSION_1_0 0x0001
+ #define BOLERO_VERSION_1_1 0x0002
+@@ -60,6 +61,7 @@
  	BOLERO_MACRO_EVT_RX_PA_GAIN_UPDATE,
  	BOLERO_MACRO_EVT_HPHL_HD2_ENABLE, /* Enable HD2 cfg for HPHL */
  	BOLERO_MACRO_EVT_HPHR_HD2_ENABLE, /* Enable HD2 cfg for HPHR */
@@ -2360,6 +2477,293 @@
  };
  
  enum {
+@@ -219,4 +221,22 @@
+ 	return 0;
+ }
+ #endif /* CONFIG_SND_SOC_BOLERO */
++
++/*
++ * Like pm_runtime_get_sync(), the caller owes a put even on failure.
++ * A failed Bolero resume rolls back both votes. Report that suspended
++ * state to clear the PM core's latched error for the next request.
++ */
++static inline int bolero_pm_get_sync(struct device *dev)
++{
++	int ret = pm_runtime_get_sync(dev);
++
++	if (ret < 0) {
++		if (pm_runtime_suspended(dev))
++			pm_runtime_set_suspended(dev);
++		return ret;
++	}
++
++	return bolero_check_core_votes(dev) ? 0 : -ENOTSYNC;
++}
+ #endif /* BOLERO_CDC_H */
+--- a/asoc/codecs/bolero/bolero-clk-rsc.c
++++ b/asoc/codecs/bolero/bolero-clk-rsc.c
+@@ -38,6 +38,9 @@
+ 	struct mutex fs_gen_lock;
+ 	struct clk *clk[MAX_CLK];
+ 	int clk_cnt[MAX_CLK];
++	/* One persistent pair per active macro, separate from sync votes. */
++	bool voted[MAX_CLK];
++	bool sync_voted[MAX_CLK];
+ 	int reg_seq_en_cnt;
+ 	int va_tx_clk_cnt;
+ 	bool dev_up;
+@@ -101,11 +104,46 @@
+ 	return NULL;
+ }
+ 
++/* Caller holds rsc_clk_lock. Optional clocks are NULL-safe in CCF. */
++static int bolero_vote_pair(struct bolero_clk_rsc *priv, int id, bool *held)
++{
++	int ret;
++
++	if (*held)
++		return 0;
++
++	ret = clk_prepare_enable(priv->clk[id]);
++	if (ret)
++		goto err;
++	ret = clk_prepare_enable(priv->clk[id + NPL_CLK_OFFSET]);
++	if (ret) {
++		clk_disable_unprepare(priv->clk[id]);
++		goto err;
++	}
++	*held = true;
++	return 0;
++
++err:
++	dev_err_ratelimited(priv->dev, "%s: clock pair %d failed: %d\n",
++			    __func__, id, ret);
++	return ret;
++}
++
++static void bolero_unvote_pair(struct bolero_clk_rsc *priv, int id, bool *held)
++{
++	if (!*held)
++		return;
++
++	clk_disable_unprepare(priv->clk[id + NPL_CLK_OFFSET]);
++	clk_disable_unprepare(priv->clk[id]);
++	*held = false;
++}
++
+ int bolero_rsc_clk_reset(struct device *dev, int clk_id)
+ {
+ 	struct device *clk_dev = NULL;
+ 	struct bolero_clk_rsc *priv = NULL;
+-	int count = 0;
++	int ret = 0;
+ 
+ 	if (!dev) {
+ 		pr_err("%s: dev is null \n", __func__);
+@@ -130,20 +168,12 @@
+ 		return -EINVAL;
+ 	}
+ 	mutex_lock(&priv->rsc_clk_lock);
+-	while (__clk_is_enabled(priv->clk[clk_id])) {
+-		clk_disable_unprepare(priv->clk[clk_id + NPL_CLK_OFFSET]);
+-		clk_disable_unprepare(priv->clk[clk_id]);
+-		count++;
+-	}
+-	dev_dbg(priv->dev,
+-		"%s: clock reset after ssr, count %d\n", __func__, count);
+-
+-	while (count--) {
+-		clk_prepare_enable(priv->clk[clk_id]);
+-		clk_prepare_enable(priv->clk[clk_id + NPL_CLK_OFFSET]);
+-	}
++	/* Demand survives SSR even if the hardware vote cannot be restored. */
++	bolero_unvote_pair(priv, clk_id, &priv->voted[clk_id]);
++	if (priv->clk_cnt[clk_id])
++		ret = bolero_vote_pair(priv, clk_id, &priv->voted[clk_id]);
+ 	mutex_unlock(&priv->rsc_clk_lock);
+-	return 0;
++	return ret;
+ }
+ EXPORT_SYMBOL(bolero_rsc_clk_reset);
+ 
+@@ -172,17 +202,13 @@
+ 	mutex_lock(&priv->rsc_clk_lock);
+ 	for (i = 0; i < MAX_CLK - NPL_CLK_OFFSET; i++) {
+ 		if (enable) {
+-			if (priv->clk[i])
+-				clk_prepare_enable(priv->clk[i]);
+-			if (priv->clk[i + NPL_CLK_OFFSET])
+-				clk_prepare_enable(
+-					priv->clk[i + NPL_CLK_OFFSET]);
++			bolero_vote_pair(priv, i, &priv->sync_voted[i]);
++		} else if (priv->clk_cnt[i] && !priv->voted[i]) {
++			/* Keep a successful sync vote for users left without one. */
++			priv->voted[i] = priv->sync_voted[i];
++			priv->sync_voted[i] = false;
+ 		} else {
+-			if (priv->clk[i + NPL_CLK_OFFSET])
+-				clk_disable_unprepare(
+-					priv->clk[i + NPL_CLK_OFFSET]);
+-			if (priv->clk[i])
+-				clk_disable_unprepare(priv->clk[i]);
++			bolero_unvote_pair(priv, i, &priv->sync_voted[i]);
+ 		}
+ 	}
+ 	mutex_unlock(&priv->rsc_clk_lock);
+@@ -195,30 +221,11 @@
+ 					   bool enable)
+ {
+ 	int ret = 0;
+-	static DEFINE_RATELIMIT_STATE(rtl, 1 * HZ, 1);
+ 
+ 	if (enable) {
+-		/* Enable Requested Core clk */
+-		if (priv->clk_cnt[clk_id] == 0) {
+-			ret = clk_prepare_enable(priv->clk[clk_id]);
+-			if (ret < 0) {
+-				if (__ratelimit(&rtl))
+-					dev_err_ratelimited(priv->dev, "%s:clk_id %d enable failed\n",
+-							__func__, clk_id);
+-				goto done;
+-			}
+-			if (priv->clk[clk_id + NPL_CLK_OFFSET]) {
+-				ret = clk_prepare_enable(
+-					priv->clk[clk_id + NPL_CLK_OFFSET]);
+-				if (ret < 0) {
+-					if (__ratelimit(&rtl))
+-						dev_err_ratelimited(priv->dev, "%s:clk_id %d enable failed\n",
+-						__func__,
+-						clk_id + NPL_CLK_OFFSET);
+-					goto err;
+-				}
+-			}
+-		}
++		ret = bolero_vote_pair(priv, clk_id, &priv->voted[clk_id]);
++		if (ret)
++			return ret;
+ 		priv->clk_cnt[clk_id]++;
+ 	} else {
+ 		if (priv->clk_cnt[clk_id] <= 0) {
+@@ -228,17 +235,9 @@
+ 			goto done;
+ 		}
+ 		priv->clk_cnt[clk_id]--;
+-		if (priv->clk_cnt[clk_id] == 0) {
+-			if (priv->clk[clk_id + NPL_CLK_OFFSET])
+-				clk_disable_unprepare(
+-					priv->clk[clk_id + NPL_CLK_OFFSET]);
+-			clk_disable_unprepare(priv->clk[clk_id]);
+-		}
++		if (!priv->clk_cnt[clk_id])
++			bolero_unvote_pair(priv, clk_id, &priv->voted[clk_id]);
+ 	}
+-	return ret;
+-
+-err:
+-	clk_disable_unprepare(priv->clk[clk_id]);
+ done:
+ 	return ret;
+ }
+@@ -251,7 +250,6 @@
+ 	int ret = 0;
+ 	int default_clk_id = priv->default_clk_id[clk_id];
+ 	u32 muxsel = 0;
+-	static DEFINE_RATELIMIT_STATE(rtl, 1 * HZ, 1);
+ 
+ 	clk_muxsel = bolero_clk_rsc_get_clk_muxsel(priv, clk_id);
+ 	if (!clk_muxsel) {
+@@ -260,50 +258,24 @@
+ 	}
+ 
+ 	if (enable) {
+-		if (priv->clk_cnt[clk_id] == 0) {
+-			if (clk_id != VA_CORE_CLK) {
+-				ret = bolero_clk_rsc_mux0_clk_request(priv,
+-								default_clk_id,
+-								true);
+-				if (ret < 0)
+-					goto done;
+-			}
++		bool switch_mux = !priv->clk_cnt[clk_id] && clk_id != VA_CORE_CLK;
+ 
+-			ret = clk_prepare_enable(priv->clk[clk_id]);
+-			if (ret < 0) {
+-				if (__ratelimit(&rtl))
+-					dev_err_ratelimited(priv->dev, "%s:clk_id %d enable failed\n",
+-						__func__, clk_id);
+-				goto err_clk;
+-			}
+-			if (priv->clk[clk_id + NPL_CLK_OFFSET]) {
+-				ret = clk_prepare_enable(
+-					priv->clk[clk_id + NPL_CLK_OFFSET]);
+-				if (ret < 0) {
+-					if (__ratelimit(&rtl))
+-						dev_err_ratelimited(priv->dev, "%s:clk_id %d enable failed\n",
+-						__func__,
+-						clk_id + NPL_CLK_OFFSET);
+-					goto err_npl_clk;
+-				}
+-			}
++		if (switch_mux) {
++			ret = bolero_clk_rsc_mux0_clk_request(priv, default_clk_id, true);
++			if (ret)
++				goto done;
++		}
+ 
+-			/*
+-			 * Temp SW workaround to address a glitch issue of
+-			 * VA GFMux instance responsible for switching from
+-			 * TX MCLK to VA MCLK. This configuration would be taken
+-			 * care in DSP itself
+-			 */
+-			if (clk_id != VA_CORE_CLK) {
+-				if (priv->dev_up_gfmux) {
+-					iowrite32(0x1, clk_muxsel);
+-					muxsel = ioread32(clk_muxsel);
+-				}
+-				bolero_clk_rsc_mux0_clk_request(priv,
+-							default_clk_id,
+-							false);
++		ret = bolero_vote_pair(priv, clk_id, &priv->voted[clk_id]);
++		if (switch_mux) {
++			if (!ret && priv->dev_up_gfmux) {
++				iowrite32(0x1, clk_muxsel);
++				muxsel = ioread32(clk_muxsel);
+ 			}
++			bolero_clk_rsc_mux0_clk_request(priv, default_clk_id, false);
+ 		}
++		if (ret)
++			goto done;
+ 		priv->clk_cnt[clk_id]++;
+ 	} else {
+ 		if (priv->clk_cnt[clk_id] <= 0) {
+@@ -332,10 +304,7 @@
+ 					}
+ 				}
+ 			}
+-			if (priv->clk[clk_id + NPL_CLK_OFFSET])
+-				clk_disable_unprepare(
+-					priv->clk[clk_id + NPL_CLK_OFFSET]);
+-			clk_disable_unprepare(priv->clk[clk_id]);
++			bolero_unvote_pair(priv, clk_id, &priv->voted[clk_id]);
+ 
+ 			if (clk_id != VA_CORE_CLK) {
+ 				if (!ret)
+@@ -344,14 +313,6 @@
+ 			}
+ 		}
+ 	}
+-	return ret;
+-
+-err_npl_clk:
+-	clk_disable_unprepare(priv->clk[clk_id]);
+-
+-err_clk:
+-	if (clk_id != VA_CORE_CLK)
+-		bolero_clk_rsc_mux0_clk_request(priv, default_clk_id, false);
+ done:
+ 	return ret;
+ }
 --- a/asoc/codecs/bolero/rx-macro.c
 +++ b/asoc/codecs/bolero/rx-macro.c
 @@ -497,6 +497,8 @@
@@ -2371,7 +2775,43 @@
  
  static const char * const rx_int_mix_mux_text[] = {
  	"ZERO", "RX0", "RX1", "RX2", "RX3", "RX4", "RX5"
-@@ -1618,6 +1620,11 @@
+@@ -1370,7 +1372,11 @@
+ 		if (rx_priv->rx_mclk_users == 0) {
+ 			if (rx_priv->is_native_on)
+ 				rx_priv->clk_id = RX_CORE_CLK;
+-			rx_macro_core_vote(rx_priv, true);
++			ret = rx_macro_core_vote(rx_priv, true);
++			if (ret) {
++				rx_macro_core_vote(rx_priv, false);
++				goto exit;
++			}
+ 			ret = bolero_clk_rsc_request_clock(rx_priv->dev,
+ 							   rx_priv->default_clk_id,
+ 							   rx_priv->clk_id,
+@@ -1425,7 +1431,8 @@
+ 				0x01, 0x00);
+ 			bolero_clk_rsc_fs_gen_request(rx_priv->dev,
+ 			   false);
+-			rx_macro_core_vote(rx_priv, true);
++			/* Always release the clock, even if the final vote failed. */
++			ret = rx_macro_core_vote(rx_priv, true);
+ 			bolero_clk_rsc_request_clock(rx_priv->dev,
+ 						 rx_priv->default_clk_id,
+ 						 rx_priv->clk_id,
+@@ -1539,7 +1546,11 @@
+ 		}
+ 		break;
+ 	case BOLERO_MACRO_EVT_PRE_SSR_UP:
+-		rx_macro_core_vote(rx_priv, true);
++		ret = rx_macro_core_vote(rx_priv, true);
++		if (ret) {
++			rx_macro_core_vote(rx_priv, false);
++			return ret;
++		}
+ 		/* enable&disable RX_CORE_CLK to reset GFMUX reg */
+ 		ret = bolero_clk_rsc_request_clock(rx_priv->dev,
+ 						rx_priv->default_clk_id,
+@@ -1618,6 +1629,11 @@
  		snd_soc_component_update_bits(component,
  				BOLERO_CDC_RX_RX1_RX_PATH_CFG0, 0x04, data);
  		break;
@@ -2383,7 +2823,7 @@
  	}
  done:
  	return ret;
-@@ -3011,8 +3018,15 @@
+@@ -3011,8 +3027,15 @@
  			(struct rx_macro_iir_filter_ctl *)kcontrol->private_value;
  	struct soc_bytes_ext *params = &ctl->bytes_ext;
  
@@ -2401,7 +2841,7 @@
  
  	return 0;
  }
-@@ -3036,7 +3050,8 @@
+@@ -3036,7 +3059,8 @@
  			get_iir_band_coeff(component, iir_idx, band_idx, coeff_idx);
  	}
  
@@ -2411,7 +2851,7 @@
  
  	dev_dbg(component->dev, "%s: IIR #%d band #%d b0 = 0x%x\n"
  		"%s: IIR #%d band #%d b1 = 0x%x\n"
-@@ -3091,7 +3106,8 @@
+@@ -3091,7 +3115,8 @@
  	if (!rx_macro_get_data(component, &rx_dev, &rx_priv, __func__))
  		return -EINVAL;
  
@@ -2421,7 +2861,7 @@
  
  	/*
  	 * Mask top bit it is reserved
-@@ -3188,6 +3204,49 @@
+@@ -3188,6 +3213,49 @@
  	return 0;
  }
  
@@ -2471,7 +2911,7 @@
  static const struct snd_kcontrol_new rx_macro_snd_controls[] = {
  	SOC_SINGLE_S8_TLV("RX_RX0 Digital Volume",
  			  BOLERO_CDC_RX_RX0_RX_VOL_CTL,
-@@ -3195,6 +3254,15 @@
+@@ -3195,6 +3263,15 @@
  	SOC_SINGLE_S8_TLV("RX_RX1 Digital Volume",
  			  BOLERO_CDC_RX_RX1_RX_VOL_CTL,
  			  -84, 40, digital_gain),
@@ -2487,7 +2927,33 @@
  	SOC_SINGLE_S8_TLV("RX_RX2 Digital Volume",
  			  BOLERO_CDC_RX_RX2_RX_VOL_CTL,
  			  -84, 40, digital_gain),
-@@ -4210,6 +4278,15 @@
+@@ -3831,10 +3908,8 @@
+ 	}
+ 
+ 	if (enable) {
+-		pm_runtime_get_sync(rx_priv->dev);
+-		if (bolero_check_core_votes(rx_priv->dev))
+-			rc = 0;
+-		else
++		/* SoundWire pairs a failed vote with a put on -ENOTSYNC. */
++		if (bolero_pm_get_sync(rx_priv->dev))
+ 			rc = -ENOTSYNC;
+ 	} else {
+ 		pm_runtime_put_autosuspend(rx_priv->dev);
+@@ -3859,7 +3934,11 @@
+ 	dev_dbg(rx_priv->dev, "%s: swrm clock %s\n",
+ 		__func__, (enable ? "enable" : "disable"));
+ 	if (enable) {
+-		pm_runtime_get_sync(rx_priv->dev);
++		ret = bolero_pm_get_sync(rx_priv->dev);
++		if (ret) {
++			pm_runtime_put_autosuspend(rx_priv->dev);
++			goto exit;
++		}
+ 		if (rx_priv->swr_clk_users == 0) {
+ 			ret = msm_cdc_pinctrl_select_active_state(
+ 						rx_priv->rx_swr_gpio_p);
+@@ -4210,6 +4289,15 @@
  		return -EPROBE_DEFER;
  	}
  
@@ -2505,7 +2971,33 @@
  	if (!rx_priv)
 --- a/asoc/codecs/bolero/tx-macro.c
 +++ b/asoc/codecs/bolero/tx-macro.c
-@@ -3641,6 +3641,15 @@
+@@ -3137,10 +3137,8 @@
+ 	}
+ 
+ 	if (enable) {
+-		pm_runtime_get_sync(tx_priv->dev);
+-		if (bolero_check_core_votes(tx_priv->dev))
+-			rc = 0;
+-		else
++		/* SoundWire pairs a failed vote with a put on -ENOTSYNC. */
++		if (bolero_pm_get_sync(tx_priv->dev))
+ 			rc = -ENOTSYNC;
+ 	} else {
+ 		pm_runtime_put_autosuspend(tx_priv->dev);
+@@ -3167,7 +3165,11 @@
+ 		tx_priv->tx_swr_clk_cnt, tx_priv->va_swr_clk_cnt);
+ 
+ 	if (enable) {
+-		pm_runtime_get_sync(tx_priv->dev);
++		ret = bolero_pm_get_sync(tx_priv->dev);
++		if (ret) {
++			pm_runtime_put_autosuspend(tx_priv->dev);
++			goto done;
++		}
+ 		if (tx_priv->va_swr_clk_cnt && !tx_priv->tx_swr_clk_cnt) {
+ 			ret = tx_macro_tx_va_mclk_enable(tx_priv, regmap,
+ 							VA_MCLK, enable);
+@@ -3641,6 +3643,15 @@
  		return -EPROBE_DEFER;
  	}
  
@@ -2521,9 +3013,102 @@
  	tx_priv = devm_kzalloc(&pdev->dev, sizeof(struct tx_macro_priv),
  			    GFP_KERNEL);
  	if (!tx_priv)
+--- a/asoc/codecs/bolero/va-macro.c
++++ b/asoc/codecs/bolero/va-macro.c
+@@ -324,7 +324,11 @@
+ 		break;
+ 	case BOLERO_MACRO_EVT_PRE_SSR_UP:
+ 		/* enable&disable VA_CORE_CLK to reset GFMUX reg */
+-		va_macro_core_vote(va_priv, true);
++		ret = va_macro_core_vote(va_priv, true);
++		if (ret) {
++			va_macro_core_vote(va_priv, false);
++			return ret;
++		}
+ 		ret = bolero_clk_rsc_request_clock(va_priv->dev,
+ 						va_priv->default_clk_id,
+ 						VA_CORE_CLK, true);
+@@ -762,10 +766,8 @@
+ 	}
+ 
+ 	if (enable) {
+-		pm_runtime_get_sync(va_priv->dev);
+-		if (bolero_check_core_votes(va_priv->dev))
+-			rc = 0;
+-		else
++		/* SoundWire pairs a failed vote with a put on -ENOTSYNC. */
++		if (bolero_pm_get_sync(va_priv->dev))
+ 			rc = -ENOTSYNC;
+ 	} else {
+ 		pm_runtime_put_autosuspend(va_priv->dev);
+@@ -792,7 +794,11 @@
+ 		va_priv->tx_swr_clk_cnt, va_priv->va_swr_clk_cnt);
+ 
+ 	if (enable) {
+-		pm_runtime_get_sync(va_priv->dev);
++		ret = bolero_pm_get_sync(va_priv->dev);
++		if (ret) {
++			pm_runtime_put_autosuspend(va_priv->dev);
++			goto done;
++		}
+ 		if (va_priv->va_swr_clk_cnt && !va_priv->tx_swr_clk_cnt) {
+ 			ret = va_macro_tx_va_mclk_enable(va_priv, regmap,
+ 							VA_MCLK, enable);
 --- a/asoc/codecs/bolero/wsa-macro.c
 +++ b/asoc/codecs/bolero/wsa-macro.c
-@@ -3227,6 +3227,15 @@
+@@ -1048,7 +1048,11 @@
+ 		break;
+ 	case BOLERO_MACRO_EVT_PRE_SSR_UP:
+ 		/* enable&disable WSA_CORE_CLK to reset GFMUX reg */
+-		wsa_macro_core_vote(wsa_priv, true);
++		ret = wsa_macro_core_vote(wsa_priv, true);
++		if (ret) {
++			wsa_macro_core_vote(wsa_priv, false);
++			return ret;
++		}
+ 		ret = bolero_clk_rsc_request_clock(wsa_priv->dev,
+ 						wsa_priv->default_clk_id,
+ 						WSA_CORE_CLK, true);
+@@ -2054,7 +2058,11 @@
+ 	if (!wsa_macro_get_data(component, &wsa_dev, &wsa_priv, __func__))
+ 		return -EINVAL;
+ 
+-	pm_runtime_get_sync(wsa_priv->dev);
++	ret = bolero_pm_get_sync(wsa_priv->dev);
++	if (ret) {
++		pm_runtime_put_autosuspend(wsa_priv->dev);
++		return ret;
++	}
+ 	switch (wsa_rx_shift) {
+ 	case 0:
+ 		snd_soc_component_update_bits(component,
+@@ -2920,10 +2928,8 @@
+ 	}
+ 
+ 	if (enable) {
+-		pm_runtime_get_sync(wsa_priv->dev);
+-		if (bolero_check_core_votes(wsa_priv->dev))
+-			rc = 0;
+-		else
++		/* SoundWire pairs a failed vote with a put on -ENOTSYNC. */
++		if (bolero_pm_get_sync(wsa_priv->dev))
+ 			rc = -ENOTSYNC;
+ 	} else {
+ 		pm_runtime_put_autosuspend(wsa_priv->dev);
+@@ -2948,7 +2954,11 @@
+ 	dev_dbg(wsa_priv->dev, "%s: swrm clock %s\n",
+ 		__func__, (enable ? "enable" : "disable"));
+ 	if (enable) {
+-		pm_runtime_get_sync(wsa_priv->dev);
++		ret = bolero_pm_get_sync(wsa_priv->dev);
++		if (ret) {
++			pm_runtime_put_autosuspend(wsa_priv->dev);
++			goto exit;
++		}
+ 		if (wsa_priv->swr_clk_users == 0) {
+ 			ret = msm_cdc_pinctrl_select_active_state(
+ 						wsa_priv->wsa_swr_gpio_p);
+@@ -3227,6 +3237,15 @@
  		return -EPROBE_DEFER;
  	}
  
@@ -4517,7 +5102,32 @@
  		ifeq ($(CONFIG_QTI_QUIN_GVM), y)
 --- a/soc/pinctrl-lpi.c
 +++ b/soc/pinctrl-lpi.c
-@@ -722,6 +722,32 @@
+@@ -292,16 +292,20 @@
+ 			    unsigned int pin)
+ {
+ 	struct lpi_gpio_pad *pad;
+-	unsigned int val;
++	int val, ret;
+ 
+ 	pad = pctldev->desc->pins[pin].drv_data;
+ 
+ 	if (pad != NULL) {
+-		pad->function = function;
+ 		val = lpi_gpio_read(pad, LPI_GPIO_REG_VAL_CTL);
++		if (val < 0)
++			return val;
+ 		val &= ~(LPI_GPIO_REG_FUNCTION_MASK);
+-		val |= pad->function << LPI_GPIO_REG_FUNCTION_SHIFT;
+-		lpi_gpio_write(pad, LPI_GPIO_REG_VAL_CTL, val);
++		val |= function << LPI_GPIO_REG_FUNCTION_SHIFT;
++		ret = lpi_gpio_write(pad, LPI_GPIO_REG_VAL_CTL, val);
++		if (ret < 0)
++			return ret;
++		pad->function = function;
+ 	}
+ 	return 0;
+ }
+@@ -722,6 +726,32 @@
  		return -EPROBE_DEFER;
  	}
  
@@ -4550,9 +5160,581 @@
  	ret = of_property_read_u32(dev->of_node, "reg", &reg);
  	if (ret < 0) {
  		dev_err(dev, "missing base address\n");
+--- a/soc/soundwire.c
++++ b/soc/soundwire.c
+@@ -1132,9 +1132,7 @@
+ 		)
+ };
+ 
+-struct device soundwire_dev = {
+-	.init_name = "soundwire",
+-};
++static struct device *soundwire_dev;
+ 
+ struct bus_type soundwire_type = {
+ 	.name		= "soundwire",
+@@ -1145,7 +1143,7 @@
+ 
+ static void __exit soundwire_exit(void)
+ {
+-	device_unregister(&soundwire_dev);
++	root_device_unregister(soundwire_dev);
+ 	bus_unregister(&soundwire_type);
+ }
+ 
+@@ -1154,13 +1152,16 @@
+ 	int retval;
+ 
+ 	retval = bus_register(&soundwire_type);
+-	if (!retval)
+-		retval = device_register(&soundwire_dev);
+-
+ 	if (retval)
++		return retval;
++
++	soundwire_dev = root_device_register("soundwire");
++	if (IS_ERR(soundwire_dev)) {
+ 		bus_unregister(&soundwire_type);
++		return PTR_ERR(soundwire_dev);
++	}
+ 
+-	return retval;
++	return 0;
+ }
+ module_init(soundwire_init);
+ module_exit(soundwire_exit);
 --- a/soc/swr-mstr-ctrl.c
 +++ b/soc/swr-mstr-ctrl.c
-@@ -3831,7 +3831,10 @@
+@@ -154,9 +154,9 @@
+ static bool swrm_lock_sleep(struct swr_mstr_ctrl *swrm);
+ static void swrm_unlock_sleep(struct swr_mstr_ctrl *swrm);
+ static u32 swr_master_read(struct swr_mstr_ctrl *swrm, unsigned int reg_addr);
+-static void swr_master_write(struct swr_mstr_ctrl *swrm, u16 reg_addr, u32 val);
++static int swr_master_write(struct swr_mstr_ctrl *swrm, u16 reg_addr, u32 val);
+ static int swrm_runtime_resume(struct device *dev);
+-static void swrm_wait_for_fifo_avail(struct swr_mstr_ctrl *swrm, int swrm_rd_wr);
++static int swrm_wait_for_fifo_avail(struct swr_mstr_ctrl *swrm, int swrm_rd_wr);
+ 
+ static u8 swrm_get_device_id(struct swr_mstr_ctrl *swrm, u8 devnum)
+ {
+@@ -608,11 +608,12 @@
+ {
+ 	u32 temp = (u32)(*value);
+ 	int ret = 0;
+-	int vote_ret = 0;
+ 
+ 	mutex_lock(&swrm->devlock);
+-	if (!swrm->dev_up)
++	if (!swrm->dev_up) {
++		ret = -ENODEV;
+ 		goto err;
++	}
+ 
+ 	if (is_swr_clk_needed(swrm)) {
+ 		ret = swrm_clk_request(swrm, TRUE);
+@@ -623,10 +624,10 @@
+ 			goto err;
+ 		}
+ 	} else {
+-		vote_ret = swrm_core_vote_request(swrm, true);
+-		if (vote_ret == -ENOTSYNC)
++		ret = swrm_core_vote_request(swrm, true);
++		if (ret == -ENOTSYNC)
+ 			goto err_vote;
+-		else if (vote_ret)
++		if (ret)
+ 			goto err;
+ 	}
+ 
+@@ -646,11 +647,12 @@
+ {
+ 	u32 temp = 0;
+ 	int ret = 0;
+-	int vote_ret = 0;
+ 
+ 	mutex_lock(&swrm->devlock);
+-	if (!swrm->dev_up)
++	if (!swrm->dev_up) {
++		ret = -ENODEV;
+ 		goto err;
++	}
+ 
+ 	if (is_swr_clk_needed(swrm)) {
+ 		ret = swrm_clk_request(swrm, TRUE);
+@@ -660,10 +662,10 @@
+ 			goto err;
+ 		}
+ 	} else {
+-		vote_ret = swrm_core_vote_request(swrm, true);
+-		if (vote_ret == -ENOTSYNC)
++		ret = swrm_core_vote_request(swrm, true);
++		if (ret == -ENOTSYNC)
+ 			goto err_vote;
+-		else if (vote_ret)
++		if (ret)
+ 			goto err;
+ 	}
+ 
+@@ -679,29 +681,37 @@
+ 	return ret;
+ }
+ 
++static int swr_master_read_checked(struct swr_mstr_ctrl *swrm, unsigned int reg_addr,
++				   u32 *val)
++{
++	if (!swrm->read)
++		return swrm_ahb_read(swrm, reg_addr, val);
++
++	*val = swrm->read(swrm->handle, reg_addr);
++	return 0;
++}
++
+ static u32 swr_master_read(struct swr_mstr_ctrl *swrm, unsigned int reg_addr)
+ {
+ 	u32 val = 0;
+ 
+-	if (swrm->read)
+-		val = swrm->read(swrm->handle, reg_addr);
+-	else
+-		swrm_ahb_read(swrm, reg_addr, &val);
++	swr_master_read_checked(swrm, reg_addr, &val);
+ 	return val;
+ }
+ 
+-static void swr_master_write(struct swr_mstr_ctrl *swrm, u16 reg_addr, u32 val)
++static int swr_master_write(struct swr_mstr_ctrl *swrm, u16 reg_addr, u32 val)
+ {
+-	if (swrm->write)
+-		swrm->write(swrm->handle, reg_addr, val);
+-	else
+-		swrm_ahb_write(swrm, reg_addr, &val);
++	if (!swrm->write)
++		return swrm_ahb_write(swrm, reg_addr, &val);
++
++	swrm->write(swrm->handle, reg_addr, val);
++	return 0;
+ }
+ 
+ static int swr_master_bulk_write(struct swr_mstr_ctrl *swrm, u32 *reg_addr,
+ 				u32 *val, unsigned int length)
+ {
+-	int i = 0;
++	int i = 0, ret = 0;
+ 
+ 	if (swrm->bulk_write)
+ 		swrm->bulk_write(swrm->handle, reg_addr, val, length);
+@@ -714,15 +724,19 @@
+ 		 * This still meets the hardware spec
+ 		 */
+ 			usleep_range(50, 55);
+-			if (reg_addr[i] == SWRM_CMD_FIFO_WR_CMD(swrm->ee_val))
+-				swrm_wait_for_fifo_avail(swrm,
+-							 SWRM_WR_CHECK_AVAIL);
+-			swr_master_write(swrm, reg_addr[i], val[i]);
++			if (reg_addr[i] == SWRM_CMD_FIFO_WR_CMD(swrm->ee_val)) {
++				ret = swrm_wait_for_fifo_avail(swrm, SWRM_WR_CHECK_AVAIL);
++				if (ret)
++					break;
++			}
++			ret = swr_master_write(swrm, reg_addr[i], val[i]);
++			if (ret)
++				break;
+ 		}
+ 		usleep_range(100, 110);
+ 		mutex_unlock(&swrm->iolock);
+ 	}
+-	return 0;
++	return ret;
+ }
+ 
+ static bool swrm_check_link_status(struct swr_mstr_ctrl *swrm, bool active)
+@@ -943,112 +957,122 @@
+ 	return val;
+ }
+ 
+-static void swrm_wait_for_fifo_avail(struct swr_mstr_ctrl *swrm, int swrm_rd_wr)
++static int swrm_fifo_ready(struct swr_mstr_ctrl *swrm, int swrm_rd_wr)
+ {
+-	u32 fifo_outstanding_cmd;
+-	u32 fifo_retry_count = SWR_OVERFLOW_RETRY_COUNT;
+-	if (!READ_ONCE(swrm->dev_up)) {
+-		pr_debug("%s  swrm->dev_up not up , return \n",__func__);
+-		return;
+-	}
+-	if (swrm_rd_wr) {
+-		/* Check for fifo underflow during read */
+-		/* Check no of outstanding commands in fifo before read */
+-		fifo_outstanding_cmd = ((swr_master_read(swrm,
+-				SWRM_CMD_FIFO_STATUS(swrm->ee_val)) & 0x001F0000) >> 16);
+-		if (fifo_outstanding_cmd == 0) {
+-			while (fifo_retry_count) {
+-				usleep_range(500, 510);
+-				fifo_outstanding_cmd =
+-					((swr_master_read (swrm,
+-					  SWRM_CMD_FIFO_STATUS(swrm->ee_val)) & 0x001F0000)
+-					  >> 16);
+-				fifo_retry_count--;
+-				if (fifo_outstanding_cmd > 0)
+-					break;
+-			}
+-		}
+-		if (fifo_outstanding_cmd == 0)
+-			dev_err_ratelimited(swrm->dev,
+-					"%s err read underflow\n", __func__);
+-	} else {
+-		/* Check for fifo overflow during write */
+-		/* Check no of outstanding commands in fifo before write */
+-		fifo_outstanding_cmd = ((swr_master_read(swrm,
+-					 SWRM_CMD_FIFO_STATUS(swrm->ee_val)) & 0x00001F00)
+-					 >> 8);
+-		if (fifo_outstanding_cmd == swrm->wr_fifo_depth) {
+-			while (fifo_retry_count) {
+-				usleep_range(500, 510);
+-				fifo_outstanding_cmd =
+-				((swr_master_read(swrm, SWRM_CMD_FIFO_STATUS(swrm->ee_val))
+-				  & 0x00001F00) >> 8);
+-				fifo_retry_count--;
+-				if (fifo_outstanding_cmd < swrm->wr_fifo_depth)
+-					break;
+-			}
+-		}
+-		if (fifo_outstanding_cmd == swrm->wr_fifo_depth)
+-			dev_err_ratelimited(swrm->dev,
+-					"%s err write overflow\n", __func__);
++	u32 status;
++	int ret;
++
++	ret = swr_master_read_checked(swrm, SWRM_CMD_FIFO_STATUS(swrm->ee_val), &status);
++	if (ret)
++		return ret;
++
++	if (swrm_rd_wr == SWRM_RD_CHECK_AVAIL)
++		return !!((status >> 16) & 0x1f);
++
++	return ((status >> 8) & 0x1f) < swrm->wr_fifo_depth;
++}
++
++static int swrm_wait_for_fifo_avail(struct swr_mstr_ctrl *swrm, int swrm_rd_wr)
++{
++	u32 retries = SWR_OVERFLOW_RETRY_COUNT;
++	int ready;
++
++	for (;;) {
++		if (!READ_ONCE(swrm->dev_up))
++			return -ENODEV;
++		ready = swrm_fifo_ready(swrm, swrm_rd_wr);
++		if (ready < 0)
++			return ready;
++		if (ready)
++			return 0;
++		if (!retries)
++			break;
++		retries--;
++		usleep_range(500, 510);
+ 	}
++	dev_err_ratelimited(swrm->dev, "%s err %s\n", __func__,
++			    swrm_rd_wr == SWRM_RD_CHECK_AVAIL ?
++			    "read underflow" : "write overflow");
++	return -ETIMEDOUT;
+ }
+ 
+ static int swrm_cmd_fifo_rd_cmd(struct swr_mstr_ctrl *swrm, int *cmd_data,
+ 				 u8 dev_addr, u8 cmd_id, u16 reg_addr,
+ 				 u32 len)
+ {
+-	u32 val;
+-	u32 retry_attempt = 0;
++	u32 val, reply;
++	int ret = 0;
++	u32 retry_attempt;
+ 
+ 	mutex_lock(&swrm->iolock);
++	/* Read commands consume write FIFO capacity too. */
++	ret = swrm_wait_for_fifo_avail(swrm, SWRM_WR_CHECK_AVAIL);
++	if (ret)
++		goto out;
+ 	val = swrm_get_packed_reg_val(&swrm->rcmd_id, len, dev_addr, reg_addr);
+-	if (swrm->read) {
+-		/* skip delay if read is handled in platform driver */
+-		swr_master_write(swrm, SWRM_CMD_FIFO_RD_CMD(swrm->ee_val), val);
+-	} else {
+-		/*
+-		 * Check for outstanding cmd wrt. write fifo depth to avoid
+-		 * overflow as read will also increase write fifo cnt.
+-		 */
+-		swrm_wait_for_fifo_avail(swrm, SWRM_WR_CHECK_AVAIL);
+-		/* wait for FIFO RD to complete to avoid overflow */
++	if (!swrm->read)
+ 		usleep_range(100, 105);
+-		swr_master_write(swrm, SWRM_CMD_FIFO_RD_CMD(swrm->ee_val), val);
+-		/* wait for FIFO RD CMD complete to avoid overflow */
++	ret = swr_master_write(swrm, SWRM_CMD_FIFO_RD_CMD(swrm->ee_val), val);
++	if (ret)
++		goto out;
++	if (!swrm->read)
+ 		usleep_range(250, 255);
+-	}
+-	/* Check if slave responds properly after FIFO RD is complete */
+-	swrm_wait_for_fifo_avail(swrm, SWRM_RD_CHECK_AVAIL);
+-retry_read:
+-	*cmd_data = swr_master_read(swrm, SWRM_CMD_FIFO_RD_FIFO(swrm->ee_val));
+-	dev_dbg(swrm->dev, "%s: reg: 0x%x, cmd_id: 0x%x, rcmd_id: 0x%x, \
+-		dev_num: 0x%x, cmd_data: 0x%x\n", __func__, reg_addr,
+-		cmd_id, swrm->rcmd_id, dev_addr, *cmd_data);
+-	if ((((*cmd_data) & 0xF00) >> 8) != swrm->rcmd_id) {
+-		if (retry_attempt < MAX_FIFO_RD_FAIL_RETRY) {
+-			/* wait 500 us before retry on fifo read failure */
++
++	for (retry_attempt = 0; ; retry_attempt++) {
++		if (retry_attempt)
+ 			usleep_range(500, 505);
+-			if (retry_attempt == (MAX_FIFO_RD_FAIL_RETRY - 1)) {
+-				swr_master_write(swrm,
+-					SWRM_CMD_FIFO_RD_CMD(swrm->ee_val),
+-					val);
+-			}
+-			retry_attempt++;
+-			goto retry_read;
++		if (retry_attempt == MAX_FIFO_RD_FAIL_RETRY) {
++			ret = swrm_wait_for_fifo_avail(swrm, SWRM_WR_CHECK_AVAIL);
++			if (ret)
++				goto out;
++			ret = swr_master_write(swrm,
++				SWRM_CMD_FIFO_RD_CMD(swrm->ee_val),
++				val);
++			if (ret)
++				goto out;
++		}
++
++		/* Wait after issue. Between retries only consume available data. */
++		if (!retry_attempt || retry_attempt == MAX_FIFO_RD_FAIL_RETRY) {
++			ret = swrm_wait_for_fifo_avail(swrm, SWRM_RD_CHECK_AVAIL);
++			if (ret)
++				goto out;
++		} else if (!READ_ONCE(swrm->dev_up)) {
++			ret = -ENODEV;
++			goto out;
+ 		} else {
+-			dev_err_ratelimited(swrm->dev, "%s: reg: 0x%x, cmd_id: 0x%x, \
+-				rcmd_id: 0x%x, dev_num: 0x%x, cmd_data: 0x%x\n",
+-				__func__, reg_addr, cmd_id, swrm->rcmd_id,
+-				dev_addr, *cmd_data);
+-
+-			dev_err_ratelimited(swrm->dev,
+-				"%s: failed to read fifo\n", __func__);
++			ret = swrm_fifo_ready(swrm, SWRM_RD_CHECK_AVAIL);
++			if (ret < 0)
++				goto out;
++			if (!ret)
++				continue;
+ 		}
+-	}
++		ret = swr_master_read_checked(swrm,
++				SWRM_CMD_FIFO_RD_FIFO(swrm->ee_val), &reply);
++		if (ret)
++			goto out;
++		dev_dbg(swrm->dev, "%s: reg: 0x%x, cmd_id: 0x%x, rcmd_id: 0x%x, \
++			dev_num: 0x%x, cmd_data: 0x%x\n", __func__, reg_addr,
++			cmd_id, swrm->rcmd_id, dev_addr, reply);
++		if (((reply & 0xF00) >> 8) == swrm->rcmd_id) {
++			*cmd_data = reply;
++			goto out;
++		}
++		if (retry_attempt == MAX_FIFO_RD_FAIL_RETRY)
++			break;
++	}
++	dev_err_ratelimited(swrm->dev, "%s: reg: 0x%x, cmd_id: 0x%x, \
++		rcmd_id: 0x%x, dev_num: 0x%x, cmd_data: 0x%x\n",
++		__func__, reg_addr, cmd_id, swrm->rcmd_id,
++		dev_addr, reply);
++
++	dev_err_ratelimited(swrm->dev,
++		"%s: failed to read fifo\n", __func__);
++	ret = -EIO;
++out:
+ 	mutex_unlock(&swrm->iolock);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int swrm_cmd_fifo_wr_cmd(struct swr_mstr_ctrl *swrm, u8 cmd_data,
+@@ -1072,8 +1096,12 @@
+ 	 * overflow.
+ 	 */
+ 	usleep_range(500, 550);
+-	swrm_wait_for_fifo_avail(swrm, SWRM_WR_CHECK_AVAIL);
+-	swr_master_write(swrm, SWRM_CMD_FIFO_WR_CMD(swrm->ee_val), val);
++	ret = swrm_wait_for_fifo_avail(swrm, SWRM_WR_CHECK_AVAIL);
++	if (ret)
++		goto out;
++	ret = swr_master_write(swrm, SWRM_CMD_FIFO_WR_CMD(swrm->ee_val), val);
++	if (ret)
++		goto out;
+ 	/*
+ 	 * wait for FIFO WR command to complete to avoid overflow
+ 	 * skip delay if write is handled in platform driver.
+@@ -1091,6 +1119,7 @@
+ 			wait_for_completion_timeout(&swrm->broadcast,
+ 						    (2 * HZ/10));
+ 	}
++out:
+ 	mutex_unlock(&swrm->iolock);
+ 	return ret;
+ }
+@@ -1208,11 +1237,9 @@
+ 			swr_fifo_reg[i] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+ 		}
+ 		ret = swr_master_bulk_write(swrm, swr_fifo_reg, val, len);
+-		if (ret) {
++		if (ret)
+ 			dev_err_ratelimited(&master->dev, "%s: bulk write failed\n",
+ 				__func__);
+-			ret = -EINVAL;
+-		}
+ 	} else {
+ 		dev_err_ratelimited(&master->dev,
+ 			"%s: No support of Bulk write for master regs\n",
+@@ -2071,7 +2098,8 @@
+ 		}
+ 		clear_bit(DISABLE_PENDING, &swrm->port_req_pending);
+ 		swrm_cleanup_disabled_port_reqs(master);
+-		if (!swrm_is_port_en(master)) {
++		if (!swrm_is_port_en(master) && swrm->port_pm_held) {
++			swrm->port_pm_held = false;
+ 			dev_dbg(&master->dev, "%s: pm_runtime auto suspend triggered\n",
+ 				__func__);
+ 			pm_runtime_mark_last_busy(swrm->dev);
+@@ -2175,7 +2203,8 @@
+ 		swrm_disable_ports(master, inactive_bank);
+ 		swrm_cleanup_disabled_port_reqs(master);
+ 	}
+-	if (!swrm_is_port_en(master)) {
++	if (!swrm_is_port_en(master) && swrm->port_pm_held) {
++		swrm->port_pm_held = false;
+ 		dev_dbg(&master->dev, "%s: pm_runtime auto suspend triggered\n",
+ 			__func__);
+ 		pm_runtime_mark_last_busy(swrm->dev);
+@@ -2189,7 +2218,12 @@
+ static int swrm_connect_port(struct swr_master *master,
+ 			struct swr_params *portinfo)
+ {
+-	int i;
++	int i, j;
++	struct {
++		struct swr_port_info *req;
++		u8 mask;
++		bool allocated;
++	} staged[SWR_MAX_DEV_PORT_NUM] = {};
+ 	struct swr_port_info *port_req;
+ 	int ret = 0;
+ 	struct swr_mstr_ctrl *swrm = swr_get_ctrl_data(master);
+@@ -2209,16 +2243,18 @@
+ 
+ 	mutex_lock(&swrm->mlock);
+ 	mutex_lock(&swrm->devlock);
+-	if (!swrm->dev_up) {
++	/* Empty batches are valid no-ops. Never stage beyond the port arrays. */
++	if (!swrm->dev_up || !portinfo->num_port ||
++	    portinfo->num_port > SWR_MAX_DEV_PORT_NUM) {
++		ret = swrm->dev_up && !portinfo->num_port ? 0 : -EINVAL;
+ 		swr_port_response(master, portinfo->tid);
+ 		mutex_unlock(&swrm->devlock);
+ 		mutex_unlock(&swrm->mlock);
+-		return -EINVAL;
++		return ret;
+ 	}
+ 	mutex_unlock(&swrm->devlock);
+-	if (!swrm_is_port_en(master))
+-		pm_runtime_get_sync(swrm->dev);
+ 
++	/* Prepare the whole request under mlock before publishing any changes. */
+ 	for (i = 0; i < portinfo->num_port; i++) {
+ 		ret = swrm_get_master_port(swrm, &mstr_port_id, &mstr_ch_msk,
+ 						portinfo->port_type[i],
+@@ -2227,19 +2263,24 @@
+ 			dev_err_ratelimited(&master->dev,
+ 				"%s: mstr portid for slv port %d not found\n",
+ 				__func__, portinfo->port_id[i]);
+-			goto port_fail;
++			goto fail;
+ 		}
+ 
+ 		mport = &(swrm->mport_cfg[mstr_port_id]);
+ 		/* get port req */
+ 		port_req = swrm_get_port_req(mport, portinfo->port_id[i],
+ 					portinfo->dev_num);
++		/* A slave can repeat a port within this transaction. */
++		for (j = 0; !port_req && j < i; j++)
++			if (staged[j].req->master_port_id == mstr_port_id &&
++			    portinfo->port_id[j] == portinfo->port_id[i])
++				port_req = staged[j].req;
+ 		if (!port_req) {
+ 			port_req = kzalloc(sizeof(struct swr_port_info),
+ 					GFP_KERNEL);
+ 			if (!port_req) {
+ 				ret = -ENOMEM;
+-				goto mem_fail;
++				goto fail;
+ 			}
+ 			dev_dbg(&master->dev, "%s: new req:port id %d dev_num %d\n",
+ 						 __func__, (portinfo->port_id[i] + 1),
+@@ -2253,8 +2294,28 @@
+ 				port_req->ch_rate = swrm_adjust_sample_rate(port_req->ch_rate);
+ 			port_req->ch_en = 0;
+ 			port_req->master_port_id = mstr_port_id;
+-			list_add(&port_req->list, &mport->port_req_list);
++			staged[i].allocated = true;
+ 		}
++		staged[i].req = port_req;
++		staged[i].mask = mstr_ch_msk;
++	}
++
++	if (!swrm->port_pm_held) {
++		ret = pm_runtime_get_sync(swrm->dev);
++		if (ret < 0) {
++			pm_runtime_put_noidle(swrm->dev);
++			goto fail;
++		}
++		swrm->port_pm_held = true;
++	}
++
++	for (i = 0; i < portinfo->num_port; i++) {
++		port_req = staged[i].req;
++		mstr_port_id = port_req->master_port_id;
++		mstr_ch_msk = staged[i].mask;
++		mport = &swrm->mport_cfg[mstr_port_id];
++		if (staged[i].allocated)
++			list_add(&port_req->list, &mport->port_req_list);
+ 		port_req->req_ch |= portinfo->ch_en[i];
+ 
+ 		dev_dbg(&master->dev,
+@@ -2262,8 +2323,6 @@
+ 			__func__, (port_req->master_port_id + 1),
+ 			(port_req->slave_port_id + 1), port_req->ch_rate,
+ 			port_req->num_ch, port_req->req_ch_rate);
+-		/* Put the port req on master port */
+-		mport = &(swrm->mport_cfg[mstr_port_id]);
+ 		mport->port_en = true;
+ 		mport->req_ch |= mstr_ch_msk;
+ 		master->port_en_mask |= (1 << mstr_port_id);
+@@ -2288,11 +2347,11 @@
+ 	mutex_unlock(&swrm->mlock);
+ 	return 0;
+ 
+-port_fail:
+-mem_fail:
++fail:
++	while (i--)
++		if (staged[i].allocated)
++			kfree(staged[i].req);
+ 	swr_port_response(master, portinfo->tid);
+-	/* cleanup  port reqs in error condition */
+-	swrm_cleanup_disabled_port_reqs(master);
+ 	mutex_unlock(&swrm->mlock);
+ 	return ret;
+ }
+@@ -3831,7 +3890,10 @@
  			swrm->req_clk_switch = false;
  		mutex_unlock(&swrm->reslock);
  		mutex_unlock(&swrm->runtime_lock);
@@ -4564,3 +5746,13 @@
  	}
  
  	if (swrm_request_hw_vote(swrm, LPASS_AUDIO_CORE, true)) {
+--- a/soc/swr-mstr-ctrl.h
++++ b/soc/swr-mstr-ctrl.h
+@@ -160,6 +160,7 @@
+ 	struct list_head port_req_list;
+ 	unsigned long port_req_pending;
+ 	int state;
++	bool port_pm_held; /* mlock, held through pending disconnect */
+ 	struct platform_device *pdev;
+ 	int num_rx_chs;
+ 	u8 num_cfg_devs;

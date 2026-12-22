@@ -1,0 +1,55 @@
+diff --git a/drivers/platform/msm/include/linux/ipa.h b/drivers/platform/msm/include/linux/ipa.h
+index be00de0c..723d7f81 100644
+--- a/drivers/platform/msm/include/linux/ipa.h
++++ b/drivers/platform/msm/include/linux/ipa.h
+@@ -1612,7 +1612,9 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
+  * Note: This need to be called after client receive rmnet_ctl_
+  * ready_cb and want to send TX flow control message.
+  *
+- * This funciton will return 0 on success, -EAGAIN if pipe if full.
++ * The active driver consumes skb even on error. Returns 0 when sent
++ * or queued, -EAGAIN for a full queue, or another negative error
++ * when the packet was dropped before submission.
+  */
+ int ipa_rmnet_ctl_xmit(struct sk_buff *skb);
+ 
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
+index 9bc2de05..96e0b63c 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
+@@ -472,7 +472,7 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 	if (!ipa3_ctx->rmnet_ctl_enable) {
+ 		IPAERR("low lat pipe not supported\n");
+ 		kfree_skb(skb);
+-		return 0;
++		return -EOPNOTSUPP;
+ 	}
+ 
+ 	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+@@ -498,7 +498,7 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 		spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
+ 			flags);
+ 		kfree_skb(skb);
+-		return 0;
++		return -ENETDOWN;
+ 	}
+ 
+ 	/* if queue is not empty, means we still have pending wq */
+@@ -534,7 +534,7 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 		spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
+ 			flags);
+ 		kfree_skb(skb);
+-		return 0;
++		return ret;
+ 	}
+ 	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 
+@@ -561,7 +561,7 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 			spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
+ 				flags);
+ 			kfree_skb(skb);
+-			return 0;
++			return ret;
+ 		}
+ 		spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 		skb_queue_head(&rmnet_ctl_ipa3_ctx->tx_queue, skb);

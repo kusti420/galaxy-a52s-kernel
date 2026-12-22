@@ -138,7 +138,10 @@ static ssize_t sensitivity_mode_store(struct device *dev,
 	if (ret != 0)
 		return ret;
 
-	if (ts->plat_data->power_state == SEC_INPUT_STATE_POWER_OFF) {
+	mutex_lock(&ts->modechange);
+	if (ts->plat_data->shutdown_called ||
+	    ts->plat_data->power_state == SEC_INPUT_STATE_POWER_OFF) {
+		mutex_unlock(&ts->modechange);
 		input_err(true, &ts->client->dev, "%s: [ERROR] Touch is stopped\n", __func__);
 		return -EPERM;
 	}
@@ -154,12 +157,10 @@ static ssize_t sensitivity_mode_store(struct device *dev,
 	case 1:
 		wbuf[1] = 0x24; /* enable */
 		wbuf[2] = 0x01;
-		ts->sensitivity_mode = 1;
 		break;
 	case 2:
 		wbuf[1] = 0x24; /* flex mode enable */
 		wbuf[2] = 0x02;
-		ts->sensitivity_mode = 2;
 		break;
 	default:
 		break;
@@ -169,17 +170,17 @@ static ssize_t sensitivity_mode_store(struct device *dev,
 	if (ret < 0) {
 		input_err(true, &ts->client->dev,
 				"%s: write failed. ret: %d\n", __func__, ret);
-		schedule_delayed_work(&ts->work_print_info, msecs_to_jiffies(TOUCH_PRINT_INFO_DWORK_TIME));
-		return ret;
+	} else {
+		sec_delay(30);
+		if (value <= 2)
+			WRITE_ONCE(ts->sensitivity_mode, value);
+		input_info(true, &ts->client->dev, "%s: %ld\n", __func__, value);
+		ret = count;
 	}
 
-	sec_delay(30);
-
-	if (value == 0)
-		schedule_delayed_work(&ts->work_print_info, msecs_to_jiffies(TOUCH_PRINT_INFO_DWORK_TIME));
-
-	input_info(true, &ts->client->dev, "%s: %ld\n", __func__, value);
-	return count;
+	stm_ts_queue_print_info_locked(ts, TOUCH_PRINT_INFO_DWORK_TIME);
+	mutex_unlock(&ts->modechange);
+	return ret;
 }
 
 static ssize_t sensitivity_mode_show(struct device *dev,
@@ -200,7 +201,7 @@ static ssize_t sensitivity_mode_show(struct device *dev,
 		return -EPERM;
 	}
 
-	if (ts->sensitivity_mode == 2)	/* flex mode */
+	if (READ_ONCE(ts->sensitivity_mode) == 2)	/* flex mode */
 		count = 12;
 
 	rbuf = kzalloc(count * 2, GFP_KERNEL);
@@ -946,6 +947,47 @@ static void stm_ts_print_channel(struct stm_ts_data *ts, s16 *tx_data, s16 *rx_d
 	vfree(pStr);
 }
 
+/* Channel counts are set once before allocation. Keep the public struct unchanged. */
+static u8 *stm_ts_frame_type(struct stm_ts_data *ts)
+{
+	return (u8 *)(ts->pFrame + ts->tx_count * ts->rx_count);
+}
+
+static void stm_ts_frame_failed(struct sec_cmd_data *sec, char *tag)
+{
+	sec->cmd_state = SEC_CMD_STATUS_FAIL;
+	sec_cmd_set_cmd_result(sec, "NG", 2);
+	if (tag && sec->cmd_all_factory_state == SEC_CMD_STATUS_RUNNING)
+		sec_cmd_set_cmd_result_all(sec, "NG", 2, tag);
+}
+
+static int stm_ts_frame_header(struct stm_ts_data *ts, u8 type,
+			       struct stm_ts_syncframeheader *header, bool settle)
+{
+	u8 request[] = { 0xA4, 0x06, type };
+	u8 reg[] = { STM_TS_CMD_FRM_BUFF_R, 0, 0 };
+	int retry, ret;
+
+	ret = ts->stm_ts_write(ts, request, sizeof(request), NULL, 0);
+	if (ret < 0)
+		return ret;
+	if (settle)
+		sec_delay(50);
+
+	for (retry = 0; retry <= 10; retry++) {
+		if (retry)
+			sec_delay(100);
+		ret = ts->stm_ts_read(ts, reg, sizeof(reg), (u8 *)header, sizeof(*header));
+		if (ret < 0)
+			return ret;
+		if (header->header == 0xA5 && header->host_data_mem_id == type)
+			return 0;
+	}
+
+	input_err(true, &ts->client->dev, "%s: no matching frame for %02X\n", __func__, type);
+	return -ETIMEDOUT;
+}
+
 void stm_ts_print_frame(struct stm_ts_data *ts, short *min, short *max)
 {
 	int i = 0;
@@ -955,8 +997,13 @@ void stm_ts_print_frame(struct stm_ts_data *ts, short *min, short *max)
 	int lsize = 6 * (ts->rx_count + 1);
 
 	pStr = kzalloc(lsize, GFP_KERNEL);
-	if (pStr == NULL)
+	if (pStr == NULL) {
+		for (i = 0; i < ts->tx_count * ts->rx_count; i++) {
+			*min = min_t(short, *min, ts->pFrame[i]);
+			*max = max_t(short, *max, ts->pFrame[i]);
+		}
 		return;
+	}
 
 	snprintf(pTmp, 4, "   ");
 	strlcat(pStr, pTmp, lsize);
@@ -1004,58 +1051,29 @@ void stm_ts_print_frame(struct stm_ts_data *ts, short *min, short *max)
 
 int stm_ts_read_frame(struct stm_ts_data *ts, u8 type, short *min, short *max)
 {
-	struct stm_ts_syncframeheader *psyncframeheader;
+	struct stm_ts_syncframeheader header;
 	u8 reg[8] = { 0 };
 	unsigned int totalbytes = 0;
 	u8 *pRead;
 	int rc = 0;
 	int ret = 0;
 	int i = 0, j = 0;
-	int retry = 10;
 
+	*stm_ts_frame_type(ts) = 0;
 	pRead = kzalloc(ts->tx_count * ts->rx_count * 3 + 1, GFP_KERNEL);
 	if (!pRead)
 		return -ENOMEM;
 	
 	/* Request Data Type */
-	reg[0] = 0xA4;
-	reg[1] = 0x06;
-	reg[2] = (u8)type;
-	ts->stm_ts_write(ts, &reg[0], 3, NULL, 0);
-	sec_delay(50);
-
-	do {
-		reg[0] = STM_TS_CMD_FRM_BUFF_R;
-		reg[1] = 0x00;
-		reg[2] = 0x00;
-		ret = ts->stm_ts_read(ts, &reg[0], 3, &pRead[0], STM_TS_COMP_DATA_HEADER_SIZE);
-		if (ret < 0) {
-			input_err(true, &ts->client->dev, "%s: read failed rc = %d\n", __func__, ret);
-			rc = -3;
-			goto ERROREXIT;
-		}
-
-		psyncframeheader = (struct stm_ts_syncframeheader *) &pRead[0];
-
-		if ((psyncframeheader->header == 0xA5) && (psyncframeheader->host_data_mem_id == type))
-			break;
-
-		sec_delay(100);
-	} while (retry--);
-
-	if (retry == 0) {
-		input_err(true, &ts->client->dev,
-				"%s: didn't match header or id. header = %02X, id = %02X\n",
-				__func__, psyncframeheader->header, psyncframeheader->host_data_mem_id);
-		rc = -4;
+	rc = stm_ts_frame_header(ts, type, &header, true);
+	if (rc < 0)
 		goto ERROREXIT;
-	}
 
 	totalbytes = (ts->tx_count * ts->rx_count  * 2);
 
 	reg[0] = STM_TS_CMD_FRM_BUFF_R;
 	reg[1] = 0x00;
-	reg[2] = STM_TS_COMP_DATA_HEADER_SIZE + psyncframeheader->dbg_frm_len;
+	reg[2] = STM_TS_COMP_DATA_HEADER_SIZE + header.dbg_frm_len;
 	ret = ts->stm_ts_read(ts, &reg[0], 3, &pRead[0], totalbytes);
 	if (ret < 0) {
 		input_err(true, &ts->client->dev, "%s: read failed rc = %d\n", __func__, ret);
@@ -1079,6 +1097,7 @@ int stm_ts_read_frame(struct stm_ts_data *ts, u8 type, short *min, short *max)
 	}
 
 	stm_ts_print_frame(ts, min, max);
+	*stm_ts_frame_type(ts) = type;
 
 	if (!ts->info_work_done) {
 		if (type == TYPE_RAW_DATA) {
@@ -1105,54 +1124,25 @@ ERROREXIT:
 
 int stm_ts_read_nonsync_frame(struct stm_ts_data *ts, short *min, short *max)
 {
-	struct stm_ts_syncframeheader *psyncframeheader;
+	struct stm_ts_syncframeheader header;
 	u8 reg[8] = { 0 };
 	unsigned int totalbytes = 0;
 	u8 *pRead;
 	int rc = 0;
 	int ret = 0;
 	int i = 0;
-	int retry = 10;
 
 	input_info(true, &ts->client->dev, "%s\n", __func__);
 
+	*stm_ts_frame_type(ts) = 0;
 	pRead = kzalloc(ts->tx_count * ts->rx_count * 3 + 1, GFP_KERNEL);
 	if (!pRead)
 		return -ENOMEM;
 
 	/* Request System Information */
-	reg[0] = 0xA4;
-	reg[1] = 0x06;
-	reg[2] = 0x01;
-	ts->stm_ts_write(ts, &reg[0], 3, NULL, 0);
-	sec_delay(50);
-
-	do {
-		reg[0] = STM_TS_CMD_FRM_BUFF_R;
-		reg[1] = 0x00;
-		reg[2] = 0x00;
-		ret = ts->stm_ts_read(ts, &reg[0], 3, &pRead[0], STM_TS_COMP_DATA_HEADER_SIZE);
-		if (ret < 0) {
-			input_err(true, &ts->client->dev, "%s: read failed rc = %d\n", __func__, ret);
-			rc = -3;
-			goto ERROREXIT;
-		}
-
-		psyncframeheader = (struct stm_ts_syncframeheader *) &pRead[0];
-
-		if ((psyncframeheader->header == 0xA5) && (psyncframeheader->host_data_mem_id == 0x01))
-			break;
-
-		sec_delay(100);
-	} while (retry--);
-
-	if (retry == 0) {
-		input_err(true, &ts->client->dev,
-				"%s: didn't match header or id. header = %02X, id = %02X\n",
-				__func__, psyncframeheader->header, psyncframeheader->host_data_mem_id);
-		rc = -4;
+	rc = stm_ts_frame_header(ts, 0x01, &header, true);
+	if (rc < 0)
 		goto ERROREXIT;
-	}
 
 	reg[0] = STM_TS_CMD_FRM_BUFF_R;
 	reg[1] = 0x00;
@@ -1180,6 +1170,7 @@ int stm_ts_read_nonsync_frame(struct stm_ts_data *ts, short *min, short *max)
 		ts->pFrame[i] = (short)(pRead[i * 2] + (pRead[i * 2 + 1] << 8));
 
 	stm_ts_print_frame(ts, min, max);
+	*stm_ts_frame_type(ts) = TYPE_RAW_DATA;
 
 ERROREXIT:
 	kfree(pRead);
@@ -1295,7 +1286,7 @@ ERROR:
 	return rc;
 }
 
-void stm_ts_checking_miscal(struct stm_ts_data *ts)
+int stm_ts_checking_miscal(struct stm_ts_data *ts)
 {
 	u8 reg[3] = { 0 };
 	short min = 0x7FFF;
@@ -1310,14 +1301,22 @@ void stm_ts_checking_miscal(struct stm_ts_data *ts)
 	reg[0] = 0xC7;
 	reg[1] = 0x02;
 
-	ts->stm_ts_write(ts, &reg[0], 2, NULL, 0);
+	*stm_ts_frame_type(ts) = 0;
+	if (ts->stm_ts_write(ts, &reg[0], 2, NULL, 0) < 0)
+		goto fail;
 	sec_delay(300);
 	input_raw_info_d(true, &ts->client->dev, "%s: [miscal diff data]\n", __func__);
-	stm_ts_read_nonsync_frame(ts, &min, &max);
+	if (stm_ts_read_nonsync_frame(ts, &min, &max) < 0)
+		goto fail;
 
 	stm_ts_set_scanmode(ts, ts->scan_mode);
 
 	input_raw_info_d(true, &ts->client->dev, "%s: mis cal min/max :%d/%d\n", __func__, min, max);
+	return 0;
+
+fail:
+	stm_ts_set_scanmode(ts, ts->scan_mode);
+	return -EIO;
 }
 
 int stm_ts_panel_ito_test(struct stm_ts_data *ts, int testmode)
@@ -1618,7 +1617,8 @@ int stm_ts_panel_test_result(struct stm_ts_data *ts, int type)
 
 	/* read rawdata */
 	input_raw_info_d(true, &ts->client->dev, "%s\n", __func__);
-	stm_ts_read_nonsync_frame(ts, &temp_min, &temp_max);
+	if (stm_ts_read_nonsync_frame(ts, &temp_min, &temp_max) < 0)
+		goto test_fail;
 
 	if (type == OPEN_TEST && result == -ITO_FAIL_OPEN) {
 		snprintf(result_buff, sizeof(result_buff), "NG");
@@ -2427,7 +2427,10 @@ static void run_reference_read(void *device_data)
 	if (ret < 0)
 		return;
 
-	stm_ts_read_frame(ts, TYPE_BASELINE_DATA, &min, &max);
+	if (stm_ts_read_frame(ts, TYPE_BASELINE_DATA, &min, &max) < 0) {
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 	snprintf(buff, sizeof(buff), "%d,%d", min, max);
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 	sec->cmd_state = SEC_CMD_STATUS_OK;
@@ -2451,6 +2454,10 @@ static void get_reference(void *device_data)
 	if (node < 0)
 		return;
 
+	if (*stm_ts_frame_type(ts) != TYPE_BASELINE_DATA) {
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 	val = ts->pFrame[node];
 	snprintf(buff, sizeof(buff), "%d", val);
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
@@ -2478,7 +2485,10 @@ static void run_rawcap_read(void *device_data)
 		return;
 	}
 
-	stm_ts_read_frame(ts, TYPE_RAW_DATA, &min, &max);
+	if (stm_ts_read_frame(ts, TYPE_RAW_DATA, &min, &max) < 0) {
+		stm_ts_frame_failed(sec, "RAW_DATA");
+		return;
+	}
 	snprintf(buff, sizeof(buff), "%d,%d", min, max);
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 	if (sec->cmd_all_factory_state == SEC_CMD_STATUS_RUNNING)
@@ -2512,7 +2522,12 @@ static void run_rawcap_read_all(void *device_data)
 	input_raw_info_d(true, &ts->client->dev, "%s\n", __func__);
 
 	enter_factory_mode(ts, true);
-	stm_ts_read_frame(ts, TYPE_RAW_DATA, &min, &max);
+	if (stm_ts_read_frame(ts, TYPE_RAW_DATA, &min, &max) < 0) {
+		enter_factory_mode(ts, false);
+		kfree(all_strbuff);
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 
 	for (j = 0; j < ts->tx_count; j++) {
 		for (i = 0; i < ts->rx_count; i++) {
@@ -2550,7 +2565,10 @@ static void run_nonsync_rawcap_read(void *device_data)
 
 	input_raw_info_d(true, &ts->client->dev, "%s\n", __func__);
 
-	stm_ts_read_nonsync_frame(ts, &min, &max);
+	if (stm_ts_read_nonsync_frame(ts, &min, &max) < 0) {
+		stm_ts_frame_failed(sec, "RAW_DATA");
+		return;
+	}
 
 	snprintf(buff, sizeof(buff), "%d,%d", min, max);
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
@@ -2584,7 +2602,12 @@ static void run_nonsync_rawcap_read_all(void *device_data)
 	}
 
 	input_raw_info_d(true, &ts->client->dev, "%s\n", __func__);
-	stm_ts_read_nonsync_frame(ts, &min, &max);
+	if (stm_ts_read_nonsync_frame(ts, &min, &max) < 0) {
+		enter_factory_mode(ts, false);
+		kfree(all_strbuff);
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 
 	for (j = 0; j < ts->tx_count; j++) {
 		for (i = 0; i < ts->rx_count; i++) {
@@ -2617,6 +2640,10 @@ static void get_rawcap(void *device_data)
 	if (node < 0)
 		return;
 
+	if (*stm_ts_frame_type(ts) != TYPE_RAW_DATA) {
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 	val = ts->pFrame[node];
 	snprintf(buff, sizeof(buff), "%d", val);
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
@@ -2650,7 +2677,8 @@ static void run_lp_single_ended_rawcap_read(void *device_data)
 	}
 
 	input_raw_info_d(true, &ts->client->dev, "%s\n", __func__);
-	stm_ts_read_nonsync_frame(ts, &min, &max);
+	if (stm_ts_read_nonsync_frame(ts, &min, &max) < 0)
+		goto out;
 
 	stm_ts_set_scanmode(ts, ts->scan_mode);
 
@@ -2827,6 +2855,8 @@ static void run_high_frequency_rawcap_read(void *device_data)
 
 	stm_ts_set_scanmode(ts, ts->scan_mode);
 
+	if (sec->cmd_state != SEC_CMD_STATUS_OK)
+		return;
 	pr_info("sec_input: %s - correlation\n", __func__);
 	for (i = 0; i < ts->tx_count; i++) {
 		pr_info("sec_input: [%2d] ", i);
@@ -2877,6 +2907,8 @@ static void run_high_frequency_rawcap_read_all(void *device_data)
 	run_nonsync_rawcap_read_all(sec);
 	stm_ts_set_scanmode(ts, ts->scan_mode);
 
+	if (sec->cmd_state != SEC_CMD_STATUS_OK)
+		return;
 	pr_info("sec_input: %s - correlation\n", __func__);
 	for (i = 0; i < ts->tx_count; i++) {
 		pr_info("sec_input: [%2d] ", i);
@@ -2908,7 +2940,10 @@ static void run_delta_read(void *device_data)
 	if (ret < 0)
 		return;
 
-	stm_ts_read_frame(ts, TYPE_STRENGTH_DATA, &min, &max);
+	if (stm_ts_read_frame(ts, TYPE_STRENGTH_DATA, &min, &max) < 0) {
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 	snprintf(buff, sizeof(buff), "%d,%d", min, max);
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 	sec->cmd_state = SEC_CMD_STATUS_OK;
@@ -3000,7 +3035,14 @@ static void run_cs_raw_read_all(void *device_data)
 	input_raw_info_d(ts->plat_data->support_dual_foldable, &ts->client->dev, "%s\n", __func__);
 
 	enter_factory_mode(ts, true);
-	stm_ts_read_frame(ts, TYPE_RAW_DATA, &min, &max);
+	if (stm_ts_read_frame(ts, TYPE_RAW_DATA, &min, &max) < 0) {
+		enter_factory_mode(ts, false);
+		stm_ts_reinit(ts);
+		kfree(rdata);
+		kfree(all_strbuff);
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 
 	for (i = 0; i < ts->tx_count; i++) {
 		for (j = 0; j < ts->rx_count; j++) {
@@ -3070,7 +3112,12 @@ static void run_cs_delta_read_all(void *device_data)
 		return;
 	}
 
-	stm_ts_read_frame(ts, TYPE_STRENGTH_DATA, &min, &max);
+	if (stm_ts_read_frame(ts, TYPE_STRENGTH_DATA, &min, &max) < 0) {
+		kfree(rdata);
+		kfree(all_strbuff);
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 
 	for (i = 0; i < ts->tx_count; i++) {
 		for (j = 0; j < ts->rx_count; j++) {
@@ -3126,7 +3173,11 @@ static void get_strength_all_data(void *device_data)
 		return;
 	}
 
-	stm_ts_read_frame(ts, TYPE_STRENGTH_DATA, &min, &max);
+	if (stm_ts_read_frame(ts, TYPE_STRENGTH_DATA, &min, &max) < 0) {
+		kfree(all_strbuff);
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 
 	for (i = 0; i < ts->tx_count; i++) {
 		for (j = 0; j < ts->rx_count; j++) {
@@ -3159,6 +3210,10 @@ static void get_delta(void *device_data)
 	if (node < 0)
 		return;
 
+	if (*stm_ts_frame_type(ts) != TYPE_STRENGTH_DATA) {
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 	val = ts->pFrame[node];
 	snprintf(buff, sizeof(buff), "%d", val);
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
@@ -3170,7 +3225,7 @@ static void stm_ts_read_self_raw_frame(struct stm_ts_data *ts, bool allnode)
 {
 	struct sec_cmd_data *sec = &ts->sec;
 	char buff[SEC_CMD_STR_LEN] = { 0 };
-	struct stm_ts_syncframeheader *psyncframeheader;
+	struct stm_ts_syncframeheader header;
 	u8 reg[STM_TS_EVENT_BUFF_SIZE] = {0};
 	u8 *data;
 	s16 self_force_raw_data[100];
@@ -3180,7 +3235,6 @@ static void stm_ts_read_self_raw_frame(struct stm_ts_data *ts, bool allnode)
 	int i;
 	int ret;
 	int totalbytes;
-	int retry = 10;
 	s16 min_tx_self_raw_data = S16_MAX;
 	s16 max_tx_self_raw_data = S16_MIN;
 	s16 min_rx_self_raw_data = S16_MAX;
@@ -3188,54 +3242,25 @@ static void stm_ts_read_self_raw_frame(struct stm_ts_data *ts, bool allnode)
 
 	data = kzalloc((ts->tx_count + ts->rx_count) * 2 + 1, GFP_KERNEL);
 	if (!data)
-		return;
+		goto fail;
 
 	if (ts->plat_data->power_state == SEC_INPUT_STATE_POWER_OFF) {
 		input_err(true, &ts->client->dev, "%s: [ERROR] Touch is stopped\n",
 				__func__);
-		snprintf(buff, sizeof(buff), "NG");
-		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		goto out;
+		goto fail;
 	}
 
 	// Request Data Type
-	reg[0] = 0xA4;
-	reg[1] = 0x06;
-	reg[2] = TYPE_RAW_DATA;
-	ts->stm_ts_write(ts, &reg[0], 3, NULL, 0);
+	if (stm_ts_frame_header(ts, TYPE_RAW_DATA, &header, false) < 0 ||
+	    header.ss_force_len != ts->tx_count || header.ss_sense_len != ts->rx_count ||
+	    ts->tx_count > ARRAY_SIZE(self_force_raw_data) ||
+	    ts->rx_count > ARRAY_SIZE(self_sense_raw_data))
+		goto fail;
 
-	do {
-		reg[0] = STM_TS_CMD_FRM_BUFF_R;
-		reg[1] = 0x00;
-		reg[2] = 0x00;
-		ret = ts->stm_ts_read(ts, &reg[0], 3, &data[0], STM_TS_COMP_DATA_HEADER_SIZE);
-		if (ret < 0) {
-			input_err(true, &ts->client->dev, "%s: read failed rc = %d\n", __func__, ret);
-			snprintf(buff, sizeof(buff), "NG");
-			sec->cmd_state = SEC_CMD_STATUS_FAIL;
-			goto out;
-		}
+	Offset = STM_TS_COMP_DATA_HEADER_SIZE + header.dbg_frm_len +
+			(header.ms_force_len * header.ms_sense_len * 2);
 
-		psyncframeheader = (struct stm_ts_syncframeheader *) &data[0];
-
-		if ((psyncframeheader->header == 0xA5) && (psyncframeheader->host_data_mem_id == TYPE_RAW_DATA))
-			break;
-
-		sec_delay(100);
-	} while (retry--);
-
-	if (retry == 0) {
-		input_err(true, &ts->client->dev, "%s: didn't match header or id. header = %02X, id = %02X\n",
-				__func__, psyncframeheader->header, psyncframeheader->host_data_mem_id);
-		snprintf(buff, sizeof(buff), "NG");
-		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		goto out;
-	}
-
-	Offset = STM_TS_COMP_DATA_HEADER_SIZE + psyncframeheader->dbg_frm_len +
-			(psyncframeheader->ms_force_len * psyncframeheader->ms_sense_len * 2);
-
-	totalbytes = (psyncframeheader->ss_force_len + psyncframeheader->ss_sense_len) * 2;
+	totalbytes = (header.ss_force_len + header.ss_sense_len) * 2;
 
 	reg[0] = STM_TS_CMD_FRM_BUFF_R;
 	reg[1] = (u8)(Offset >> 8);
@@ -3243,9 +3268,7 @@ static void stm_ts_read_self_raw_frame(struct stm_ts_data *ts, bool allnode)
 	ret = ts->stm_ts_read(ts, &reg[0], 3, &data[0], totalbytes);
 	if (ret < 0) {
 		input_err(true, &ts->client->dev, "%s: read failed rc = %d\n", __func__, ret);
-		snprintf(buff, sizeof(buff), "NG");
-		sec->cmd_state = SEC_CMD_STATUS_FAIL;
-		goto out;
+		goto fail;
 	}
 
 	Offset = 0;
@@ -3291,7 +3314,7 @@ static void stm_ts_read_self_raw_frame(struct stm_ts_data *ts, bool allnode)
 
 		mbuff = kzalloc((ts->tx_count + ts->rx_count + 2) * 10, GFP_KERNEL);
 		if (!mbuff)
-			goto out;
+			goto fail;
 
 		for (i = 0; i < (ts->tx_count); i++) {
 			snprintf(temp, sizeof(temp), "%d,", (s16)self_force_raw_data[i]);
@@ -3305,6 +3328,7 @@ static void stm_ts_read_self_raw_frame(struct stm_ts_data *ts, bool allnode)
 		sec_cmd_set_cmd_result(sec, mbuff, sizeof(mbuff));
 		sec->cmd_state = SEC_CMD_STATUS_OK;
 		kfree(mbuff);
+		kfree(data);
 		return;
 	}
 
@@ -3312,7 +3336,6 @@ static void stm_ts_read_self_raw_frame(struct stm_ts_data *ts, bool allnode)
 			(s16)min_tx_self_raw_data, (s16)max_tx_self_raw_data,
 			(s16)min_rx_self_raw_data, (s16)max_rx_self_raw_data);
 	sec->cmd_state = SEC_CMD_STATUS_OK;
-out:
 	kfree(data);
 	if (sec->cmd_all_factory_state == SEC_CMD_STATUS_RUNNING) {
 		char ret_buff[SEC_CMD_STR_LEN] = { 0 };
@@ -3324,6 +3347,13 @@ out:
 	}
 	sec_cmd_set_cmd_result(sec, &buff[0], strnlen(buff, sizeof(buff)));
 	input_info(true, &ts->client->dev, "%s: %s\n", __func__, buff);
+	return;
+
+fail:
+	kfree(data);
+	stm_ts_frame_failed(sec, "SELF_RAW_RX");
+	if (sec->cmd_all_factory_state == SEC_CMD_STATUS_RUNNING)
+		sec_cmd_set_cmd_result_all(sec, "NG", 2, "SELF_RAW_TX");
 }
 
 static void run_self_raw_read(void *device_data)
@@ -3899,6 +3929,7 @@ static void run_rawdata_read_all(void *device_data)
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
 	struct stm_ts_data *ts = container_of(sec, struct stm_ts_data, sec);
 	char buff[SEC_CMD_STR_LEN] = { 0 };
+	bool failed = false;
 
 #if IS_ENABLED(CONFIG_TOUCHSCREEN_DUAL_FOLDABLE)
 	input_raw_data_clear(MAIN_TOUCH);
@@ -3914,16 +3945,24 @@ static void run_rawdata_read_all(void *device_data)
 			ts->plat_data->touch_count);
 
 	run_high_frequency_rawcap_read(sec);
+	failed |= sec->cmd_state != SEC_CMD_STATUS_OK;
 	run_low_frequency_rawcap_read(sec);
+	failed |= sec->cmd_state != SEC_CMD_STATUS_OK;
 	run_rawcap_read(sec);
+	failed |= sec->cmd_state != SEC_CMD_STATUS_OK;
 	run_self_raw_read(sec);
-	stm_ts_checking_miscal(ts);
+	failed |= sec->cmd_state != SEC_CMD_STATUS_OK;
+	failed |= stm_ts_checking_miscal(ts) < 0;
 	run_cx_data_read(sec);
 	run_ix_data_read(sec);
 	stm_ts_panel_ito_test(ts, OPEN_SHORT_CRACK_TEST);
 	run_mutual_jitter(sec);
 
 	ts->tsp_dump_lock = false;
+	if (failed) {
+		stm_ts_frame_failed(sec, NULL);
+		return;
+	}
 
 	snprintf(buff, sizeof(buff), "OK");
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
@@ -4281,9 +4320,12 @@ static void run_factory_miscalibration_read_all(void *device_data)
 	reg[0] = 0xC7;
 	reg[1] = 0x02;
 
-	ts->stm_ts_write(ts, &reg[0], 2, NULL, 0);
+	*stm_ts_frame_type(ts) = 0;
+	if (ts->stm_ts_write(ts, &reg[0], 2, NULL, 0) < 0)
+		goto fail;
 	sec_delay(300);
-	stm_ts_read_nonsync_frame(ts, &min, &max);
+	if (stm_ts_read_nonsync_frame(ts, &min, &max) < 0)
+		goto fail;
 
 	stm_ts_set_scanmode(ts, ts->scan_mode);
 
@@ -4298,6 +4340,13 @@ static void run_factory_miscalibration_read_all(void *device_data)
 	sec_cmd_set_cmd_result(sec, all_strbuff, strlen(all_strbuff));
 	input_info(true, &ts->client->dev, "%s: %ld\n", __func__, strlen(all_strbuff));
 	kfree(all_strbuff);
+	return;
+
+fail:
+	stm_ts_set_scanmode(ts, ts->scan_mode);
+	kfree(all_strbuff);
+	stm_ts_frame_failed(sec, NULL);
+	return;
 }
 
 static void run_miscalibration(void *device_data)
@@ -5261,6 +5310,7 @@ static void factory_cmd_result_all(void *device_data)
 {
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
 	struct stm_ts_data *ts = container_of(sec, struct stm_ts_data, sec);
+	bool failed;
 
 	sec->item_count = 0;
 	memset(sec->cmd_result_all, 0x00, SEC_CMD_RESULT_STR_LEN);
@@ -5282,7 +5332,9 @@ static void factory_cmd_result_all(void *device_data)
 	enter_factory_mode(ts, true);
 
 	run_lp_single_ended_rawcap_read(sec);	/* Mutual raw */
+	failed = sec->cmd_state != SEC_CMD_STATUS_OK;
 	run_self_raw_read(sec);
+	failed |= sec->cmd_state != SEC_CMD_STATUS_OK;
 
 	stm_ts_set_scanmode(ts, STM_TS_SCAN_MODE_SCAN_OFF);
 	stm_ts_release_all_finger(ts);
@@ -5303,7 +5355,7 @@ static void factory_cmd_result_all(void *device_data)
 	run_polarity_test(sec);
 	run_interrupt_gpio_test(sec);
 
-	sec->cmd_all_factory_state = SEC_CMD_STATUS_OK;
+	sec->cmd_all_factory_state = failed ? SEC_CMD_STATUS_FAIL : SEC_CMD_STATUS_OK;
 
 out:
 	input_info(true, &ts->client->dev, "%s: %d%s\n", __func__, sec->item_count, sec->cmd_result_all);
@@ -5666,6 +5718,7 @@ static void spay_enable(void *device_data)
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
 	struct stm_ts_data *ts = container_of(sec, struct stm_ts_data, sec);
 	char buff[SEC_CMD_STR_LEN] = { 0 };
+	int ret = 0;
 
 	sec_cmd_set_default_result(sec);
 
@@ -5685,10 +5738,12 @@ static void spay_enable(void *device_data)
 	input_info(true, &ts->client->dev, "%s: %s, %02X\n",
 			__func__, sec->cmd_param[0] ? "on" : "off", ts->plat_data->lowpower_mode);
 
-	stm_ts_set_custom_library(ts);
+	/* When powered down, reinit applies the requested mode. */
+	if (ts->plat_data->power_state != SEC_INPUT_STATE_POWER_OFF)
+		ret = stm_ts_set_custom_library(ts);
 
-	snprintf(buff, sizeof(buff), "OK");
-	sec->cmd_state = SEC_CMD_STATUS_OK;
+	snprintf(buff, sizeof(buff), ret < 0 ? "NG" : "OK");
+	sec->cmd_state = ret < 0 ? SEC_CMD_STATUS_FAIL : SEC_CMD_STATUS_OK;
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 
 	sec_cmd_set_cmd_exit(sec);
@@ -5701,6 +5756,7 @@ static void aot_enable(void *device_data)
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
 	struct stm_ts_data *ts = container_of(sec, struct stm_ts_data, sec);
 	char buff[SEC_CMD_STR_LEN] = { 0 };
+	int ret = 0;
 
 	sec_cmd_set_default_result(sec);
 
@@ -5720,13 +5776,12 @@ static void aot_enable(void *device_data)
 	input_info(true, &ts->client->dev, "%s: %s, %02X\n",
 			__func__, sec->cmd_param[0] ? "on" : "off", ts->plat_data->lowpower_mode);
 
-	if (ts->probe_done)
-		stm_ts_set_custom_library(ts);
-	else
-		input_info(true, &ts->client->dev, "%s: probe is not done\n", __func__);
+	/* When powered down, reinit applies the requested mode. */
+	if (ts->probe_done && ts->plat_data->power_state != SEC_INPUT_STATE_POWER_OFF)
+		ret = stm_ts_set_custom_library(ts);
 
-	snprintf(buff, sizeof(buff), "OK");
-	sec->cmd_state = SEC_CMD_STATUS_OK;
+	snprintf(buff, sizeof(buff), ret < 0 ? "NG" : "OK");
+	sec->cmd_state = ret < 0 ? SEC_CMD_STATUS_FAIL : SEC_CMD_STATUS_OK;
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 	sec_cmd_set_cmd_exit(sec);
 	input_info(true, &ts->client->dev, "%s: %d\n", __func__, sec->cmd_param[0]);
@@ -5737,6 +5792,7 @@ static void singletap_enable(void *device_data)
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
 	struct stm_ts_data *ts = container_of(sec, struct stm_ts_data, sec);
 	char buff[SEC_CMD_STR_LEN] = { 0 };
+	int ret = 0;
 
 	sec_cmd_set_default_result(sec);
 
@@ -5756,13 +5812,12 @@ static void singletap_enable(void *device_data)
 	input_info(true, &ts->client->dev, "%s: %s, %02X\n",
 			__func__, sec->cmd_param[0] ? "on" : "off", ts->plat_data->lowpower_mode);
 
-	if (ts->probe_done)
-		stm_ts_set_custom_library(ts);
-	else
-		input_info(true, &ts->client->dev, "%s: probe is not done\n", __func__);
+	/* When powered down, reinit applies the requested mode. */
+	if (ts->probe_done && ts->plat_data->power_state != SEC_INPUT_STATE_POWER_OFF)
+		ret = stm_ts_set_custom_library(ts);
 
-	snprintf(buff, sizeof(buff), "OK");
-	sec->cmd_state = SEC_CMD_STATUS_OK;
+	snprintf(buff, sizeof(buff), ret < 0 ? "NG" : "OK");
+	sec->cmd_state = ret < 0 ? SEC_CMD_STATUS_FAIL : SEC_CMD_STATUS_OK;
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 	sec_cmd_set_cmd_exit(sec);
 	input_info(true, &ts->client->dev, "%s: %d\n", __func__, sec->cmd_param[0]);
@@ -5773,6 +5828,7 @@ static void aod_enable(void *device_data)
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
 	struct stm_ts_data *ts = container_of(sec, struct stm_ts_data, sec);
 	char buff[SEC_CMD_STR_LEN] = { 0 };
+	int ret = 0;
 
 	sec_cmd_set_default_result(sec);
 
@@ -5792,13 +5848,12 @@ static void aod_enable(void *device_data)
 	input_info(true, &ts->client->dev, "%s: %s, %02X\n",
 			__func__, sec->cmd_param[0] ? "on" : "off", ts->plat_data->lowpower_mode);
 
-	if (ts->probe_done)
-		stm_ts_set_custom_library(ts);
-	else
-		input_info(true, &ts->client->dev, "%s: probe is not done\n", __func__);
+	/* When powered down, reinit applies the requested mode. */
+	if (ts->probe_done && ts->plat_data->power_state != SEC_INPUT_STATE_POWER_OFF)
+		ret = stm_ts_set_custom_library(ts);
 
-	snprintf(buff, sizeof(buff), "OK");
-	sec->cmd_state = SEC_CMD_STATUS_OK;
+	snprintf(buff, sizeof(buff), ret < 0 ? "NG" : "OK");
+	sec->cmd_state = ret < 0 ? SEC_CMD_STATUS_FAIL : SEC_CMD_STATUS_OK;
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 	sec_cmd_set_cmd_exit(sec);
 	input_info(true, &ts->client->dev, "%s: %d\n", __func__, sec->cmd_param[0]);
@@ -5885,6 +5940,7 @@ static void fod_enable(void *device_data)
 	struct sec_cmd_data *sec = (struct sec_cmd_data *)device_data;
 	struct stm_ts_data *ts = container_of(sec, struct stm_ts_data, sec);
 	char buff[SEC_CMD_STR_LEN] = { 0 };
+	int ret = 0;
 
 	sec_cmd_set_default_result(sec);
 
@@ -5933,16 +5989,17 @@ static void fod_enable(void *device_data)
 			&& !ts->plat_data->ed_enable && !ts->plat_data->fod_lp_mode) {
 		/* a52sxq 6.12: stm_ts_stop_device() now drops the LPM irq wake itself */
 		ts->plat_data->stop_device(ts);
-	} else {
-		stm_ts_set_custom_library(ts);
-		stm_ts_set_press_property(ts);
+	} else if (ts->plat_data->power_state != SEC_INPUT_STATE_POWER_OFF) {
+		ret = stm_ts_set_custom_library(ts);
+		if (stm_ts_set_press_property(ts) < 0)
+			ret = -EIO;
 		stm_ts_set_fod_finger_merge(ts);
 	}
 
 	mutex_unlock(&ts->modechange);
 
-	snprintf(buff, sizeof(buff), "OK");
-	sec->cmd_state = SEC_CMD_STATUS_OK;
+	snprintf(buff, sizeof(buff), ret < 0 ? "NG" : "OK");
+	sec->cmd_state = ret < 0 ? SEC_CMD_STATUS_FAIL : SEC_CMD_STATUS_OK;
 	sec_cmd_set_cmd_result(sec, buff, strnlen(buff, sizeof(buff)));
 	sec_cmd_set_cmd_exit(sec);
 	return;

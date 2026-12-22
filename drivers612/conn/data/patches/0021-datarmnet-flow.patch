@@ -1,0 +1,38 @@
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index bf95bd8a..328bcec9 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -454,12 +454,12 @@ static int __qmi_rmnet_rebind_flow(struct net_device *dev,
+ {
+ 	struct rmnet_bearer_map *bearer;
+ 
+-	__qmi_rmnet_bearer_put(dev, qos_info, itm->bearer, false);
+-
++	/* Keep the old flow intact until its replacement is available. */
+ 	bearer = __qmi_rmnet_bearer_get(qos_info, new_map->bearer_id);
+ 	if (!bearer)
+ 		return -ENOMEM;
+ 
++	__qmi_rmnet_bearer_put(dev, qos_info, itm->bearer, false);
+ 	qmi_rmnet_update_flow_map(itm, new_map);
+ 	itm->bearer = bearer;
+ 
+@@ -525,16 +525,17 @@ again:
+ 	}
+ 
+ 	qmi_rmnet_update_flow_map(itm, &new_map);
+-	list_add(&itm->list, &qos_info->flow_head);
+ 
+ 	/* Create or update bearer map */
+ 	bearer = __qmi_rmnet_bearer_get(qos_info, new_map.bearer_id);
+ 	if (!bearer) {
++		kfree(itm);
+ 		rc = -ENOMEM;
+ 		goto done;
+ 	}
+ 
+ 	itm->bearer = bearer;
++	list_add(&itm->list, &qos_info->flow_head);
+ 
+ 	__qmi_rmnet_update_mq(dev, qos_info, bearer, itm);
+ 

@@ -19,9 +19,9 @@
  *    request list are re-implemented here with the 5.4 semantics: every open() adds a request
  *    (default 0), write() takes a raw s32 (count == 4) or a base-16 string (kstrtos32_from_user
  *    rules: "0x" prefix, trailing "\n", at most 22 characters), read() returns the aggregated
- *    s32, close() removes the request. A change of the aggregated value calls the argos
+ *    s32, close() removes the request. A change to a positive aggregate calls the argos
  *    handler (5.4: pm_qos notifier) with it.
- *  - New: when the last request is gone (argosd died), all argos locks are released
+ *  - New: when the aggregate returns to default, all argos locks are released
  *    (5.4 kept the last level).
  *  - The per-interface tables come from the 5.4 DT node /soc/argos
  *    (a52sxq_kor_single_w00_r0{0,1,2}.dts, identical in all three) as a built-in C table. If
@@ -591,7 +591,7 @@ void argos_block_enable(char *req_name, bool set)
 }
 EXPORT_SYMBOL_GPL(argos_block_enable);
 
-/* New on 6.12: release every lock (last request closed, module exit). */
+/* New on 6.12: release every lock (default aggregate, module exit). */
 static void argos_release_all(void)
 {
 	int i;
@@ -763,7 +763,10 @@ static void nt_update_target(void)
 	if (cur != nt_target) {
 		nt_target = cur;
 		nt_notifies++;
-		if (cur >= 0)
+		/* Zero has no label. An idle open may outlive the last writer. */
+		if (cur == PM_QOS_NETWORK_THROUGHPUT_DEFAULT_VALUE)
+			argos_release_all();
+		else if (cur > 0)
 			argos_pm_qos_notify((unsigned long)cur);
 	}
 }
@@ -786,14 +789,10 @@ static int nt_open(struct inode *inode, struct file *filp)
 static int nt_release(struct inode *inode, struct file *filp)
 {
 	struct nt_req *req = filp->private_data;
-	bool last;
 
 	mutex_lock(&nt_lock);
 	list_del(&req->entry);
 	nt_update_target();
-	last = list_empty(&nt_reqs);
-	if (last)
-		argos_release_all();
 	mutex_unlock(&nt_lock);
 	kfree(req);
 	return 0;

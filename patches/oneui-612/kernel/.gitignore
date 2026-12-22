@@ -1,0 +1,5 @@
+Image-*
+control-*
+*.symvers
+*.log
+tmp*/

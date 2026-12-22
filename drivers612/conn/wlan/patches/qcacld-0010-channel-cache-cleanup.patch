@@ -1,0 +1,15 @@
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -6464,8 +6464,10 @@
+ 	num_channels = temp_int;
+ 
+ 	chan_freq_list = qdf_mem_malloc(num_channels * sizeof(qdf_freq_t));
+-	if (!chan_freq_list)
+-		return -ENOMEM;
++	if (!chan_freq_list) {
++		ret = -ENOMEM;
++		goto parse_failed;
++	}
+ 
+ 	for (j = 0; j < num_channels; j++) {
+ 		/*

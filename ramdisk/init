@@ -52,6 +52,28 @@ if [ -e $PREV ]; then
 	echo "a52sxq-init: step prev console removed" > /dev/kmsg
 fi
 log "start (previous test boot crashed: $CRASHED, kexeced: $KEXECED)"
+# Stale-BCB guard (2026-12-12): `adb reboot recovery` from Android writes "boot-recovery" into
+# misc, and nothing clears it here, so the phone loops harness -> Download -> harness. Tests
+# never enter the harness that way (tools/rb uses the bootloader's param flag), so a
+# boot-recovery command is always stale: zero the 2 KiB bootloader message and restart normally.
+# (Download mode refuses misc writes with "SECURE CHECK FAIL: MISC", so this is the only fix.)
+if [ $KEXECED = 0 ]; then
+	MISC=
+	for u in /sys/class/block/*/uevent; do
+		grep -qx PARTNAME=misc $u && { MISC=/dev/$(sed -n 's/^DEVNAME=//p' $u); break; }
+	done
+	if [ -n "$MISC" ] && [ "$(dd if=$MISC bs=13 count=1 2>/dev/null)" = boot-recovery ]; then
+		log "stale boot-recovery BCB in $MISC: clearing it and rebooting to Android"
+		dd if=/dev/zero of=$MISC bs=2048 count=1 conv=notrunc,fsync 2>/dev/null
+		sync
+		if [ "$(dd if=$MISC bs=13 count=1 2>/dev/null | tr -d '\0')" = "" ]; then
+			log "BCB cleared, clean exit"
+			sleep 1
+			reboot -f
+		fi
+		log "BCB clear did not stick, continuing as a normal harness boot"
+	fi
+fi
 # A kernel started by /kexec-run inherits an armed hypervisor watchdog (bite after
 # a52 kexec timeout, default 120 s). Disable it by the raw CONTROL call (never via /dev/watchdog).
 if [ $KEXECED = 1 ]; then

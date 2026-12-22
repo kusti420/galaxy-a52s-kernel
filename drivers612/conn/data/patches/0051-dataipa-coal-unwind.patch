@@ -1,0 +1,163 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c b/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+index da603401..9e34301b 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+@@ -1471,6 +1471,25 @@ static struct notifier_block ipa3_rmnet_mem_blk = {
+ static atomic_t ipa3_rmnet_mem_blk_users = ATOMIC_INIT(0);
+ #endif
+ 
++/* A default transfer channel that never started still pins the shared
++ * event ring. Reset returns posted buffers before releasing the channel.
++ */
++static int ipa_release_paired_channel(struct ipa3_ep_context *ep)
++{
++	int rc;
++
++	rc = gsi_reset_channel(ep->gsi_chan_hdl);
++	if (rc)
++		return rc;
++	rc = gsi_dealloc_channel(ep->gsi_chan_hdl);
++	if (rc)
++		return rc;
++	dma_free_coherent(ipa3_ctx->pdev, ep->gsi_mem_info.chan_ring_len,
++			  ep->gsi_mem_info.chan_ring_base_vaddr,
++			  ep->gsi_mem_info.chan_ring_base_addr);
++	return 0;
++}
++
+ /**
+  * ipa_setup_sys_pipe() - Setup an IPA GPI pipe and perform
+  * IPA EP configuration
+@@ -1489,6 +1508,7 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 	struct ipa3_ep_context *ep;
+ 	int i, ipa_ep_idx;
+ 	int wan_handle, lan_handle;
++	bool paired_channel = false;
+ 	int wan_coal_ep_id, lan_coal_ep_id;
+ 	int result = -EINVAL;
+ 	struct ipahal_reg_coal_qmap_cfg qmap_cfg;
+@@ -1756,6 +1776,12 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 		goto fail_napi;
+ 	}
+ 
++	paired_channel = (sys_in->client == IPA_CLIENT_APPS_WAN_CONS &&
++			  wan_coal_ep_id != IPA_EP_NOT_ALLOCATED &&
++			  ipa3_ctx->ep[wan_coal_ep_id].valid) ||
++			 (sys_in->client == IPA_CLIENT_APPS_LAN_CONS &&
++			  lan_coal_ep_id != IPA_EP_NOT_ALLOCATED &&
++			  ipa3_ctx->ep[lan_coal_ep_id].valid);
+ 	*clnt_hdl = ipa_ep_idx;
+ 	ep->sys->common_sys = ipa3_ctx->ep[ipa_ep_idx].sys;
+ 
+@@ -1962,10 +1988,22 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 		}
+ 
+ 		if (result) {
+-			IPAERR(
+-				"Failed to setup default %s coalescing pipe\n",
+-				str);
+-			goto fail_repl;
++			int rc;
++
++			/* The coalescing channel is already live. Keep its
++			 * handle published through the last poll and use the
++			 * normal stop/drain path, never the pre-start unwind.
++			 * Drop the setup vote unless teardown inherits it.
++			 */
++			IPAERR("Failed to setup default %s coalescing pipe\n", str);
++			if (!ep->keep_ipa_awake)
++				IPA_ACTIVE_CLIENTS_DEC_EP(ep->client);
++			rc = ipa_teardown_sys_pipe(ipa_ep_idx);
++			if (rc)
++				result = rc;
++			else
++				*clnt_hdl = -1;
++			goto fail_gen;
+ 		}
+ 
+ 		ipa3_default_evict_register();
+@@ -1979,6 +2017,13 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ fail_gen3:
+ 	ipa3_disable_data_path(ipa_ep_idx);
+ fail_repl:
++	if (paired_channel) {
++		cancel_delayed_work_sync(&ep->sys->replenish_rx_work);
++		flush_workqueue(ep->sys->wq);
++		if (ipa_release_paired_channel(ep))
++			goto fail_paired;
++		paired_channel = false;
++	}
+ 	if (IPA_CLIENT_IS_CONS(ep->client) && !ep->sys->common_buff_pool)
+ 		ipa3_cleanup_rx(ep->sys);
+ 
+@@ -1993,6 +2038,8 @@ fail_page_recycle_repl:
+ 		ep->sys->page_recycle_repl = NULL;
+ 	}
+ fail_napi:
++	if (paired_channel && ipa_release_paired_channel(ep))
++		goto fail_paired;
+ 	if (sys_in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) {
+ 		napi_disable(&ep->sys->napi_rx);
+ 		netif_napi_del(&ep->sys->napi_rx);
+@@ -2002,7 +2049,11 @@ fail_napi:
+ 		(IPA_CLIENT_IS_PROD(sys_in->client)))
+ 		netif_napi_del(&ep->sys->napi_tx);
+ fail_gen2:
+-	ipa_pm_deregister(ep->sys->pm_hdl);
++	/* Only the consumer that allocated this queue registered a PM
++	 * client. The paired default pipe borrows the coalescing vote.
++	 */
++	if (ep->sys->freepage_wq)
++		ipa_pm_deregister(ep->sys->pm_hdl);
+ fail_pm:
+ 	if (ep->sys->freepage_wq)
+ 		destroy_workqueue(ep->sys->freepage_wq);
+@@ -2014,8 +2065,13 @@ fail_wq:
+ 	kfree(ep->sys);
+ 	memset(&ipa3_ctx->ep[ipa_ep_idx], 0, sizeof(struct ipa3_ep_context));
+ fail_and_disable_clocks:
+-	IPA_ACTIVE_CLIENTS_DEC_EP(sys_in->client);
+ 	*clnt_hdl = -1;
++	goto fail_vote;
++fail_paired:
++	/* Do not release memory still referenced by GSI. */
++	IPAERR("Failed to release paired channel %d\n", ipa_ep_idx);
++fail_vote:
++	IPA_ACTIVE_CLIENTS_DEC_EP(sys_in->client);
+ fail_gen:
+ 	IPA_STATS_INC_CNT(ipa3_ctx->stats.pipe_setup_fail_cnt);
+ 	return result;
+@@ -7170,7 +7226,10 @@ fail_alloc_channel:
+ 			ep->gsi_mem_info.chan_ring_base_vaddr,
+ 			ep->gsi_mem_info.chan_ring_base_addr);
+ fail_get_gsi_ep_info:
+-	if (ep->gsi_evt_ring_hdl != ~0) {
++	/* A paired transfer ring uses the coalescing context and borrows
++	 * its event ring. Only the owner may release that ring.
++	 */
++	if (user_data == ep->sys && ep->gsi_evt_ring_hdl != ~0) {
+ 		gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
+ 		ep->gsi_evt_ring_hdl = ~0;
+ 	}
+@@ -7191,17 +7250,10 @@ static int ipa_gsi_setup_coal_def_channel(struct ipa_sys_connect_params *in,
+ 	result = ipa_gsi_setup_transfer_ring(ep, ring_size,
+ 		coal_ep->sys, GFP_ATOMIC);
+ 	if (result) {
+-		if (ep->gsi_mem_info.evt_ring_base_vaddr)
+-			dma_free_coherent(ipa3_ctx->pdev,
+-					ep->gsi_mem_info.chan_ring_len,
+-					ep->gsi_mem_info.chan_ring_base_vaddr,
+-					ep->gsi_mem_info.chan_ring_base_addr);
+-		IPAERR("Destroying WAN_COAL_CONS evt_ring");
+-		if (ep->gsi_evt_ring_hdl != ~0) {
+-			gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
+-			ep->gsi_evt_ring_hdl = ~0;
+-		}
+-		IPAERR("Return with err: %d\n", result);
++		/* Transfer allocation unwinds its own DMA. Forget only our
++		 * reference to the still live coalescing event ring.
++		 */
++		ep->gsi_evt_ring_hdl = ~0;
+ 		return result;
+ 	}
+ 	return 0;

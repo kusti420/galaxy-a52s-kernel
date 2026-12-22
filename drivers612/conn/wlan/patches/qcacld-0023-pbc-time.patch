@@ -1,0 +1,37 @@
+--- a/core/mac/src/pe/lim/lim_process_probe_req_frame.c
++++ b/core/mac/src/pe/lim/lim_process_probe_req_frame.c
+@@ -106,13 +106,10 @@
+ {
+ 	tSirWPSPBCSession *pbc, *prev = NULL;
+ 
+-	uint32_t curTime;
+-
+-	curTime =
+-		(uint32_t) (qdf_mc_timer_get_system_ticks() /
+-			    QDF_TICKS_PER_SECOND);
+-
+-	pe_debug("Receive WPS probe reques curTime: %d", curTime);
++	/* Keep the walk time in seconds, independent of the jiffy counter. */
++	uint32_t now = qdf_do_div(qdf_get_monotonic_boottime(), USEC_PER_SEC);
++
++	pe_debug("Receive WPS probe request at %u s", now);
+ 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+ 			   addr, QDF_MAC_ADDR_SIZE);
+ 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_PE, QDF_TRACE_LEVEL_DEBUG,
+@@ -150,14 +147,14 @@
+ 
+ 	pbc->next = pe_session->pAPWPSPBCSession;
+ 	pe_session->pAPWPSPBCSession = pbc;
+-	pbc->timestamp = curTime;
++	pbc->timestamp = now;
+ 
+ 	/* remove entries that have timed out */
+ 	prev = pbc;
+ 	pbc = pbc->next;
+ 
+ 	while (pbc) {
+-		if (curTime > pbc->timestamp + SIR_WPS_PBC_WALK_TIME) {
++		if (now - pbc->timestamp > SIR_WPS_PBC_WALK_TIME) {
+ 			prev->next = NULL;
+ 			lim_remove_timeout_pbc_sessions(mac, pbc);
+ 			break;

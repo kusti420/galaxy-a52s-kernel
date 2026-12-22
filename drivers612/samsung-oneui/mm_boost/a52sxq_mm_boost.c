@@ -17,7 +17,8 @@
  * window) made kswapd's get_scan_count() reclaim file pages only (unless file cache was below
  * 200-500 MB), skipped the anon active-list rebalance at the end of shrink_lruvec(), skipped
  * drain_all_pages() in __alloc_pages_direct_reclaim() and woke the ION rbin pre-reclaim.
- * am_app_launch only fed an in-kernel notifier chain (no 6.12 consumers). All of these are
+ * am_app_launch fed an in-kernel notifier chain that stopped zram writeback during an app launch;
+ * it is passed to fs/proc/task_mmu.c, which does the same. The others are
  * static code inside mm/; the 6.12 GKI runs MGLRU (CONFIG_LRU_GEN_ENABLED=y), where
  * get_scan_count() is not used for kswapd at all, and the only module-reachable knobs are
  * android_vh_* GKI vendor hooks (tune_swappiness, drain_all_pages_bypass, ...), which this module
@@ -46,6 +47,10 @@ enum mem_boost {
 static int mem_boost_mode = NO_BOOST;
 static unsigned long last_mode_change;
 static bool am_app_launch;
+
+/* In the Image; looked up by name so that this module also loads on one without it. */
+void a52_app_launch_set_v1(bool active);
+static typeof(&a52_app_launch_set_v1) app_launch_set;
 
 #define MEM_BOOST_MAX_TIME (5 * HZ) /* 5 sec */
 
@@ -91,8 +96,9 @@ static ssize_t am_app_launch_store(struct kobject *kobj, struct kobj_attribute *
 	err = kstrtoint(buf, 10, &mode);
 	if (err || (mode != 0 && mode != 1))
 		return -EINVAL;
-	/* 5.4 also called an in-kernel notifier chain on 0<->1 changes; nothing listens on 6.12 */
 	WRITE_ONCE(am_app_launch, mode ? true : false);
+	if (app_launch_set)
+		app_launch_set(mode);
 	return count;
 }
 
@@ -148,6 +154,7 @@ static int __init a52_mm_boost_init(void)
 	struct kernfs_node *dir;
 	int i, ret;
 
+	app_launch_set = symbol_get(a52_app_launch_set_v1);
 	mm_kobj_p = find_mm_kobj();
 	if (!mm_kobj_p && kernel_kobj) {
 		mm_kobj_p = kobject_create_and_add("mm", kernel_kobj);
@@ -193,6 +200,11 @@ static void __exit a52_mm_boost_exit(void)
 	for (i = 0; vmscan_attrs[i]; i++)
 		if (files_added & BIT(i))
 			sysfs_remove_file_from_group(mm_kobj_p, vmscan_attrs[i], "vmscan");
+	/* after the files are gone, so that no store can set it again */
+	if (app_launch_set) {
+		app_launch_set(false);
+		symbol_put(a52_app_launch_set_v1);
+	}
 	kobject_put(mm_kobj_p);	/* also frees /sys/kernel/mm if we created it */
 }
 module_init(a52_mm_boost_init);

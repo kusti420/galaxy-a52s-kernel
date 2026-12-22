@@ -1,0 +1,100 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c b/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+index da603401..1a09d249 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+@@ -7374,13 +7374,10 @@ start_poll:
+ }
+ 
+ /**
+- * ipa3_rx_poll() - Poll the WAN rx packets from IPA HW. This
+- * function is exectued in the softirq context
++ * ipa3_rx_poll() - Poll WAN RX completions from IPA hardware.
+  *
+- * if input budget is zero, the driver switches back to
+- * interrupt mode.
+- *
+- * return number of polled packets, on error 0(zero)
++ * The RX-only caller supplies a positive NAPI budget. Return the work
++ * done, or the full budget when NAPI needs to poll again.
+  */
+ int ipa3_rx_poll(u32 clnt_hdl, int weight)
+ {
+@@ -7390,6 +7387,7 @@ int ipa3_rx_poll(u32 clnt_hdl, int weight)
+ 	int cnt = 0;
+ 	int num = 0;
+ 	int remain_aggr_weight;
++	int cost;
+ 	int ipa_ep_idx;
+ 	struct ipa_active_client_logging_info log;
+ 	static struct gsi_chan_xfer_notify notify[IPA_WAN_NAPI_MAX_FRAMES];
+@@ -7414,13 +7412,11 @@ int ipa3_rx_poll(u32 clnt_hdl, int weight)
+ 	trace_ipa3_napi_poll_entry(ep->client);
+ 
+ 	wan_def_sys = ipa3_wan_def_sys(ipa_ep_idx);
+-	remain_aggr_weight = weight / ipa3_ctx->ipa_wan_aggr_pkt_cnt;
+-	if (remain_aggr_weight > IPA_WAN_NAPI_MAX_FRAMES) {
+-		IPAERR("NAPI weight is higher than expected\n");
+-		IPAERR("expected %d got %d\n",
+-			IPA_WAN_NAPI_MAX_FRAMES, remain_aggr_weight);
+-		return -EINVAL;
+-	}
++	/* One completion is indivisible. Charge at most the whole poll
++	 * for it, and never charge an unused rounding remainder as RX.
++	 */
++	cost = max_t(u32, 1, min_t(u32, weight, ipa3_ctx->ipa_wan_aggr_pkt_cnt));
++	remain_aggr_weight = weight / cost;
+ 
+ 	ep->sys->common_sys->napi_sort_page_thrshld_cnt++;
+ start_poll:
+@@ -7434,7 +7430,8 @@ start_poll:
+ 		atomic_set(&ipa3_ctx->transport_pm.eot_activity, 1);
+ 		if (ipa3_ctx->enable_napi_chain) {
+ 			ret = ipa_poll_gsi_n_pkt(ep->sys, notify,
+-				remain_aggr_weight, &num);
++				min(remain_aggr_weight, IPA_WAN_NAPI_MAX_FRAMES),
++				&num);
+ 		} else {
+ 			ret = ipa_poll_gsi_n_pkt(ep->sys, notify,
+ 				1, &num);
+@@ -7445,15 +7442,18 @@ start_poll:
+ 		trace_ipa3_napi_rx_poll_num(ep->client, num);
+ 		ipa3_rx_napi_chain(ep->sys, notify, num);
+ 		remain_aggr_weight -= num;
++		cnt += num * cost;
+ 
+ 		trace_ipa3_napi_rx_poll_cnt(ep->client, ep->sys->len);
+ 		if (ep->sys->len == 0) {
+-			if (remain_aggr_weight == 0)
++			if (cnt == weight)
+ 				cnt--;
+ 			break;
+ 		}
+ 	}
+-	cnt += weight - remain_aggr_weight * ipa3_ctx->ipa_wan_aggr_pkt_cnt;
++	/* No room for another aggregate. Keep ownership for the next poll. */
++	if (!remain_aggr_weight && ep->sys->len)
++		cnt = weight;
+ 	/* call repl_hdlr before napi_reschedule / napi_complete */
+ 	ep->sys->repl_hdlr(ep->sys);
+ 	if (wan_def_sys)
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 7b1779b6..001fef2c 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -7227,10 +7227,14 @@ static void ipa3_wwan_msg_free_cb(void *buff, u32 len, u32 type)
+ 
+ static int ipa3_rmnet_poll(struct napi_struct *napi, int budget)
+ {
+-	int rcvd_pkts = 0;
++	int rcvd_pkts;
++
++	/* RX-only NAPI: a zero budget permits TX completions only. */
++	if (budget <= 0)
++		return 0;
+ 
+ 	rcvd_pkts = ipa3_rx_poll(rmnet_ipa3_ctx->ipa3_to_apps_hdl,
+-					NAPI_WEIGHT);
++					budget);
+ 	IPAWANDBG_LOW("rcvd packets: %d\n", rcvd_pkts);
+ 	return rcvd_pkts;
+ }

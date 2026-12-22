@@ -601,7 +601,10 @@ struct pca9468_platform_data {
  * @timer_work: timer work for charging
  * @timer_id: timer id for timer_work
  * @timer_period: timer period for timer_work
- * @last_update_time: last update time after sleep
+ * @timer_lock: serializes timer operations and suspend handoff
+ * @timer_deadline_ns: boottime expiry of the pending timer
+ * @timer_suspended: defer new arms until resume
+ * @resume_timer: timer pending across suspend
  * @pps_work: pps work for PPS periodic time
  * @pd: phandle for qualcomm PMI usbpd-phy
  * @mains_online: is AC/DC input connected
@@ -663,7 +666,10 @@ struct pca9468_charger {
 	struct delayed_work timer_work;
 	unsigned int		timer_id;
 	unsigned long      	timer_period;
-	unsigned long		last_update_time;
+	spinlock_t		timer_lock;
+	u64			timer_deadline_ns;
+	bool			timer_suspended;
+	bool			resume_timer;
 
 	struct delayed_work	pps_work;
 #ifdef CONFIG_USBPD_PHY_QCOM

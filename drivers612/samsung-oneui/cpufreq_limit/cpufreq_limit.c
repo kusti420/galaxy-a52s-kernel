@@ -13,12 +13,13 @@
  * a52sxq 6.12 port (2026-11-22): Samsung's 5.4 A52s driver (kernel/samsung/sm7325
  * drivers/cpufreq/cpufreq_limit.c, CONFIG_CPU_FREQ_LIMIT=y) as a loadable module, for the stock
  * OneUI vendor (Samsung thermal HAL, libbauthserver fingerprint boost, SSRM, hyper HAL) and
- * input_booster (set_freq_limit(CFLM_TOUCH, ...)). Same nodes, modes, formats and decision logic
+ * input_booster (set_freq_limit(CFLM_TOUCH, ...)). Same nodes, modes and formats
  * as 5.4:
  *   /sys/power/{cpufreq_table 0444, cpufreq_min_limit 0644, cpufreq_max_limit 0644,
  *               over_limit 0644, limit_stat 0644}
  *   /sys/devices/system/cpu/cflm/{info 0444, silver_min_lock 0644, sched_boost_type 0644}
- * Differences, all forced by building it as a module on a GKI kernel:
+ * Differences:
+ *  - derive the userspace ceiling from both current floors, even on direct downshifts.
  *  - power_kobj is not exported: the /sys/power kobject comes from its kernfs node (as
  *    a52sxq_volkey).
  *  - 5.4 got the frequency tables from a hook in qcom-cpufreq-hw (cflm_set_table); here they are
@@ -53,7 +54,6 @@
 
 #define MAX_BUF_SIZE	1024
 #define CFLM_MIN(a, b)(((a) < (b)) ? (a) : (b))
-#define CFLM_MAX(a, b)(((a) > (b)) ? (a) : (b))
 
 /* sched boost type (kernel/sched/walt: include/linux/sched/walt.h) */
 extern int sched_set_boost(int type);
@@ -338,40 +338,14 @@ static void cflm_update_current_freq(void)
 		param.sched_boost_cond = false;
 }
 
-static bool cflm_max_lock_need_restore(void)
+static void cflm_account_over_limit(struct input_info *input, bool active)
 {
-	if ((int)param.over_limit <= 0)
-		return false;
-
-	if (freq_input[CFLM_USERSPACE].min > 0) {
-		if (freq_input[CFLM_USERSPACE].min > (int)param.ltl_max_freq)
-			return false;
+	if (active && !input->last_over_limit_time) {
+		input->last_over_limit_time = ktime_get();
+	} else if (!active && input->last_over_limit_time) {
+		input->time_in_over_limit += ktime_to_ms(ktime_get() - input->last_over_limit_time);
+		input->last_over_limit_time = 0;
 	}
-
-	if (freq_input[CFLM_TOUCH].min > 0) {
-		if (freq_input[CFLM_TOUCH].min > (int)param.ltl_max_freq)
-			return false;
-	}
-
-	return true;
-}
-
-static bool cflm_high_pri_min_lock_required(void)
-{
-	if ((int)param.over_limit <= 0)
-		return false;
-
-	if (freq_input[CFLM_USERSPACE].min > 0) {
-		if (freq_input[CFLM_USERSPACE].min > (int)param.ltl_max_freq)
-			return true;
-	}
-
-	if (freq_input[CFLM_TOUCH].min > 0) {
-		if (freq_input[CFLM_TOUCH].min > (int)param.ltl_max_freq)
-			return true;
-	}
-
-	return false;
 }
 
 static void cflm_set_max3(int type, int s_max, int g_max, int p_max)
@@ -409,9 +383,7 @@ static void cflm_freq_decision(int type, int new_min, int new_max)
 	int g_max = param.g_fmax;
 	int p_min = param.p_fmin;
 	int p_max = param.p_fmax;
-
-	bool need_update_user_max = false;
-	int new_user_max = FREQ_QOS_MAX_DEFAULT_VALUE;
+	int max_type = type;
 
 	pr_debug("%s: input: type(%d), min(%d), max(%d)\n", __func__, type, new_min, new_max);
 
@@ -453,14 +425,6 @@ static void cflm_freq_decision(int type, int new_min, int new_max)
 			new_min = param.ltl_min_freq;
 		}
 
-		if ((type == CFLM_USERSPACE || type == CFLM_TOUCH) &&
-			cflm_high_pri_min_lock_required()) {
-			if (freq_input[CFLM_USERSPACE].max > 0) {
-				need_update_user_max = true;
-				new_user_max = CFLM_MAX((int)param.over_limit, freq_input[CFLM_USERSPACE].max);
-			}
-		}
-
 		/* boost @gold/prime */
 		if (new_min > param.ltl_max_freq) {
 			s_min = param.silver_min_lock;
@@ -478,14 +442,25 @@ static void cflm_freq_decision(int type, int new_min, int new_max)
 	} else if (new_min == LIMIT_RELEASE) {
 		for (cl = 0; cl < NUM_CL; cl++)
 			cflm_qos_update(&min_req[cl][type], FREQ_QOS_MIN_DEFAULT_VALUE);
+	}
 
-		if ((type == CFLM_USERSPACE || type == CFLM_TOUCH) &&
-			cflm_max_lock_need_restore()) {
-			if (freq_input[CFLM_USERSPACE].max > 0) {
-				need_update_user_max = true;
-				new_user_max = freq_input[CFLM_USERSPACE].max;
-			}
-		}
+	/* A lower positive floor can end a boost just as a release can. */
+	if ((type == CFLM_USERSPACE || type == CFLM_TOUCH) &&
+	    (new_min > 0 || new_min == LIMIT_RELEASE) && !new_max &&
+	    (int)param.over_limit > 0 && freq_input[CFLM_USERSPACE].max > 0) {
+		max_type = CFLM_USERSPACE;
+		new_max = freq_input[CFLM_USERSPACE].max;
+	}
+
+	if (max_type == CFLM_USERSPACE && (new_max > 0 || new_max == LIMIT_RELEASE)) {
+		bool eligible = new_max > 0 && new_max <= (int)param.over_limit;
+		bool user = eligible && freq_input[CFLM_USERSPACE].min > (int)param.ltl_max_freq;
+		bool touch = eligible && freq_input[CFLM_TOUCH].min > (int)param.ltl_max_freq;
+
+		cflm_account_over_limit(&freq_input[CFLM_USERSPACE], user);
+		cflm_account_over_limit(&freq_input[CFLM_TOUCH], touch);
+		if (user || touch)
+			new_max = param.over_limit;
 	}
 
 	if (new_max > 0) {
@@ -494,36 +469,13 @@ static void cflm_freq_decision(int type, int new_min, int new_max)
 			new_max = param.big_max_freq;
 		}
 
-		if ((type == CFLM_USERSPACE) && cflm_high_pri_min_lock_required()) {
-			need_update_user_max = true;
-			new_user_max = CFLM_MAX((int)param.over_limit, freq_input[CFLM_USERSPACE].max);
-		}
-
 		cflm_virt_max(new_max, &s_max, &g_max, &p_max);
-		cflm_set_max3(type, s_max, g_max, p_max);
+		pr_debug("%s: max request type %d: %d %d %d\n",
+			 __func__, max_type, s_max, g_max, p_max);
+		cflm_set_max3(max_type, s_max, g_max, p_max);
 	} else if (new_max == LIMIT_RELEASE) {
 		for (cl = 0; cl < NUM_CL; cl++)
-			cflm_qos_update(&max_req[cl][type], FREQ_QOS_MAX_DEFAULT_VALUE);
-	}
-
-	if ((freq_input[type].min <= (int)param.ltl_max_freq || new_user_max != (int)param.over_limit) &&
-		freq_input[type].last_over_limit_time != 0) {
-		freq_input[type].time_in_over_limit += ktime_to_ms(ktime_get() -
-			freq_input[type].last_over_limit_time);
-		freq_input[type].last_over_limit_time = 0;
-	}
-	if (freq_input[type].min > (int)param.ltl_max_freq && new_user_max == (int)param.over_limit &&
-		freq_input[type].last_over_limit_time == 0) {
-		freq_input[type].last_over_limit_time = ktime_get();
-	}
-
-	if (need_update_user_max) {
-		if (new_user_max > param.big_max_freq)
-			new_user_max = param.big_max_freq;
-
-		cflm_virt_max(new_user_max, &s_max, &g_max, &p_max);
-		pr_debug("%s: freq_update_request : new userspace max %d %d %d\n", __func__, s_max, g_max, p_max);
-		cflm_set_max3(CFLM_USERSPACE, s_max, g_max, p_max);
+			cflm_qos_update(&max_req[cl][max_type], FREQ_QOS_MAX_DEFAULT_VALUE);
 	}
 
 	cflm_update_current_freq();
@@ -604,8 +556,8 @@ static ssize_t over_limit_store(struct kobject *kobj, struct kobj_attribute *att
 	mutex_lock(&cflm_mutex);
 	if (param.over_limit != freq) {
 		param.over_limit = freq;
-		if ((int)param.max_limit_val > 0)
-			cflm_freq_decision(CFLM_USERSPACE, 0, param.max_limit_val);
+		if (freq_input[CFLM_USERSPACE].max > 0)
+			cflm_freq_decision(CFLM_USERSPACE, 0, freq_input[CFLM_USERSPACE].max);
 	}
 	mutex_unlock(&cflm_mutex);
 	return n;

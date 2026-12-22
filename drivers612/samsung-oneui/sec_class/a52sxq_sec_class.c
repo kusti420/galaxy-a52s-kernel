@@ -60,6 +60,9 @@
 
 #include "../../../samsung612/modules/sec_core/include/linux/sec_class.h"
 
+/* D13 Image patch (slot-gpio.c, EXPORT_SYMBOL_GPL); declared here until bsp612's slot-gpio.h carries it */
+unsigned int mmc_gpio_get_cd_count(struct mmc_host *host);
+
 enum {
 	SD_HALL_IC, SD_MSM_DWC3, SD_PCIE_WIFI, SD_SDCARD, SD_SDDATA, SD_SDINFO, SD_ABC,
 	SD_ABC_HUB, SD_MISC, SD_NAD, SD_SYSUP, SD_TYPEC_MANAGER, SD_MAX
@@ -458,10 +461,14 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr, ch
 }
 static DEVICE_ATTR_RO(status);
 
-/* STUB: 5.4 mmc_host->card_detect_cnt (Samsung slot-gpio CD irq counter) has no 6.12 source */
 static ssize_t cd_cnt_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "%u\n", 0U);
+	struct mmc_card *card;
+	struct mmc_host *host = sd_get(&card);
+	unsigned int count = host ? mmc_gpio_get_cd_count(host) : 0;
+
+	sd_put(host, card);
+	return sysfs_emit(buf, "%u\n", count);
 }
 static DEVICE_ATTR_RO(cd_cnt);
 

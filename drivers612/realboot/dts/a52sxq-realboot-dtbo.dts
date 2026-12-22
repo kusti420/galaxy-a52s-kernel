@@ -29,3 +29,8 @@
 &soc {
 	a52sxq,realboot = "@MARKER@";
 };
+
+/* The Samsung input framework reads this from the STM controller during probe. */
+&tsp_stm {
+	support_dex_mode;
+};

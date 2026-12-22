@@ -1,0 +1,39 @@
+--- a/hal/wifi3.0/hal_srng.c
++++ b/hal/wifi3.0/hal_srng.c
+@@ -908,4 +908,7 @@
+ 	hal->reg_write_wq =
+ 		qdf_alloc_high_prior_ordered_workqueue("hal_register_write_wq");
++	if (!hal->reg_write_wq)
++		return QDF_STATUS_E_NOMEM;
++
+ 	qdf_create_work(0, &hal->reg_write_work, hal_reg_write_work, hal);
+ 	hal->reg_write_queue = qdf_mem_malloc(HAL_REG_WRITE_QUEUE_LEN *
+@@ -913,5 +916,5 @@
+ 	if (!hal->reg_write_queue) {
+ 		hal_err("unable to allocate memory");
+-		QDF_BUG(0);
++		qdf_destroy_workqueue(0, hal->reg_write_wq);
+ 		return QDF_STATUS_E_NOMEM;
+ 	}
+@@ -1115,4 +1118,10 @@
+ 	}
+ 
++	qdf_atomic_init(&hal->active_work_cnt);
++	if (QDF_IS_STATUS_ERROR(hal_delayed_reg_write_init(hal))) {
++		qdf_mem_free(hal->ops);
++		goto fail3;
++	}
++
+ 	hal_target_based_configure(hal);
+ 
+@@ -1121,9 +1130,7 @@
+ 	qdf_minidump_log(hal, sizeof(*hal), "hal_soc");
+ 
+-	qdf_atomic_init(&hal->active_work_cnt);
+-	hal_delayed_reg_write_init(hal);
+-
+ 	return (void *)hal;
+ fail3:
++	qdf_spinlock_destroy(&hal->register_access_lock);
+ 	qdf_mem_free_consistent(qdf_dev, qdf_dev->dev,
+ 				sizeof(*hal->shadow_wrptr_mem_vaddr) *

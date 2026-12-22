@@ -1,0 +1,181 @@
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index 69d77b1c..a7b946a0 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -1247,6 +1247,7 @@ struct rmnet_powersave_work {
+ 	void *port;
+ 	u64 old_rx_pkts;
+ 	u64 old_tx_pkts;
++	bool wda_entry_unconfirmed;
+ };
+ 
+ void qmi_rmnet_ps_on_notify(void *port)
+@@ -1301,8 +1302,8 @@ done:
+ }
+ EXPORT_SYMBOL(qmi_rmnet_ps_ind_deregister);
+ 
+-int qmi_rmnet_set_powersave_mode(void *port, uint8_t enable, u8 num_bearers,
+-				 u8 *bearer_id)
++static int qmi_rmnet_wda_ps(void *port, u8 enable, u8 num_bearers,
++			    u8 *bearer_id, bool *unconfirmed)
+ {
+ 	int rc = -EINVAL;
+ 	struct qmi_info *qmi = (struct qmi_info *)rmnet_get_qmi_pt(port);
+@@ -1311,7 +1312,7 @@ int qmi_rmnet_set_powersave_mode(void *port, uint8_t enable, u8 num_bearers,
+ 		return rc;
+ 
+ 	rc = wda_set_powersave_mode(qmi->wda_client, enable, num_bearers,
+-				    bearer_id);
++				    bearer_id, unconfirmed);
+ 	if (rc < 0) {
+ 		pr_err("%s() failed set powersave mode[%u], err=%d\n",
+ 			__func__, enable, rc);
+@@ -1320,6 +1321,12 @@ int qmi_rmnet_set_powersave_mode(void *port, uint8_t enable, u8 num_bearers,
+ 
+ 	return 0;
+ }
++
++int qmi_rmnet_set_powersave_mode(void *port, uint8_t enable, u8 num_bearers,
++				 u8 *bearer_id)
++{
++	return qmi_rmnet_wda_ps(port, enable, num_bearers, bearer_id, NULL);
++}
+ EXPORT_SYMBOL(qmi_rmnet_set_powersave_mode);
+ 
+ /*
+@@ -1422,6 +1429,27 @@ static void qmi_rmnet_ps_refresh(struct qmi_info *qmi, struct rmnet_port *port)
+ 	rcu_read_unlock();
+ }
+ 
++/* A missed WDA entry response does not tell us the modem stayed awake.
++ * Reconcile on the ordered worker, even under sustained traffic. Retain
++ * the request across failed exits and suspend cancellation. No PS-on
++ * notification was sent for this entry, so do not emit a PS-off either.
++ */
++static bool qmi_rmnet_ps_reconcile(struct rmnet_powersave_work *pw,
++				   struct qmi_info *qmi)
++{
++	if (!pw->wda_entry_unconfirmed)
++		return false;
++
++	qmi->ps_ignore_grant = false;
++	if (!qmi_rmnet_set_powersave_mode(pw->port, 0, 0, NULL)) {
++		pw->wda_entry_unconfirmed = false;
++		qmi->ps_enabled = false;
++		qmi_rmnet_ps_refresh(qmi, pw->port);
++	}
++
++	return true;
++}
++
+ static void qmi_rmnet_check_stats(struct work_struct *work)
+ {
+ 	struct rmnet_powersave_work *real_work;
+@@ -1451,6 +1479,9 @@ static void qmi_rmnet_check_stats(struct work_struct *work)
+ 	dl_msg_active = qmi->dl_msg_active;
+ 	qmi->dl_msg_active = false;
+ 
++	if (qmi_rmnet_ps_reconcile(real_work, qmi))
++		goto end;
++
+ 	if (qmi->ps_enabled) {
+ 
+ 		/* Ready to accept grant */
+@@ -1481,8 +1512,8 @@ static void qmi_rmnet_check_stats(struct work_struct *work)
+ 			goto end;
+ 
+ 		/* Deregister to suppress QMI DFC and DL marker */
+-		if (qmi_rmnet_set_powersave_mode(real_work->port, 1,
+-						 0, NULL) < 0)
++		if (qmi_rmnet_wda_ps(real_work->port, 1, 0, NULL,
++				     &real_work->wda_entry_unconfirmed) < 0)
+ 			goto end;
+ 
+ 		qmi->ps_enabled = true;
+@@ -1536,6 +1567,9 @@ static void qmi_rmnet_check_stats_2(struct work_struct *work)
+ 	real_work->old_rx_pkts = rx;
+ 	real_work->old_tx_pkts = tx;
+ 
++	if (qmi_rmnet_ps_reconcile(real_work, qmi))
++		goto end;
++
+ 	if (qmi->ps_enabled) {
+ 
+ 		/* Ready to accept grant */
+@@ -1572,12 +1606,14 @@ static void qmi_rmnet_check_stats_2(struct work_struct *work)
+ 		if (dfc_qmap)
+ 			rc = dfc_qmap_set_powersave(1, num_bearers, ps_bearer_id);
+ 		else
+-			rc = qmi_rmnet_set_powersave_mode(real_work->port, 1,
+-							  num_bearers, ps_bearer_id);
++			rc = qmi_rmnet_wda_ps(real_work->port, 1, num_bearers,
++						     ps_bearer_id,
++						     &real_work->wda_entry_unconfirmed);
+ 		if (rc) {
+ 			qmi->ps_enabled = false;
+ 			qmi->ps_ignore_grant = false;
+-			qmi_rmnet_ps_refresh(qmi, real_work->port);
++			if (!real_work->wda_entry_unconfirmed)
++				qmi_rmnet_ps_refresh(qmi, real_work->port);
+ 			goto end;
+ 		}
+ 
+diff --git a/core/qmi_rmnet_i.h b/core/qmi_rmnet_i.h
+index eea96800..36ebf771 100644
+--- a/core/qmi_rmnet_i.h
++++ b/core/qmi_rmnet_i.h
+@@ -280,7 +280,7 @@ int
+ wda_qmi_client_init(void *port, struct svc_info *psvc, struct qmi_info *qmi);
+ void wda_qmi_client_exit(void *wda_data);
+ int wda_set_powersave_mode(void *wda_data, u8 enable, u8 num_bearers,
+-			   u8 *bearer_id);
++			   u8 *bearer_id, bool *unconfirmed);
+ void qmi_rmnet_flush_ps_wq(void);
+ void wda_qmi_client_release(void *wda_data);
+ int dfc_qmap_set_powersave(u8 enable, u8 num_bearers, u8 *bearer_id);
+@@ -296,7 +296,7 @@ static inline void wda_qmi_client_exit(void *wda_data)
+ }
+ 
+ static inline int wda_set_powersave_mode(void *wda_data, u8 enable,
+-					 u8 num_bearers, u8 *bearer_id)
++					 u8 num_bearers, u8 *bearer_id, bool *unconfirmed)
+ {
+ 	return -EINVAL;
+ }
+diff --git a/core/wda_qmi.c b/core/wda_qmi.c
+index 50989e6a..aa07e681 100644
+--- a/core/wda_qmi.c
++++ b/core/wda_qmi.c
+@@ -289,7 +289,7 @@ static struct qmi_elem_info wda_set_powersave_mode_resp_msg_v01_ei[] = {
+ };
+ 
+ static int wda_set_powersave_mode_req(void *wda_data, uint8_t enable,
+-				      u8 num_bearers, u8 *bearer_id)
++				      u8 num_bearers, u8 *bearer_id, bool *unconfirmed)
+ {
+ 	struct wda_qmi_data *data = (struct wda_qmi_data *)wda_data;
+ 	struct wda_set_powersave_mode_resp_msg_v01 *resp;
+@@ -346,6 +346,9 @@ static int wda_set_powersave_mode_req(void *wda_data, uint8_t enable,
+ 
+ 	ret = qmi_txn_wait(&txn, WDA_TIMEOUT_JF);
+ 	if (ret < 0) {
++		/* The modem may already have applied this request. */
++		if (enable && unconfirmed)
++			*unconfirmed = true;
+ 		pr_err("%s() Response waiting failed, err: %d\n",
+ 			__func__, ret);
+ 	} else if (resp->resp.result != QMI_RESULT_SUCCESS_V01) {
+@@ -567,11 +570,11 @@ void wda_qmi_client_exit(void *wda_data)
+ }
+ 
+ int wda_set_powersave_mode(void *wda_data, uint8_t enable, u8 num_bearers,
+-			   u8 *bearer_id)
++			   u8 *bearer_id, bool *unconfirmed)
+ {
+ 	trace_wda_set_powersave_mode(enable);
+ 	return wda_set_powersave_mode_req(wda_data, enable, num_bearers,
+-					  bearer_id);
++					  bearer_id, unconfirmed);
+ }
+ 
+ void wda_qmi_client_release(void *wda_data)

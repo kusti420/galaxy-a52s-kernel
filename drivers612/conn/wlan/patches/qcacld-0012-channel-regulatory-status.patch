@@ -1,0 +1,22 @@
+--- a/core/hdd/src/wlan_hdd_hostapd.c
++++ b/core/hdd/src/wlan_hdd_hostapd.c
+@@ -5474,6 +5474,7 @@
+ 	struct hdd_cache_channels *cache_chann;
+ 	struct wiphy *wiphy;
+ 	int freq, status;
++	QDF_STATUS reg_status;
+ 	int i;
+ 	struct ieee80211_channel *wiphy_channel = NULL;
+ 
+@@ -5523,8 +5524,10 @@
+ 
+ 	qdf_mutex_release(&hdd_ctx->cache_channel_lock);
+ 
+-	ucfg_reg_restore_cached_channels(hdd_ctx->pdev);
++	reg_status = ucfg_reg_restore_cached_channels(hdd_ctx->pdev);
+ 	status = sme_update_channel_list(hdd_ctx->mac_handle);
++	if (QDF_IS_STATUS_ERROR(reg_status))
++		status = reg_status;
+ 	if (status)
+ 		hdd_err("Can't Restore channel list");
+ 	else

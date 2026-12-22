@@ -61,9 +61,9 @@ static void fled_set_disable_push_event(int event_type)
 	sm5714_charger_oper_push_event(event_type, 0);
 }
 
-static void fled_set_mode(struct sm5714_fled_data *fled, u8 mode)
+static int fled_set_mode(struct sm5714_fled_data *fled, u8 mode)
 {
-	sm5714_update_reg(fled->i2c, SM5714_CHG_REG_FLEDCNTL1, (mode << 0), (0x3 << 0));
+	return sm5714_update_reg(fled->i2c, SM5714_CHG_REG_FLEDCNTL1, mode, 0x3);
 }
 
 static void fled_set_fled_current(struct sm5714_fled_data *fled, u8 offset)
@@ -118,6 +118,30 @@ static void fled_print_reg(struct sm5714_fled_data *fled)
  * (repeated TORCH/FLASH calls only set levels) and released together by OFF/remove.
  */
 static bool fled_gpio_held;
+/*
+ * Singleton SM5714, serialized by fled_mutex. en_* tracks boost ownership,
+ * not proof that the mode register accepted the last command.
+ */
+static bool fled_mode_unknown;
+static bool fled_camera_armed;
+
+/*
+ * MUIC and PD each latch separate torch and flash requests. Camera
+ * prepare and factory flash share the flash request until close.
+ */
+static bool fled_torch_vbus;
+static bool fled_flash_vbus;
+
+static void fled_set_vbus_event(u8 mode, bool enable)
+{
+	bool *active = mode == FLED_MODE_TORCH ? &fled_torch_vbus : &fled_flash_vbus;
+
+	if (*active == enable)
+		return;
+	muic_check_fled_state(enable, mode);
+	sm5714_usbpd_check_fled_state(enable, mode);
+	*active = enable;
+}
 
 static int fled_gpio_claim(struct sm5714_fled_data *fled)
 {
@@ -137,8 +161,14 @@ static int fled_gpio_claim(struct sm5714_fled_data *fled)
 		gpio_free(fen);
 		return ret;
 	}
-	gpio_direction_output(fen, 0);
-	gpio_direction_output(men, 0);
+	ret = gpio_direction_output(fen, 0);
+	if (!ret)
+		ret = gpio_direction_output(men, 0);
+	if (ret) {
+		gpio_free(men);
+		gpio_free(fen);
+		return ret;
+	}
 	fled_gpio_held = true;
 	return 0;
 }
@@ -170,75 +200,122 @@ static void fled_log_fire(struct sm5714_fled_data *fled)
 		fled->pdata->led.en_mled, fled->torch_on_cnt);
 }
 
+static void fled_hold_vbus(struct sm5714_fled_data *fled, u8 mode)
+{
+	if (mode == FLED_MODE_FLASH ? fled_flash_vbus : fled_torch_vbus)
+		return;
+	sm5714_fled_check_vbus(fled);
+	fled_set_vbus_event(mode, true);
+}
+
+/*
+ * Caller holds fled_mutex. GPIO shutdown is independent of the I2C bus.
+ * Keep the boost reservations until OFF is confirmed, even if a mode
+ * write failed after the controller may already have accepted it.
+ */
+static int fled_confirm_off(struct sm5714_fled_data *fled, u8 next_vote)
+{
+	int ret;
+	u8 mode;
+
+	fled_gpio_release(fled);
+	fled->pdata->led.used_gpio_ctrl = false;
+	fled_mode_unknown = true;
+	ret = fled_set_mode(fled, FLED_MODE_OFF);
+	if (ret < 0)
+		return ret;
+	ret = sm5714_read_reg(fled->i2c, SM5714_CHG_REG_FLEDCNTL1, &mode);
+	if (ret < 0)
+		return ret;
+	if ((mode & 0x3) != FLED_MODE_OFF)
+		return -EIO;
+	fled_mode_unknown = false;
+	fled_camera_armed = false;
+	fled->pdata->led.sysfs_input_data = 0;
+
+	/*
+	 * Neither MUIC nor PD may see an empty vote set during handoff.
+	 * Commit the new vote only after OFF readback succeeds, before
+	 * dropping the old one. Keep charger boost events exclusive.
+	 */
+	if (next_vote != FLED_MODE_OFF)
+		fled_hold_vbus(fled, next_vote);
+
+	if (fled->pdata->led.en_mled) {
+		fled->torch_on_cnt--;
+		if (fled->torch_on_cnt == 0) {
+			fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_TORCH);
+			if (next_vote != FLED_MODE_TORCH)
+				fled_set_vbus_event(FLED_MODE_TORCH, false);
+		}
+		fled->pdata->led.en_mled = false;
+	}
+
+	if (fled->pdata->led.en_fled) {
+		fled->flash_on_cnt--;
+		if (fled->flash_on_cnt == 0) {
+			fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_FLASH);
+			if (!fled->flash_prepare_cnt && next_vote != FLED_MODE_FLASH)
+				fled_set_vbus_event(FLED_MODE_FLASH, false);
+		}
+		fled->pdata->led.en_fled = false;
+	}
+	return 0;
+}
+
 static int sm5714_fled_control(u8 fled_mode)
 {
 	struct sm5714_fled_data *fled = g_sm5714_fled;
+	int ret;
 
-	if (g_sm5714_fled == NULL) {
-		pr_err("sm5714-fled: %s: not probe fled yet\n", __func__);
+	if (!fled)
 		return -ENXIO;
-	}
 
-	if (fled_mode == FLED_MODE_FLASH) {
-		if (fled_gpio_claim(fled) < 0) {
-			fled_set_mode(fled, fled_mode);
+	if (fled_mode == FLED_MODE_FLASH || fled_mode == FLED_MODE_TORCH) {
+		bool external = !fled_gpio_claim(fled);
+
+		ret = fled_set_mode(fled, external ? FLED_MODE_EXTERNAL : fled_mode);
+		fled_mode_unknown = ret < 0;
+		if (ret < 0) {
+			fled_gpio_release(fled);
 			fled->pdata->led.used_gpio_ctrl = false;
-		} else {
-			fled_set_mode(fled,  FLED_MODE_EXTERNAL);
-			gpio_set_value(fled->pdata->led.fen_pin, 1);
-			gpio_set_value(fled->pdata->led.men_pin, 0);
-			fled->pdata->led.used_gpio_ctrl = true;
+			return ret;
 		}
-		pr_info("sm5714-fled: %s: Flash mode & used gpio(%d).\n", __func__, fled->pdata->led.used_gpio_ctrl);
-		fled_log_fire(fled);
+		if (external) {
+			bool flash = fled_mode == FLED_MODE_FLASH;
 
-	} else if (fled_mode == FLED_MODE_TORCH) {
-		if (fled_gpio_claim(fled) < 0) {
-			fled_set_mode(fled, fled_mode);
-			fled->pdata->led.used_gpio_ctrl = false;
-		} else {
-			fled_set_mode(fled, FLED_MODE_EXTERNAL);
-			gpio_set_value(fled->pdata->led.men_pin, 1);
-			gpio_set_value(fled->pdata->led.fen_pin, 0);
-			fled->pdata->led.used_gpio_ctrl = true;
+			gpio_set_value(flash ? fled->pdata->led.men_pin :
+				       fled->pdata->led.fen_pin, 0);
+			gpio_set_value(flash ? fled->pdata->led.fen_pin :
+				       fled->pdata->led.men_pin, 1);
 		}
-		pr_info("sm5714-fled: %s: Torch mode & used gpio(%d).\n", __func__, fled->pdata->led.used_gpio_ctrl);
-
+		fled->pdata->led.used_gpio_ctrl = external;
+		if (fled_mode == FLED_MODE_FLASH)
+			fled_log_fire(fled);
 	} else if (fled_mode == FLED_MODE_OFF) {
-		pr_info("sm5714-fled: %s: off mode & used gpio = %d mled=%d en_fled=%d.\n",
-			__func__, fled->pdata->led.used_gpio_ctrl, fled->pdata->led.en_mled, fled->pdata->led.en_fled);
-
-		fled_set_mode(fled, fled_mode);
-
-		fled_gpio_release(fled);
-		fled->pdata->led.used_gpio_ctrl = false;
-
-		if (fled->pdata->led.en_mled == true) {
-			fled->torch_on_cnt--;
-			if (fled->torch_on_cnt == 0) {
-				fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_TORCH);
-				if (fled->flash_prepare_cnt == 0) {
-					muic_check_fled_state(0, FLED_MODE_TORCH);
-					sm5714_usbpd_check_fled_state(0, FLED_MODE_TORCH);
-				}
-			}
-			fled->pdata->led.en_mled = false;
-		}
-
-		if (fled->pdata->led.en_fled == true) {
-			fled->flash_on_cnt--;
-			if (fled->flash_on_cnt == 0) {
-				fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_FLASH);
-				/* flash case, only vbus control, in prepare_flash & close_flash function  */
-
-			}
-			fled->pdata->led.en_fled = false;
-		}
+		return fled_confirm_off(fled, FLED_MODE_OFF);
 	} else {
 		pr_err("sm5714-fled: %s: fen_pin : %d, men_pin : %d, FLED_MODE = %d\n", __func__,  fled->pdata->led.fen_pin, fled->pdata->led.men_pin, fled_mode);
 		return -EINVAL;
 	}
 
+	return 0;
+}
+
+/*
+ * Switching boost owners requires confirmed OFF. Keep camera prepare
+ * separate, and never request an unsupported OTG + TORCH + FLASH.
+ */
+static int fled_before_fire(struct sm5714_fled_data *fled, u8 mode, bool sysfs)
+{
+	bool flash = mode == FLED_MODE_FLASH;
+	bool transfer = sysfs || fled_torch_vbus || fled_flash_vbus;
+
+	if (fled_mode_unknown ||
+	    (flash ? fled->pdata->led.en_mled : fled->pdata->led.en_fled))
+		return fled_confirm_off(fled, transfer ? mode : FLED_MODE_OFF);
+	if (sysfs)
+		fled_hold_vbus(fled, mode);
 	return 0;
 }
 
@@ -257,7 +334,10 @@ static int sm5714_fled_torch_on(u8 brightness)
 
 	fled_set_mled_current(fled, brightness);
 
-	if (fled->pdata->led.en_mled == false) {
+	/* Parsing a future frame must not disarm the current exposure. */
+	if (!fled_mode_unknown && !fled->pdata->led.en_fled &&
+	    !fled->pdata->led.en_mled) {
+		fled_camera_armed = true;
 		if (fled->torch_on_cnt == 0) {
 			fled_set_enable_push_event(SM5714_CHARGER_OP_EVENT_TORCH);
 		}
@@ -288,7 +368,10 @@ static int sm5714_fled_flash_on(u8 brightness)
 
 	fled_set_fled_current(fled, brightness);
 
-	if (fled->pdata->led.en_fled == false) {
+	/* Parsing a future frame must not disarm the current exposure. */
+	if (!fled_mode_unknown && !fled->pdata->led.en_mled &&
+	    !fled->pdata->led.en_fled) {
+		fled_camera_armed = true;
 		if (fled->flash_on_cnt == 0) {
 			fled_set_enable_push_event(SM5714_CHARGER_OP_EVENT_FLASH);
 		}
@@ -316,17 +399,15 @@ static int sm5714_fled_prepare_flash(void)
 	}
 
 
-	if (fled->pdata->led.pre_fled == true) {
-		pr_info("sm5714-fled: %s: already prepared\n", __func__);
+	mutex_lock(&fled->fled_mutex);
+	if (fled->pdata->led.pre_fled) {
+		mutex_unlock(&fled->fled_mutex);
 		return 0;
 	}
 
-	mutex_lock(&fled->fled_mutex);
-
 	if (fled->flash_prepare_cnt == 0) {
 		sm5714_fled_check_vbus(fled);
-		muic_check_fled_state(1, FLED_MODE_FLASH);
-		sm5714_usbpd_check_fled_state(1, FLED_MODE_FLASH);
+		fled_set_vbus_event(FLED_MODE_FLASH, true);
 	}
 	fled_set_fled_current(fled, fled->pdata->led.flash_brightness);
 	fled_set_mled_current(fled, fled->pdata->led.torch_brightness);
@@ -344,37 +425,25 @@ static int sm5714_fled_prepare_flash(void)
 static int sm5714_fled_close_flash(void)
 {
 	struct sm5714_fled_data *fled = g_sm5714_fled;
+	int ret = 0;
 
-	pr_info("sm5714-fled: %s: start.\n", __func__);
-
-	if (fled == NULL) {
-		pr_err("sm5714-fled: %s: not probe fled yet\n", __func__);
+	if (!fled)
 		return -ENXIO;
-	}
-
-	if (fled->pdata->led.pre_fled == false) {
-		pr_info("sm5714-fled: %s: already closed\n", __func__);
-		return 0;
-	}
 
 	mutex_lock(&fled->fled_mutex);
+	if (!fled->pdata->led.pre_fled && !fled_camera_armed && !fled_mode_unknown)
+		goto out;
 
-	fled_set_mode(fled, FLED_MODE_OFF);
-	fled->flash_prepare_cnt--;
+	ret = sm5714_fled_control(FLED_MODE_OFF);
+	if (ret < 0 || !fled->pdata->led.pre_fled)
+		goto out;
 
-	if (fled->flash_prepare_cnt == 0) {
-		fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_TORCH);
-		fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_FLASH);
-		muic_check_fled_state(0, FLED_MODE_FLASH);
-		sm5714_usbpd_check_fled_state(0, FLED_MODE_FLASH);
-	}
+	if (--fled->flash_prepare_cnt == 0)
+		fled_set_vbus_event(FLED_MODE_FLASH, false);
 	fled->pdata->led.pre_fled = false;
-
+out:
 	mutex_unlock(&fled->fled_mutex);
-
-	pr_info("sm5714-fled: %s: done.\n", __func__);
-
-	return 0;
+	return ret;
 }
 
 /**
@@ -466,8 +535,12 @@ int32_t sm5714_fled_mode_ctrl(int state, uint32_t brightness)
 		if((flash_data & 0xF000) >> 12 == FLED_MODE_FLASH){
 			/* fire (cam_flash_high at the request's EOF): see fled_arm_event() */
 			mutex_lock(&fled->fled_mutex);
-			fled_arm_event(fled, true);
-			ret = sm5714_fled_control(FLED_MODE_FLASH);
+			ret = fled_before_fire(fled, FLED_MODE_FLASH, false);
+			if (!ret) {
+				fled_camera_armed = true;
+				fled_arm_event(fled, true);
+				ret = sm5714_fled_control(FLED_MODE_FLASH);
+			}
 			mutex_unlock(&fled->fled_mutex);
 		}
 		else {
@@ -499,8 +572,12 @@ int32_t sm5714_fled_mode_ctrl(int state, uint32_t brightness)
 		if((flash_data & 0xF000) >> 12 == FLED_MODE_TORCH) {
 			/* fire (cam_flash_low at the request's EOF) */
 			mutex_lock(&fled->fled_mutex);
-			fled_arm_event(fled, false);
-			ret = sm5714_fled_control(FLED_MODE_TORCH);
+			ret = fled_before_fire(fled, FLED_MODE_TORCH, false);
+			if (!ret) {
+				fled_camera_armed = true;
+				fled_arm_event(fled, false);
+				ret = sm5714_fled_control(FLED_MODE_TORCH);
+			}
 			mutex_unlock(&fled->fled_mutex);
 		} else {
 			/* FlashLight Mode TORCH */
@@ -557,7 +634,7 @@ EXPORT_SYMBOL_GPL(sm5714_fled_mode_ctrl);
 ssize_t sm5714_store(const char *buf)
 {
 	u32 store_value;
-	int ret;
+	int ret = 0;
 	struct sm5714_fled_data *fled = g_sm5714_fled;
 
 	if (g_sm5714_fled == NULL) {
@@ -569,34 +646,34 @@ ssize_t sm5714_store(const char *buf)
 		return -ENXIO;
 	}
 
-	fled->pdata->led.sysfs_input_data = store_value;
-
 	dev_info(fled->dev, "%s: value=%d\n", __func__, store_value);
 
 	mutex_lock(&fled->fled_mutex);
 
-	if (store_value == 0) { /* 0: Torch or Flash OFF */
-		if (fled->pdata->led.en_mled == false && fled->pdata->led.en_fled == false) {
+	if (store_value == 200 || store_value == 1 || store_value == 100 ||
+	    (store_value >= 1001 && store_value <= 1010)) {
+		ret = fled_before_fire(fled, store_value == 200 ?
+				       FLED_MODE_FLASH : FLED_MODE_TORCH, true);
+		if (ret)
 			goto out_p;
-		}
-		sm5714_fled_control(FLED_MODE_OFF);
+	}
+
+	if (store_value == 0) { /* 0: Torch or Flash OFF */
+		ret = sm5714_fled_control(FLED_MODE_OFF);
 
 	} else if (store_value == 200) { /* 200 : Flash ON */
 		fled_set_fled_current(fled, fled->pdata->led.factory_current); /* Set fled = 300mA */
 
-		if (fled->pdata->led.en_fled == true) {
+		if (fled->pdata->led.en_fled) {
+			ret = sm5714_fled_control(FLED_MODE_FLASH);
 			goto out_p;
 		}
 		if (fled->flash_on_cnt == 0) {
-			sm5714_fled_check_vbus(fled);
-			muic_check_fled_state(1, FLED_MODE_FLASH);
-			sm5714_usbpd_check_fled_state(1, FLED_MODE_FLASH);
 			fled_set_enable_push_event(SM5714_CHARGER_OP_EVENT_FLASH);
 		}
-		sm5714_fled_control(FLED_MODE_FLASH);
-
 		fled->pdata->led.en_fled = true;
 		fled->flash_on_cnt++;
+		ret = sm5714_fled_control(FLED_MODE_FLASH);
 
 	} else { /* 1, 100, 1001~1010, : Torch ON */
 		/* Main Torch on */
@@ -618,31 +695,31 @@ ssize_t sm5714_store(const char *buf)
 		}
 		dev_info(fled->dev, "%s: en_mled=%d, torch_on_cnt = %d \n", __func__, fled->pdata->led.en_mled, fled->torch_on_cnt);
 
-		if (fled->pdata->led.en_mled == true) {
+		if (fled->pdata->led.en_mled) {
+			ret = sm5714_fled_control(FLED_MODE_TORCH);
 			goto out_p;
 		}
 
 		if (fled->torch_on_cnt == 0) {
-			sm5714_fled_check_vbus(fled);
-			muic_check_fled_state(1, FLED_MODE_TORCH);
-			sm5714_usbpd_check_fled_state(1, FLED_MODE_TORCH);
 			fled_set_enable_push_event(SM5714_CHARGER_OP_EVENT_TORCH);
 		}
-		sm5714_fled_control(FLED_MODE_TORCH);
-
 		fled->pdata->led.en_mled = true;
 		fled->torch_on_cnt++;
+		ret = sm5714_fled_control(FLED_MODE_TORCH);
 	}
 
 out_p:
+	if (!ret)
+		fled->pdata->led.sysfs_input_data = store_value;
 	mutex_unlock(&fled->fled_mutex);
 
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL(sm5714_store);
 
 ssize_t sm5714_show(char *buf)
 {
+	ssize_t ret;
 	struct sm5714_fled_data *fled = g_sm5714_fled;
 
 	if (g_sm5714_fled == NULL) {
@@ -650,7 +727,11 @@ ssize_t sm5714_show(char *buf)
 		return -ENODEV;
 	}
 
-	return sprintf(buf, "%d\n", fled->pdata->led.sysfs_input_data);
+	mutex_lock(&fled->fled_mutex);
+	ret = fled_mode_unknown ? -EIO :
+		sprintf(buf, "%d\n", fled->pdata->led.sysfs_input_data);
+	mutex_unlock(&fled->fled_mutex);
+	return ret;
 }
 EXPORT_SYMBOL(sm5714_show);
 
@@ -722,7 +803,12 @@ static int sm5714_fled_parse_dt(struct device *dev, struct sm5714_fled_platform_
 
 static void sm5714_fled_init(struct sm5714_fled_data *fled)
 {
-	fled_set_mode(fled, FLED_MODE_OFF);
+	fled_torch_vbus = false;
+	fled_flash_vbus = false;
+	fled_camera_armed = false;
+	fled_mode_unknown = fled_set_mode(fled, FLED_MODE_OFF) < 0;
+	if (fled_mode_unknown)
+		dev_err(fled->dev, "initial flash OFF failed\n");
 	fled->pdata->led.en_mled = 0;
 	fled->pdata->led.en_fled = 0;
 	fled->pdata->led.pre_fled = 0;
@@ -787,13 +873,14 @@ static void sm5714_fled_remove(struct platform_device *pdev)
 		return;
 	mutex_lock(&fled->fled_mutex);
 	g_sm5714_fled = NULL;
-	fled_set_mode(fled, FLED_MODE_OFF);
+	if (fled_set_mode(fled, FLED_MODE_OFF) < 0)
+		dev_err(fled->dev, "flash OFF failed during removal\n");
 	fled_gpio_release(fled);
 	fled->pdata->led.used_gpio_ctrl = false;
 	/* hand the charger its normal operation mode back (torch/flash boost events) */
-	if (fled->torch_on_cnt || fled->flash_prepare_cnt)
+	if (fled->torch_on_cnt)
 		fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_TORCH);
-	if (fled->flash_on_cnt || fled->flash_prepare_cnt)
+	if (fled->flash_on_cnt)
 		fled_set_disable_push_event(SM5714_CHARGER_OP_EVENT_FLASH);
 	mutex_unlock(&fled->fled_mutex);
 

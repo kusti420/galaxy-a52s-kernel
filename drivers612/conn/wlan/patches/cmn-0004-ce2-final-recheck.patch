@@ -1,0 +1,11 @@
+--- a/hif/src/ce/ce_service_srng.c
++++ b/hif/src/ce/ce_service_srng.c
+@@ -398,7 +398,7 @@
+ 	struct CE_ring_state *status_ring = CE_state->status_ring;
+ 
+ 	return hal_srng_dst_num_valid(scn->hal_soc,
+-				status_ring->srng_ctx, false);
++				status_ring->srng_ctx, CE_state->id == 2);
+ }
+ 
+ /*

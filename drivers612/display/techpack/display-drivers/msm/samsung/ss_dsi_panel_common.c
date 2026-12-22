@@ -810,6 +810,7 @@ void ss_event_frame_update_post(struct samsung_display_driver_data *vdd)
 {
 	struct panel_func *panel_func = NULL;
 	static u8 frame_count = 1;
+	bool grid_requested = false;
 
 	if (!vdd)
 		return;
@@ -842,6 +843,7 @@ void ss_event_frame_update_post(struct samsung_display_driver_data *vdd)
 
 		/* insert black frame using self_grid on cmd in case of LPM mode */
 		if (vdd->panel_lpm.need_self_grid && ss_is_panel_lpm(vdd)) {
+			grid_requested = true;
 			ss_send_cmd(vdd, TX_SELF_GRID_ON);
 			LCD_INFO(vdd, "self_grid [ON]\n");
 		}
@@ -849,8 +851,20 @@ void ss_event_frame_update_post(struct samsung_display_driver_data *vdd)
 		if (vdd->support_ss_cmd)
 			ss_send_cmd(vdd, TX_DSI_CMD_SET_ON_POST);
 
-		if (!SS_IS_CMDS_NULL(ss_get_cmds(vdd, TX_DISPLAY_ON)))
-			ss_send_cmd(vdd, TX_DISPLAY_ON);
+		if (!SS_IS_CMDS_NULL(ss_get_cmds(vdd, TX_DISPLAY_ON))) {
+			int rc = ss_send_cmd(vdd, TX_DISPLAY_ON);
+
+			if (rc) {
+				/* Keep the wake pending for the next frame. */
+				pr_err_ratelimited("[SDE_%d] DISPLAY_ON deferred, rc=%d\n",
+						   vdd->ndx, rc);
+				/* Balance even an ambiguous grid-on result. */
+				if (grid_requested)
+					ss_send_cmd(vdd, TX_SELF_GRID_OFF);
+				mutex_unlock(&vdd->display_on_lock);
+				return;
+			}
+		}
 
 		vdd->display_status_dsi.wait_disp_on = false;
 
@@ -3052,7 +3066,8 @@ int ss_send_cmd(struct samsung_display_driver_data *vdd,
 	struct dsi_panel_cmd_set *set;
 	struct ss_cmd_set *ss_set;
 	bool is_vdd_locked = false;
-	int rc = 0;
+	/* A skipped display-on must not complete the pending wake. */
+	int rc = type == TX_DISPLAY_ON ? -EAGAIN : 0;
 	int i;
 
 	if (IS_ERR_OR_NULL(vdd)) {
@@ -3482,6 +3497,9 @@ int ss_panel_data_read_gpara(struct samsung_display_driver_data *vdd,
 	int pos = 0;
 	int i, j;
 	int read_pos_cmd_offset = 0;
+	bool panel_id = type == RX_MANUFACTURE_ID || type == RX_MANUFACTURE_ID0 ||
+			type == RX_MANUFACTURE_ID1 || type == RX_MANUFACTURE_ID2;
+	int rc = 0;
 
 	/* samsung mipi rx cmd feature supports only one command */
 	set = ss_get_cmds(vdd, type);
@@ -3540,7 +3558,9 @@ int ss_panel_data_read_gpara(struct samsung_display_driver_data *vdd,
 		if (vdd->pointing_gpara)
 			read_pos_cmd->cmds->ss_txbuf[read_pos_cmd_offset] = rx_addr;
 
-		ss_send_cmd(vdd, TX_REG_READ_POS);
+		rc = ss_send_cmd(vdd, TX_REG_READ_POS);
+		if (panel_id && rc < 0)
+			break;
 
 		/* 2. Set new read length */
 		new_rx_len = ((orig_rx_len - new_offset + orig_offset) < RX_SIZE_LIMIT) ?
@@ -3561,7 +3581,9 @@ int ss_panel_data_read_gpara(struct samsung_display_driver_data *vdd,
 		}
 
 		/* 3. RX */
-		ss_send_cmd(vdd, type);
+		rc = ss_send_cmd(vdd, type);
+		if (panel_id && rc < 0)
+			break;
 
 		/* copy to buffer */
 		if (buffer) {
@@ -3602,7 +3624,7 @@ int ss_panel_data_read_gpara(struct samsung_display_driver_data *vdd,
 				set->cmds[0].ss_txbuf[0], orig_offset, orig_offset, orig_rx_len,
 				show_buffer);
 
-	return 0;
+	return panel_id && rc < 0 ? rc : 0;
 }
 
 int ss_panel_data_read(struct samsung_display_driver_data *vdd,
@@ -3864,7 +3886,8 @@ int ss_panel_on_pre(struct samsung_display_driver_data *vdd)
 	}
 
 	if (vdd->manufacture_id_dsi == PBA_ID || vdd->manufacture_id_dsi == -EINVAL) {
-		u8 recv_buf[3];
+		u8 recv_buf[3] = {0};
+		bool id_failed = false;
 
 		LCD_INFO(vdd, "invalid ddi id from cmdline(0x%x), read ddi id\n", vdd->manufacture_id_dsi);
 
@@ -3879,24 +3902,38 @@ int ss_panel_on_pre(struct samsung_display_driver_data *vdd)
 		*	Such as, dual-dsi-control or sleep-out so on.
 		*/
 		if ((ss_get_cmds(vdd, RX_MANUFACTURE_ID)->count)) {
-			ss_panel_data_read(vdd, RX_MANUFACTURE_ID,
-					recv_buf, LEVEL1_KEY);
+			id_failed |= ss_panel_data_read(vdd, RX_MANUFACTURE_ID,
+					recv_buf, LEVEL1_KEY) < 0;
 		} else {
 			LCD_INFO(vdd, "manufacture_read_pre_tx_cmds\n");
 			ss_send_cmd(vdd, TX_MANUFACTURE_ID_READ_PRE);
 
-			ss_panel_data_read(vdd, RX_MANUFACTURE_ID0,
-					recv_buf, LEVEL1_KEY);
-			ss_panel_data_read(vdd, RX_MANUFACTURE_ID1,
-					recv_buf + 1, LEVEL1_KEY);
-			ss_panel_data_read(vdd, RX_MANUFACTURE_ID2,
-					recv_buf + 2, LEVEL1_KEY);
+			id_failed |= ss_panel_data_read(vdd, RX_MANUFACTURE_ID0,
+					recv_buf, LEVEL1_KEY) < 0;
+			id_failed |= ss_panel_data_read(vdd, RX_MANUFACTURE_ID1,
+					recv_buf + 1, LEVEL1_KEY) < 0;
+			id_failed |= ss_panel_data_read(vdd, RX_MANUFACTURE_ID2,
+					recv_buf + 2, LEVEL1_KEY) < 0;
 
 			ss_send_cmd(vdd, TX_MANUFACTURE_ID_READ_POST);
 		}
 
-		vdd->manufacture_id_dsi =
-			(recv_buf[0] << 16) | (recv_buf[1] << 8) | recv_buf[2];
+		/* A failed read leaves the previous register in the GPARA buffer.
+		 * Use the same ID as initial panel selection, never a partial ID.
+		 */
+		if (id_failed) {
+			if (vdd->is_factory_mode && vdd->dtsi_data.samsung_support_factory_panel_swap)
+				vdd->manufacture_id_dsi = PBA_ID;
+			else if (vdd->ndx == PRIMARY_DISPLAY_NDX)
+				vdd->manufacture_id_dsi = get_lcd_attached("GET");
+			else
+				vdd->manufacture_id_dsi = get_lcd_attached_secondary("GET");
+			LCD_ERR(vdd, "panel ID read failed, fallback 0x%x\n",
+					vdd->manufacture_id_dsi);
+		} else {
+			vdd->manufacture_id_dsi =
+				(recv_buf[0] << 16) | (recv_buf[1] << 8) | recv_buf[2];
+		}
 		LCD_INFO(vdd, "manufacture id: 0x%x\n", vdd->manufacture_id_dsi);
 
 		/* compare lcd_id from bootloader and kernel side for debugging */
@@ -4477,6 +4514,9 @@ static int esd_irq_enable(bool enable, bool nosync, void *data, u32 esd_mask)
 
 	esd = &vdd->esd_recovery;
 
+	/* Serialize the mask decision with the hardware state it controls. */
+	mutex_lock(&esd->esd_lock);
+
 	if (!enable)
 		esd->esd_mask |= esd_mask;
 	else
@@ -4485,11 +4525,12 @@ static int esd_irq_enable(bool enable, bool nosync, void *data, u32 esd_mask)
 	if (enable && esd->esd_mask) {
 		LCD_INFO(vdd, "Do not enable ESD irq, Input Mask(0x%X), esd_mask(0x%X)\n",
 								esd_mask, esd->esd_mask);
-		return -ENODEV;
+		ret = -ENODEV;
+		goto unlock;
 	}
 
 	if (esd->num_of_gpio == 0)
-		return 0;
+		goto unlock;
 
 	for (i = 0; i < esd->num_of_gpio; i++) {
 		gpio = esd->esd_gpio[i];
@@ -4497,16 +4538,16 @@ static int esd_irq_enable(bool enable, bool nosync, void *data, u32 esd_mask)
 		if (!ss_gpio_is_valid(gpio)) {
 			/* TODO: stop and return error here??? */
 			LCD_ERR(vdd, "Invalid ESD_GPIO : %d\n", gpio);
-			return -EINVAL;
+			ret = -EINVAL;
+			goto unlock;
 		}
 		irq[i] = ss_gpio_to_irq(gpio);
 		if (irq[i] < 0) {
 			LCD_ERR(vdd, "invalid irq[%d](%d)\n", i, irq[i]);
-			return -EINVAL;
+			ret = -EINVAL;
+			goto unlock;
 		}
 	}
-
-	mutex_lock(&esd->esd_lock);
 
 	if (enable == is_enabled[vdd->ndx]) {
 		LCD_INFO(vdd, "ESD irq already %s\n",
@@ -4557,13 +4598,14 @@ config_wakeup_source:
 	}
 
 end:
-	mutex_unlock(&esd->esd_lock);
 
 	LCD_INFO(vdd, "[ESD] IRQ %s (%s, %s) with Input Mask(0x%X), Current Mask(0x%X)\n",
 				enable ? "enabled" : "disabled",
 				nosync ? "nosync" : "sync",
 				is_wakeup_source[vdd->ndx] ? "wakeup_source" : "no_wakeup", esd_mask, esd->esd_mask);
 
+unlock:
+	mutex_unlock(&esd->esd_lock);
 	return ret;
 }
 
@@ -7212,7 +7254,7 @@ void ss_panel_lpm_ctrl(struct samsung_display_driver_data *vdd, int enable)
 	ss_panel_lpm_power_ctrl(vdd, enable);
 
 	/* If there is a pending ESD enable work, cancel that first */
-	cancel_delayed_work(&vdd->esd_enable_event_work);
+	cancel_delayed_work_sync(&vdd->esd_enable_event_work);
 
 	/* To avoid unexpected ESD detction, disable ESD irq */
 	if (vdd->esd_recovery.esd_irq_enable)
@@ -7620,9 +7662,14 @@ static void ss_update_brightness_packet(struct samsung_display_driver_data *vdd,
 		return;
 	}
 
-	if (*count > (BRIGHTNESS_MAX_PACKET - 1))
-		panic("over max brightness_packet size(%d).. !!",
-				BRIGHTNESS_MAX_PACKET);
+	if (*count < 0)
+		return;
+	if (*count > BRIGHTNESS_MAX_PACKET ||
+			tx_cmd->count > BRIGHTNESS_MAX_PACKET - *count) {
+		LCD_ERR(vdd, "Brightness packet exceeds capacity\n");
+		*count = -E2BIG;
+		return;
+	}
 
 	for (loop = 0; loop < tx_cmd->count; loop++)
 		packet[(*count)++] = tx_cmd->cmds[loop];
@@ -7633,6 +7680,9 @@ void ss_add_brightness_packet(struct samsung_display_driver_data *vdd,
 {
 	int level_key = 0;
 	struct dsi_panel_cmd_set *tx_cmd = NULL;
+
+	if (*cmd_cnt < 0)
+		return;
 
 	if (!vdd->panel_func.br_func[func]) {
 		LCD_DEBUG(vdd, "func[%d] is null!!\n", func);
@@ -8011,10 +8061,17 @@ int ss_brightness_dcs(struct samsung_display_driver_data *vdd, int level, int ba
 	/* make NORMAL/HBM brightness cmd packet */
 	if (is_hbm_level(vdd) && !vdd->dtsi_data.tft_common_support) {
 		cmd_cnt = ss_make_brightness_packet(vdd, BR_TYPE_HBM);
-		vdd->br_info.is_hbm = true;
+		if (cmd_cnt >= 0)
+			vdd->br_info.is_hbm = true;
 	} else {
 		cmd_cnt = ss_make_brightness_packet(vdd, BR_TYPE_NORMAL);
-		vdd->br_info.is_hbm = false;
+		if (cmd_cnt >= 0)
+			vdd->br_info.is_hbm = false;
+	}
+
+	if (cmd_cnt < 0) {
+		ret = cmd_cnt;
+		goto skip_bl_update;
 	}
 
 	if (cmd_cnt > 0 || is_ss_style_cmd(vdd, TX_SS_BRIGHT_CTRL)) {

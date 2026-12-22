@@ -8,6 +8,7 @@ struct sec_battery_info;
 void sb_oneui_attrs_init(struct sec_battery_info *battery);
 bool sb_oneui_pass_through(void);
 bool sb_oneui_pass_through_hold(struct sec_battery_info *battery);
+void sb_oneui_pass_through_cable_connected(void);
 void sb_oneui_pass_through_cable_removed(struct sec_battery_info *battery);
 
 #endif /* __SB_ONEUI_ATTRS_H */

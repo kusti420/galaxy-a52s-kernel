@@ -8,153 +8,95 @@
  */
 
 #include <linux/module.h>
-#include <linux/time.h>
+#include <linux/spinlock.h>
+#include <linux/timekeeping.h>
 #include <linux/usb/ch9.h>
 #include <linux/usb_notify.h>
 #include <linux/usb/typec/manager/usb_typec_manager_hwparam.h>
 #include <linux/usb/typec/common/pdic_param.h>
 
+struct water_interval {
+	bool active;
+	unsigned long start;
+	unsigned long elapsed;
+};
+
 struct typec_manager_hwparam {
-	struct delayed_work rtctime_update_work;
-	int water_detection;
+	struct water_interval wet;
+	struct water_interval vbus;
 	int water_det_count;
 	int water_dry_count;
 	int water_Chg_count;
-	unsigned long water_det_duration;
-	unsigned long water_detected_time;
-	unsigned long wVbus_detected;
-	unsigned long wVbus_duration;
-	unsigned long wVbusHigh_time;
-
 	int usb_highspeed_count;
 	int usb_superspeed_count;
 };
 static struct typec_manager_hwparam manager_hwparam;
+static DEFINE_SPINLOCK(interval_lock);
 
-static void calc_duration_time(unsigned long sTime, unsigned long eTime, unsigned long *dTime)
+/*
+ * Serialize edges with destructive sysfs reads. Boottime includes suspend
+ * without following RTC corrections, even before the first clock sync.
+ */
+static void update_interval(struct water_interval *interval, bool active)
 {
-	unsigned long calcDtime;
+	unsigned long now = ktime_get_boottime_seconds();
 
-	calcDtime = eTime - sTime;
-
-	/* check for exception case. */
-	if (calcDtime > 86400)
-		calcDtime = 0;
-
-	*dTime += calcDtime;
+	if (interval->active)
+		interval->elapsed += now - interval->start;
+	interval->start = now;
+	interval->active = active;
 }
 
 void water_dry_time_update(int mode)
 {
-	struct timespec64 time;
-	static int time_update_check = 1;
+	unsigned long flags;
 
-	manager_hwparam.water_detection = mode;
+	spin_lock_irqsave(&interval_lock, flags);
+	update_interval(&manager_hwparam.wet, mode);
 	if (mode)
 		manager_hwparam.water_det_count++;
 	else
 		manager_hwparam.water_dry_count++;
-
-	ktime_get_real_ts64(&time);
-
-	if (time_update_check) {
-		time_update_check = 0;
-		if (time.tv_sec < 31536000) { // 31536000s = 1 year
-			schedule_delayed_work(&manager_hwparam.rtctime_update_work, msecs_to_jiffies(5000));
-		}
-	}
-
-	if (mode) {
-		/* WATER */
-		manager_hwparam.water_detected_time = time.tv_sec;
-	} else {
-		/* DRY */
-		calc_duration_time(manager_hwparam.water_detected_time,
-			time.tv_sec, &manager_hwparam.water_det_duration);
-	}
-}
-
-static void water_det_rtc_time_update(struct work_struct *work)
-{
-	struct timespec64 time;
-	static int max_retry = 1;
-
-	ktime_get_real_ts64(&time);
-	if ((time.tv_sec < 31536000) && (max_retry < 5)) {
-		if (manager_hwparam.wVbus_detected) {
-			calc_duration_time(manager_hwparam.wVbusHigh_time,
-				time.tv_sec, &manager_hwparam.wVbus_duration);
-			manager_hwparam.wVbusHigh_time = time.tv_sec;
-		}
-		max_retry++;
-		schedule_delayed_work(&manager_hwparam.rtctime_update_work, msecs_to_jiffies(5000));
-	} else {
-		if (manager_hwparam.water_detection) {
-			manager_hwparam.water_detected_time = time.tv_sec;
-			manager_hwparam.water_det_duration += max_retry*5;
-			if (manager_hwparam.wVbus_detected) {
-				manager_hwparam.wVbusHigh_time = time.tv_sec;
-				manager_hwparam.wVbus_duration += 5;
-			}
-		}
-	}
+	spin_unlock_irqrestore(&interval_lock, flags);
 }
 
 void wVbus_time_update(int status)
 {
-	struct timespec64 time;
+	unsigned long flags;
 
-	manager_hwparam.wVbus_detected = status;
-	ktime_get_real_ts64(&time);
-
-	if (status) {
-		/* WVBUS HIGH */
+	spin_lock_irqsave(&interval_lock, flags);
+	update_interval(&manager_hwparam.vbus, status);
+	if (status)
 		manager_hwparam.water_Chg_count++;
-		manager_hwparam.wVbusHigh_time = time.tv_sec;
-	} else {
-		/* WVBUS LOW */
-		calc_duration_time(manager_hwparam.wVbusHigh_time,
-			time.tv_sec, &manager_hwparam.wVbus_duration);
-	}
+	spin_unlock_irqrestore(&interval_lock, flags);
 }
 
-static unsigned long get_waterdet_duration(void)
+static int take_count(int *count)
 {
-	unsigned long ret = 0;
-	struct timespec64 time;
+	unsigned long flags;
+	int ret;
 
-	if (manager_hwparam.water_detection) {
-		ktime_get_real_ts64(&time);
-		calc_duration_time(manager_hwparam.water_detected_time,
-			time.tv_sec, &manager_hwparam.water_det_duration);
-		manager_hwparam.water_detected_time = time.tv_sec;
-	}
-
-	ret = manager_hwparam.water_det_duration/60;  /* min */
-	manager_hwparam.water_det_duration -= ret*60;
+	spin_lock_irqsave(&interval_lock, flags);
+	ret = *count;
+	*count = 0;
+	spin_unlock_irqrestore(&interval_lock, flags);
 
 	return ret;
 }
 
-#if IS_ENABLED(CONFIG_BATTERY_SAMSUNG)
-static unsigned long get_wvbus_duration(void)
+static unsigned long take_duration(struct water_interval *interval, unsigned int unit)
 {
-	unsigned long ret = 0;
-	struct timespec64 time;
+	unsigned long flags, ret;
 
-	if (manager_hwparam.wVbus_detected) {
-		ktime_get_real_ts64(&time);	/* time.tv_sec */
-		calc_duration_time(manager_hwparam.wVbusHigh_time,
-			time.tv_sec, &manager_hwparam.wVbus_duration);
-		manager_hwparam.wVbusHigh_time = time.tv_sec;
-	}
-
-	ret = manager_hwparam.wVbus_duration;  /* sec */
-	manager_hwparam.wVbus_duration = 0;
+	spin_lock_irqsave(&interval_lock, flags);
+	if (interval->active)
+		update_interval(interval, true);
+	ret = interval->elapsed / unit;
+	interval->elapsed %= unit;
+	spin_unlock_irqrestore(&interval_lock, flags);
 
 	return ret;
 }
-#endif
 
 void usb_enum_hw_param_data_update(int speed)
 {
@@ -170,12 +112,10 @@ unsigned long manager_hw_param_update(int param)
 
 	switch (param) {
 	case USB_CCIC_WATER_INT_COUNT:
-		ret = manager_hwparam.water_det_count;
-		manager_hwparam.water_det_count = 0;
+		ret = take_count(&manager_hwparam.water_det_count);
 		break;
 	case USB_CCIC_DRY_INT_COUNT:
-		ret = manager_hwparam.water_dry_count;
-		manager_hwparam.water_dry_count = 0;
+		ret = take_count(&manager_hwparam.water_dry_count);
 		break;
 	case USB_CLIENT_SUPER_SPEED_COUNT:
 		ret = manager_hwparam.usb_superspeed_count;
@@ -186,30 +126,26 @@ unsigned long manager_hw_param_update(int param)
 		manager_hwparam.usb_highspeed_count = 0;
 		break;
 	case USB_CCIC_WATER_TIME_DURATION:
-		ret = get_waterdet_duration();
+		ret = take_duration(&manager_hwparam.wet, 60);
 		break;
 	case USB_CCIC_WATER_VBUS_COUNT:
-		if (!is_lpcharge_pdic_param()) {
-			ret = manager_hwparam.water_Chg_count;
-			manager_hwparam.water_Chg_count = 0;
-		}
+		if (!is_lpcharge_pdic_param())
+			ret = take_count(&manager_hwparam.water_Chg_count);
 		break;
 	case USB_CCIC_WATER_LPM_VBUS_COUNT:
-		if (is_lpcharge_pdic_param()) {
-			ret = manager_hwparam.water_Chg_count;
-			manager_hwparam.water_Chg_count = 0;
-		}
+		if (is_lpcharge_pdic_param())
+			ret = take_count(&manager_hwparam.water_Chg_count);
 		break;
 	case USB_CCIC_WATER_VBUS_TIME_DURATION:
 #if IS_ENABLED(CONFIG_BATTERY_SAMSUNG)
 		if (!is_lpcharge_pdic_param())
-			ret = get_wvbus_duration();
+			ret = take_duration(&manager_hwparam.vbus, 1);
 #endif
 		break;
 	case USB_CCIC_WATER_LPM_VBUS_TIME_DURATION:
 #if IS_ENABLED(CONFIG_BATTERY_SAMSUNG)
 		if (is_lpcharge_pdic_param())
-			ret = get_wvbus_duration();
+			ret = take_duration(&manager_hwparam.vbus, 1);
 #endif
 		break;
 	default:
@@ -221,16 +157,7 @@ unsigned long manager_hw_param_update(int param)
 
 void manager_hw_param_init(void)
 {
-	manager_hwparam.water_det_count = 0;
-	manager_hwparam.water_dry_count = 0;
-	manager_hwparam.water_det_duration = 0;
-	manager_hwparam.water_Chg_count = 0;
-	manager_hwparam.wVbus_duration = 0;
-	manager_hwparam.usb_highspeed_count = 0;
-	manager_hwparam.usb_superspeed_count = 0;
-
-	INIT_DELAYED_WORK(&manager_hwparam.rtctime_update_work,
-		water_det_rtc_time_update);
+	manager_hwparam = (struct typec_manager_hwparam){ };
 }
 
 MODULE_AUTHOR("Samsung USB Team");

@@ -1,0 +1,19 @@
+--- a/os_if/linux/wlan_cfg80211.h
++++ b/os_if/linux/wlan_cfg80211.h
+@@ -331,11 +331,11 @@
+ 	cfg80211_vendor_event(skb, gfp); \
+ }
+ 
+-#define wlan_cfg80211_vendor_cmd_reply(skb) \
+-{ \
+-	qdf_nbuf_count_dec(skb); \
+-	qdf_net_buf_debug_release_skb(skb); \
+-	cfg80211_vendor_cmd_reply(skb); \
++static inline int wlan_cfg80211_vendor_cmd_reply(struct sk_buff *skb)
++{
++	qdf_nbuf_count_dec(skb);
++	qdf_net_buf_debug_release_skb(skb);
++	return cfg80211_vendor_cmd_reply(skb);
+ }
+ 
+ static inline QDF_STATUS wlan_cfg80211_qal_devcfg_send_response(qdf_nbuf_t skb)

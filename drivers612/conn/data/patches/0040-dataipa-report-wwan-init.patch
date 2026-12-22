@@ -1,0 +1,72 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa.c b/drivers/platform/msm/ipa/ipa_v3/ipa.c
+index 933adf82..b8a07d6f 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa.c
+@@ -13406,6 +13406,11 @@ subsys_initcall(ipa_module_init);
+ 
+ static void __exit ipa_module_exit(void)
+ {
++	/*
++	 * ipam owns WWAN even if ipanetm never finished loading.
++	 * Drain modem notifications while the IPA core is still live.
++	 */
++	ipa3_wwan_cleanup();
+ 	if (running_emulation)
+ 		pci_unregister_driver(&ipa_pci_driver);
+ 	platform_driver_unregister(&ipa_plat_drv);
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_net.c b/drivers/platform/msm/ipa/ipa_v3/ipa_net.c
+index 2ce6c9de..8ab31712 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_net.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_net.c
+@@ -27,30 +27,39 @@
+ 
+ static int __init ipa_late_init(void)
+ {
+-	int rc = 0;
++	int rc;
+ 
+ 	IPADBG("IPA late init\n");
+ 
+-	rc = ipa3_wwan_platform_driver_register();
+-	if (rc) {
+-		IPAERR("ipa3_wwan_platform_driver_register failed: %d\n",
+-			   rc);
+-		ipa3_wwan_cleanup();
++	if (IS_ENABLED(CONFIG_RMNET_IPA3)) {
++		rc = ipa3_wwan_platform_driver_register();
++		if (rc) {
++			/* No driver acquired. The WWAN context and its SSR
++			 * notifiers belong to ipam and must survive a retry.
++			 */
++			IPAERR("ipa3_wwan_platform_driver_register failed: %d\n",
++			       rc);
++			return rc;
++		}
+ 	}
+ 
+ 	rc = rndis_ipa_init_module();
+ 	if (rc) {
+-		IPAERR("rndis_ipa_init_module failed: %d\n",
+-			   rc);
+-		rndis_ipa_cleanup_module();
++		IPAERR("rndis_ipa_init_module failed: %d\n", rc);
++		goto err_wwan;
+ 	}
+ 
+ 	rc = ncm_ipa_init_module();
+ 	if (rc) {
+-		IPAERR("ncm_ipa_init_module failed: %d\n",
+-			   rc);
+-		ncm_ipa_cleanup_module();
++		IPAERR("ncm_ipa_init_module failed: %d\n", rc);
++		goto err_rndis;
+ 	}
++	return 0;
++
++err_rndis:
++	rndis_ipa_cleanup_module();
++err_wwan:
++	ipa3_wwan_cleanup();
+ 	return rc;
+ }
+ fs_initcall(ipa_late_init);

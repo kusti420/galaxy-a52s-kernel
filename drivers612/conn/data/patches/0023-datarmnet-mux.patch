@@ -1,0 +1,38 @@
+diff --git a/core/dfc_qmi.c b/core/dfc_qmi.c
+index a15f935e..99a6dfcb 100644
+--- a/core/dfc_qmi.c
++++ b/core/dfc_qmi.c
+@@ -1139,7 +1139,7 @@ void dfc_do_burst_flow_control(struct dfc_qmi_data *dfc,
+ 		dev = rmnet_get_rmnet_dev(dfc->rmnet_port,
+ 					  flow_status->mux_id);
+ 		if (!dev)
+-			goto clean_out;
++			continue;
+ 
+ 		qos = (struct qos_info *)rmnet_get_qos_pt(dev);
+ 		if (!qos)
+@@ -1172,7 +1172,6 @@ void dfc_do_burst_flow_control(struct dfc_qmi_data *dfc,
+ 		spin_unlock_bh(&qos->qos_lock);
+ 	}
+ 
+-clean_out:
+ 	rcu_read_unlock();
+ }
+ 
+@@ -1231,7 +1230,7 @@ void dfc_handle_tx_link_status_ind(struct dfc_qmi_data *dfc,
+ 		dev = rmnet_get_rmnet_dev(dfc->rmnet_port,
+ 					  bearer_info->mux_id);
+ 		if (!dev)
+-			goto clean_out;
++			continue;
+ 
+ 		qos = (struct qos_info *)rmnet_get_qos_pt(dev);
+ 		if (!qos)
+@@ -1245,7 +1244,6 @@ void dfc_handle_tx_link_status_ind(struct dfc_qmi_data *dfc,
+ 		spin_unlock_bh(&qos->qos_lock);
+ 	}
+ 
+-clean_out:
+ 	rcu_read_unlock();
+ }
+ 

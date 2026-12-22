@@ -356,6 +356,7 @@ struct sm5714_phydrv_data {
 	struct usb_pd_identity partner_identity;
 	struct typec_capability typec_cap;
 	struct completion typec_reverse_completion;
+	unsigned int typec_detach_seq;
 	int typec_power_role;
 	int typec_data_role;
 	int typec_try_state_change;

@@ -30,6 +30,7 @@
 #include <linux/module.h>
 #include <linux/notifier.h>
 #include <linux/power_supply.h>
+#include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/workqueue.h>
 #include <linux/usb/typec/common/pdic_core.h>
@@ -39,7 +40,10 @@
 static struct power_supply *usb_psy;
 static bool files_made, nb_registered;
 static bool detection_enabled = true;
+static DEFINE_SPINLOCK(water_lock);
+static bool water_ready;
 static int last_water = -1;
+#define MAX_BIND_TRIES 300
 static int bind_tries;
 static struct notifier_block water_nb;
 
@@ -69,7 +73,7 @@ static int water_now(void)
 
 static ssize_t moisture_detected_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	int v = detection_enabled ? water_now() : 0;
+	int v = READ_ONCE(detection_enabled) ? water_now() : 0;
 
 	return sysfs_emit(buf, "%d\n", v > 0);
 }
@@ -78,7 +82,7 @@ static DEVICE_ATTR_RO(moisture_detected);
 static ssize_t moisture_detection_enabled_show(struct device *dev, struct device_attribute *attr,
 					       char *buf)
 {
-	return sysfs_emit(buf, "%d\n", detection_enabled);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(detection_enabled));
 }
 
 static ssize_t moisture_detection_enabled_store(struct device *dev, struct device_attribute *attr,
@@ -88,7 +92,7 @@ static ssize_t moisture_detection_enabled_store(struct device *dev, struct devic
 
 	if (kstrtobool(buf, &v))
 		return -EINVAL;
-	detection_enabled = v;
+	WRITE_ONCE(detection_enabled, v);
 	return count;
 }
 static struct device_attribute dev_attr_moisture_detection_enabled =
@@ -99,9 +103,9 @@ static void water_uevent_fn(struct work_struct *work)
 {
 	char line[40];
 	char *envp[2] = { line, NULL };
-	int v = last_water;
+	int v = READ_ONCE(last_water);
 
-	if (!usb_psy || !files_made || !detection_enabled || v < 0)
+	if (!usb_psy || !files_made || !READ_ONCE(detection_enabled) || v < 0)
 		return;
 	snprintf(line, sizeof(line), "POWER_SUPPLY_MOISTURE_DETECTED=%d", v);
 	pr_info("water %d -> uevent on power_supply/usb\n", v);
@@ -113,13 +117,17 @@ static DECLARE_WORK(water_uevent_work, water_uevent_fn);
 static int water_notify(struct notifier_block *nb, unsigned long action, void *data)
 {
 	PD_NOTI_ATTACH_TYPEDEF *noti = data;
+	unsigned long flags;
 
 	if (!noti || noti->id != PDIC_NOTIFY_ID_WATER)
 		return NOTIFY_DONE;
+	spin_lock_irqsave(&water_lock, flags);
 	if (last_water != !!noti->attach) {
-		last_water = !!noti->attach;
-		schedule_work(&water_uevent_work);
+		WRITE_ONCE(last_water, !!noti->attach);
+		if (water_ready)
+			schedule_work(&water_uevent_work);
 	}
+	spin_unlock_irqrestore(&water_lock, flags);
 	return NOTIFY_DONE;
 }
 
@@ -143,17 +151,30 @@ static void bind_fn(struct work_struct *work)
 		nb_registered = true;
 
 	if (files_made && nb_registered) {
-		int v = water_now();
+		unsigned long flags;
+		int v;
 
-		pr_info("bound: power_supply/usb nodes + PDIC notifier, water now %d\n", v);
-		/* booted with a wet port: the interrupt came before we listened */
-		if (v > 0 && last_water != 1) {
-			last_water = 1;
-			schedule_work(&water_uevent_work);
+		/* Discard pre-bind history. An edge during the sleeping read wins. */
+		spin_lock_irqsave(&water_lock, flags);
+		last_water = -1;
+		spin_unlock_irqrestore(&water_lock, flags);
+		v = water_now();
+		spin_lock_irqsave(&water_lock, flags);
+		if (last_water < 0 && v < 0 && bind_tries + 1 < MAX_BIND_TRIES) {
+			spin_unlock_irqrestore(&water_lock, flags);
+			goto retry;
 		}
+		if (last_water < 0)
+			WRITE_ONCE(last_water, v);
+		water_ready = true;
+		if (last_water > 0)
+			schedule_work(&water_uevent_work);
+		spin_unlock_irqrestore(&water_lock, flags);
+		pr_info("bound: power_supply/usb nodes + PDIC notifier, water now %d\n", v);
 		return;
 	}
-	if (++bind_tries < 300)
+retry:
+	if (++bind_tries < MAX_BIND_TRIES)
 		schedule_delayed_work(&bind_work, HZ);
 	else
 		pr_warn("gave up: usb supply %d files %d notifier %d\n", !!usb_psy, files_made,

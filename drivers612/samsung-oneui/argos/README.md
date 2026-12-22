@@ -35,7 +35,7 @@ module).
   5.4 pm_qos misc semantics: each `open()` adds a request (default 0), `write()` = raw s32 when
   count == 4, otherwise base-16 text (`0x` prefix, trailing newline/NUL, <= 22 chars, as
   `kstrtos32_from_user`), `-1` = default; aggregate = PM_QOS_MAX over the open requests; `read()`
-  returns the aggregate s32; a change of the aggregate runs the 5.4 argos handler.
+  returns the aggregate s32; a change to a positive aggregate runs the 5.4 argos handler.
 - The 5.4 argos logic unchanged: type = (value & 0xf) - 1, speed = value >> 4, level = highest table
   row whose threshold <= speed (or unlock), per-resource max over all devices (check_update_freq),
   notifier chains per label.
@@ -58,8 +58,9 @@ module).
 - `/sys/module/sec_argos/parameters/debug` (0644, default 0): the 5.4 pr_info lines. Silent by default
   (0 lines at load or per write; only errors).
 
-Differences from 5.4 (all deliberate): last close of the device releases all locks (5.4 kept the last
-level when argosd died); index check `>= ndevice` (5.4 `>`: out of bounds); no `tables[-1]` on unlock;
+Differences from 5.4 (all deliberate): a return to zero releases all locks, including a reset or
+last writer exit while idle descriptors remain open (5.4 kept the last level when argosd died).
+Index check `>= ndevice` (5.4 `>`: out of bounds); no `tables[-1]` on unlock;
 devices with an empty table skipped; DT devices indexed by the unit address N (= what argosd sends),
 5.4 used the DT child order (the 5.4 phone's merged tree lists boot_device@7..@1, i.e. reversed by the
 overlay apply: if the 5.4 kernel saw that order too, its WIFI TX boost was dead and only UFS (middle,
@@ -150,5 +151,9 @@ DT node missing; "Device doesn't support qos" = module/node missing or not chown
 while argosd runs = it opened nothing; `cpu: none` = cpufreq_limit not loaded before sec_argos.
 
 ## Files
-`sec_argos.c`, `sec_argos.h`, `Kbuild`, `check.sh`, `argos.dtsi`, `qemu-test/{run.sh,init.sh,nttest.c}`,
+`sec_argos.c`, `sec_argos.h`, `Kbuild`, `check.sh`, `argos.dtsi`, `qemu-test/{run.sh,init.sh,nttest.c,requests.py}`,
 `out/sec_argos.ko`, `Module.symvers`, `STATUS.md`.
+
+Run `python3 qemu-test/requests.py` for the host request lifecycle test. It compiles
+the driver callbacks with kernel service stubs and checks Wi-Fi and UFS votes, resets,
+idle descriptors, positive fallback and final close. It does not measure clocks.

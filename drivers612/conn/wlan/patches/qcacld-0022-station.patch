@@ -1,0 +1,132 @@
+--- a/components/cp_stats/dispatcher/inc/wlan_cp_stats_mc_ucfg_api.h
++++ b/components/cp_stats/dispatcher/inc/wlan_cp_stats_mc_ucfg_api.h
+@@ -196,6 +196,14 @@
+ bool ucfg_mc_cp_stats_is_req_pending(struct wlan_objmgr_psoc *psoc,
+ 				     enum stats_req_type type);
+ 
++#ifdef FEATURE_CLUB_LL_STATS_AND_GET_STATION
++QDF_STATUS
++ucfg_mc_cp_stats_claim_ll_station(struct wlan_objmgr_psoc *psoc,
++				  const struct request_info *req);
++void ucfg_mc_cp_stats_release_ll_station(struct wlan_objmgr_psoc *psoc,
++					 const struct request_info *owner);
++#endif
++
+ /**
+  * ucfg_mc_cp_stats_set_pending_req() - API to set pending request
+  * @psoc: pointer to psoc object
+--- a/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_ucfg_api.c
++++ b/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_ucfg_api.c
+@@ -846,6 +846,58 @@
+ 	return (pending_req_map & (1 << type));
+ }
+ 
++#ifdef FEATURE_CLUB_LL_STATS_AND_GET_STATION
++/* LL stats may piggyback a cache update only on an idle station slot. */
++QDF_STATUS
++ucfg_mc_cp_stats_claim_ll_station(struct wlan_objmgr_psoc *psoc,
++				  const struct request_info *req)
++{
++	struct psoc_cp_stats *priv = wlan_cp_stats_get_psoc_stats_obj(psoc);
++	struct psoc_mc_cp_stats *stats;
++	QDF_STATUS status = QDF_STATUS_SUCCESS;
++
++	if (!priv)
++		return QDF_STATUS_E_NULL_VALUE;
++
++	wlan_cp_stats_psoc_obj_lock(priv);
++	stats = priv->obj_stats;
++	if (stats->is_cp_stats_suspended) {
++		status = QDF_STATUS_E_AGAIN;
++	} else if (stats->pending.type_map & (1U << TYPE_STATION_STATS)) {
++		status = QDF_STATUS_E_ALREADY;
++	} else {
++		stats->pending.req[TYPE_STATION_STATS] = *req;
++		stats->pending.type_map |= 1U << TYPE_STATION_STATS;
++	}
++	wlan_cp_stats_psoc_obj_unlock(priv);
++
++	return status;
++}
++
++/* A normal station request may have replaced our optional cache request. */
++void ucfg_mc_cp_stats_release_ll_station(struct wlan_objmgr_psoc *psoc,
++					 const struct request_info *owner)
++{
++	struct psoc_cp_stats *priv = wlan_cp_stats_get_psoc_stats_obj(psoc);
++	struct psoc_mc_cp_stats *stats;
++	struct request_info *slot;
++
++	if (!priv)
++		return;
++
++	wlan_cp_stats_psoc_obj_lock(priv);
++	stats = priv->obj_stats;
++	slot = &stats->pending.req[TYPE_STATION_STATS];
++	if ((stats->pending.type_map & (1U << TYPE_STATION_STATS)) &&
++	    slot->cookie == owner->cookie && slot->vdev_id == owner->vdev_id &&
++	    slot->u.get_station_stats_cb == owner->u.get_station_stats_cb) {
++		stats->pending.type_map &= ~(1U << TYPE_STATION_STATS);
++		qdf_mem_zero(slot, sizeof(*slot));
++	}
++	wlan_cp_stats_psoc_obj_unlock(priv);
++}
++#endif
++
+ QDF_STATUS ucfg_mc_cp_stats_set_pending_req(struct wlan_objmgr_psoc *psoc,
+ 					    enum stats_req_type type,
+ 					    struct request_info *req)
+--- a/core/hdd/src/wlan_hdd_stats.c
++++ b/core/hdd/src/wlan_hdd_stats.c
+@@ -1965,6 +1965,7 @@
+ {
+ 	struct wlan_objmgr_peer *peer;
+ 	struct request_info info = {0};
++	QDF_STATUS status;
+ 	struct wlan_objmgr_vdev *vdev;
+ 
+ 	if (!adapter->hdd_ctx->is_get_station_clubbed_in_ll_stats_req)
+@@ -1990,33 +1991,24 @@
+ 
+ 	wlan_objmgr_peer_release_ref(peer, WLAN_OSIF_STATS_ID);
+ 
+-	ucfg_mc_cp_stats_set_pending_req(wlan_vdev_get_psoc(vdev),
+-					 TYPE_STATION_STATS, &info);
++	status = ucfg_mc_cp_stats_claim_ll_station(wlan_vdev_get_psoc(vdev),
++						   &info);
+ 
+ 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_STATS_ID);
+-	return QDF_STATUS_SUCCESS;
++	return status;
+ }
+ 
+ static void
+ wlan_hdd_reset_station_stats_request_pending(struct wlan_objmgr_psoc *psoc,
+ 					     struct hdd_adapter *adapter)
+ {
+-	QDF_STATUS status;
+-	struct request_info last_req = {0};
+-	bool pending = false;
+-
+-	if (!adapter->hdd_ctx->is_get_station_clubbed_in_ll_stats_req)
+-		return;
+-
+-	status = ucfg_mc_cp_stats_get_pending_req(psoc, TYPE_STATION_STATS,
+-						  &last_req);
+-	if (QDF_IS_STATUS_ERROR(status)) {
+-		hdd_err("ucfg_mc_cp_stats_get_pending_req failed");
+-		return;
+-	}
+-
+-	ucfg_mc_cp_stats_reset_pending_req(psoc, TYPE_STATION_STATS,
+-					   &last_req, &pending);
++	const struct request_info owner = {
++		.cookie = adapter,
++		.vdev_id = adapter->vdev_id,
++		.u.get_station_stats_cb = cache_station_stats_cb,
++	};
++
++	ucfg_mc_cp_stats_release_ll_station(psoc, &owner);
+ }
+ 
+ static QDF_STATUS wlan_hdd_stats_request_needed(struct hdd_adapter *adapter)

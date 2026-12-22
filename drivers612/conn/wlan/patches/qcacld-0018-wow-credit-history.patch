@@ -1,0 +1,54 @@
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -722,6 +722,41 @@
+ 	return status;
+ }
+ 
++/* The history callback runs under a spinlock. Copy the two headers and
++ * six recent events before emitting any diagnostic messages.
++ */
++struct pmo_credit_snapshot {
++	unsigned int used;
++	char lines[8][96];
++};
++
++static int pmo_copy_credit(void *priv, const char *fmt, ...)
++{
++	struct pmo_credit_snapshot *snap = priv;
++	va_list args;
++	int len;
++
++	if (snap->used >= ARRAY_SIZE(snap->lines))
++		return 0;
++
++	va_start(args, fmt);
++	len = vscnprintf(snap->lines[snap->used++], sizeof(snap->lines[0]),
++			 fmt, args);
++	va_end(args);
++	return len;
++}
++
++static noinline void pmo_dump_wow_credits(HTC_HANDLE htc)
++{
++	struct pmo_credit_snapshot snap;
++	unsigned int i;
++
++	snap.used = 0;
++	htc_print_credit_history(htc, 6, pmo_copy_credit, &snap);
++	for (i = 0; i < snap.used; i++)
++		pmo_err("WoW HTC %s", snap.lines[i]);
++}
++
+ /**
+  * pmo_core_enable_wow_in_fw() - enable wow in fw
+  * @psoc: objmgr psoc handle
+@@ -878,6 +913,9 @@
+ 		pmo_err("Before send Credits:%d; Pending_Cmds: %d; initial wake up %d",
+ 			host_credits, wmi_pending_cmds,
+ 			pmo_core_get_wow_initial_wake_up(psoc_ctx));
++		if (status == QDF_STATUS_E_TIMEOUT &&
++		    !psoc_ctx->wow.target_suspend.force_set)
++			pmo_dump_wow_credits(pmo_core_psoc_get_htc_handle(psoc));
+ 		pmo_tgt_update_target_suspend_flag(psoc, false);
+ 		if (!psoc_ctx->wow.target_suspend.force_set)
+ 			qdf_trigger_self_recovery(psoc, QDF_SUSPEND_TIMEOUT);

@@ -1,0 +1,83 @@
+--- a/core/dp/txrx3.0/dp_rx_thread.c
++++ b/core/dp/txrx3.0/dp_rx_thread.c
+@@ -809,15 +809,18 @@
+  * dp_rx_tm_thread_napi_init() - Initialize dummy rx_thread NAPI
+  * @rx_thread: dp_rx_thread structure containing dummy napi and netdev
+  *
+- * Return: None
++ * Return: status of dummy device creation
+  */
+-static void dp_rx_tm_thread_napi_init(struct dp_rx_thread *rx_thread)
++static QDF_STATUS dp_rx_tm_thread_napi_init(struct dp_rx_thread *rx_thread)
+ {
+ 	struct net_device *dummy_nd;
++	QDF_STATUS status;
+ 
+ 	dummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);
+ 	/* Todo - optimize to use only one dummy netdev for all thread napis */
+-	qdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);
++	status = qdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);
++	if (!QDF_IS_STATUS_SUCCESS(status))
++		return status;
+ 	dp_rx_thread_set_dummy_netdev_ptr(rx_thread, dummy_nd);
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0))
+ 	netif_napi_add_weight(dummy_nd, &rx_thread->napi,
+@@ -827,6 +830,7 @@
+ 		       dp_rx_tm_thread_napi_poll, 64);
+ #endif
+ 	napi_enable(&rx_thread->napi);
++	return QDF_STATUS_SUCCESS;
+ }
+ 
+ /**
+@@ -840,6 +844,7 @@
+ 	struct net_device *dummy_nd;
+ 
+ 	dummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);
++	napi_disable(&rx_thread->napi);
+ 	netif_napi_del(&rx_thread->napi);
+ 	qdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);
+ 	dp_rx_thread_set_dummy_netdev_ptr(rx_thread, NULL);
+@@ -879,8 +884,11 @@
+ 	dp_info("%s %u", thread_name, id);
+ 
+ 	if (cdp_cfg_get(dp_rx_tm_get_soc_handle(rx_thread->rtm_handle_cmn),
+-			cfg_dp_gro_enable))
+-		dp_rx_tm_thread_napi_init(rx_thread);
++			cfg_dp_gro_enable)) {
++		qdf_status = dp_rx_tm_thread_napi_init(rx_thread);
++		if (!QDF_IS_STATUS_SUCCESS(qdf_status))
++			return qdf_status;
++	}
+ 
+ 	rx_thread->task = qdf_create_thread(dp_rx_thread_loop,
+ 					    rx_thread, thread_name);
+@@ -914,8 +922,8 @@
+ 	qdf_event_destroy(&rx_thread->shutdown_event);
+ 	qdf_event_destroy(&rx_thread->vdev_del_event);
+ 
+-	if (cdp_cfg_get(dp_rx_tm_get_soc_handle(rx_thread->rtm_handle_cmn),
+-			cfg_dp_gro_enable))
++	/* Only a successful NAPI add sets dev on the zeroed thread. */
++	if (rx_thread->napi.dev)
+ 		dp_rx_tm_thread_napi_deinit(rx_thread);
+ 
+ 	return QDF_STATUS_SUCCESS;
+@@ -1338,7 +1346,7 @@
+ 	int i;
+ 
+ 	for (i = 0; i < rx_tm_hdl->num_dp_rx_threads; i++) {
+-		if (!rx_tm_hdl->rx_thread[i])
++		if (!rx_tm_hdl->rx_thread[i] || !rx_tm_hdl->rx_thread[i]->task)
+ 			continue;
+ 		qdf_set_bit(RX_SHUTDOWN_EVENT,
+ 			    &rx_tm_hdl->rx_thread[i]->event_flag);
+@@ -1349,7 +1357,7 @@
+ 
+ 
+ 	for (i = 0; i < rx_tm_hdl->num_dp_rx_threads; i++) {
+-		if (!rx_tm_hdl->rx_thread[i])
++		if (!rx_tm_hdl->rx_thread[i] || !rx_tm_hdl->rx_thread[i]->task)
+ 			continue;
+ 		dp_debug("waiting for shutdown of thread %d", i);
+ 		qdf_wait_single_event(&rx_tm_hdl->rx_thread[i]->shutdown_event,

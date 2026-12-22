@@ -1,0 +1,26 @@
+--- a/core/hdd/src/wlan_hdd_stats.c
++++ b/core/hdd/src/wlan_hdd_stats.c
+@@ -985,7 +985,6 @@
+ 
+ 			peer_info = (struct wifi_peer_info *)
+-				((uint8_t *)peer_stat->peer_info +
+-				 (i * sizeof(struct wifi_peer_info)) +
+-				 (num_rate * sizeof(struct wifi_rate_stat)));
++				((uint8_t *)peer_info + sizeof(*peer_info) +
++				 num_rate * sizeof(struct wifi_rate_stat));
+ 			nla_nest_end(vendor_event, peers);
+ 		}
+--- a/core/hdd/src/wlan_hdd_debugfs_llstat.c
++++ b/core/hdd/src/wlan_hdd_debugfs_llstat.c
+@@ -213,8 +213,7 @@
+ 				rate_stat->retries_long);
+ 		}
+-		peer_info = (struct wifi_peer_info *) ((uint8_t *)
+-				peer_stat->peer_info + (i *
+-				sizeof(struct wifi_peer_info)) +
+-				(num_rate * sizeof(struct wifi_rate_stat)));
++		peer_info = (struct wifi_peer_info *)
++			((uint8_t *)peer_info + sizeof(*peer_info) +
++			 num_rate * sizeof(struct wifi_rate_stat));
+ 	}
+ 	ll_stats.len += len;

@@ -344,8 +344,9 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 		{
 			value.intval =
 				SEC_FUELGAUGE_CAPACITY_TYPE_RAW;
-			psy_do_property(battery->pdata->fuelgauge_name, get,
-				POWER_SUPPLY_PROP_CAPACITY, value);
+			if (psy_do_property(battery->pdata->fuelgauge_name, get,
+					POWER_SUPPLY_PROP_CAPACITY, value) < 0)
+				return -ENODATA;
 
 			i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
 				value.intval);
@@ -2837,10 +2838,7 @@ ssize_t sec_bat_store_attrs(
 						POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN, value);
 
 				/* update soc */
-				value.intval = 0;
-				psy_do_property(battery->pdata->fuelgauge_name, get,
-						POWER_SUPPLY_PROP_CAPACITY, value);
-				battery->capacity = value.intval;
+				sec_bat_update_capacity(battery);
 			} else {
 #if !defined(CONFIG_SAMSUNG_PRODUCT_SHIP)
 				battery->fg_reset = 1;
@@ -2860,10 +2858,7 @@ ssize_t sec_bat_store_attrs(
 					POWER_SUPPLY_EXT_PROP_CHARGE_FULL_REPCAP, value);
 
 				/* update soc */
-				value.intval = 0;
-				psy_do_property(battery->pdata->fuelgauge_name, get,
-						POWER_SUPPLY_PROP_CAPACITY, value);
-				battery->capacity = value.intval;
+				sec_bat_update_capacity(battery);
 			} else {
 #if !defined(CONFIG_SAMSUNG_PRODUCT_SHIP)
 				battery->fg_reset = 1;

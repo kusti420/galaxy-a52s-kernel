@@ -1,6 +1,6 @@
 # a52sxq_sd_ioerror.ko: Samsung's "SD card IO error" uevent on 6.12 (SPEC/03 D13)
 
-Status: **built, QEMU PASS (../sdfat-alias/qemu-test/run.sh, 9 checks for this module), not on a phone.**
+The checked-in binary predates the card-session changes. The earlier QEMU run (../sdfat-alias/qemu-test/run.sh, 9 checks) applies to that binary only.
 
 ## 5.4 reference (stock bone kernel, ~/git/kernel_a52sxq_bone)
 
@@ -24,6 +24,15 @@ at the R1 status of CMD12/13/17/18/24/25 and the cmd/data/stop results of the SD
 (= `/sys/devices/virtual/sec/sdcard`, created by a52sxq_sec_class.ko; looked up when the uevent is
 sent, so load order does not matter).
 
+Card sessions are identified by the attached card and its CID. During fresh enumeration, a
+request with no attached card ends the previous session, including for a recycled address
+and identical CID. Resume keeps the original card. Successful requests for the same card
+need no lock or device lookup. The parameter readers and notification worker check the
+currently registered SD device. A queued error from a removed card is discarded. If the
+uevent is already being sent during a swap, it cannot be recalled, but it does not count
+against the replacement. Run `./check-sessions.sh` on a Linux host for synthetic swaps,
+notification thresholds, concurrent diagnostic writes, delivery errors, clean I/O and getter checks.
+
 Differences from 5.4:
 - every completed request is judged on its own (5.4: once per failed block request, status + stop +
   cmd response ORed), so a sticky bit seen in two responses of one transfer counts twice;
@@ -34,9 +43,9 @@ Differences from 5.4:
 
 Nodes (`/sys/module/a52sxq_sd_ioerror/parameters/`): `sd_data` (0400, 5.4 sd_data format), `noti`
 (0400, uevents sent for the current card), `hooked` (0444, Y = probe registered), `test` (0200:
-`YES|NO|NoCard` sends the uevent once; touches no card).
+`YES|NO|NoCard` sends synchronously and returns delivery errors. Leaves queued card alerts intact).
 
-Imports 22, 0 CRC mismatches (GKI vmlinux `bsp612/out/lahaina/Module.symvers` + `sec_dev_get_by_name`
+Earlier binary: 22 imports, 0 CRC mismatches (GKI vmlinux `bsp612/out/lahaina/Module.symvers` + `sec_dev_get_by_name`
 0x52766e1a = sec_core.symvers = today's samsung612 sec_core.ko). Exports none. depends: sec_core.
 
 ## Build

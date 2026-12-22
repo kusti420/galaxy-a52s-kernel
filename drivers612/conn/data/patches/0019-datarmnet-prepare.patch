@@ -1,0 +1,49 @@
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index a7b946a0..bf95bd8a 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -1345,20 +1345,21 @@ static int qmi_rmnet_pm_notify_cb(struct notifier_block *notifier,
+ 
+ 	trace_dfc_pm_event(pm_event);
+ 
++	if (pm_event != PM_SUSPEND_PREPARE && pm_event != PM_POST_SUSPEND)
++		return NOTIFY_DONE;
++
++	/* work_exit unpublishes qmi and waits for SRCU before draining and
++	 * freeing rmnet_work. Both cancellation and queueing need that hold.
++	 */
++	srcu_idx = srcu_read_lock(&qmi_info_srcu);
++	qmi = srcu_dereference(qmi_info_srcu_ptr, &qmi_info_srcu);
++	if (!qmi)
++		goto out;
++
+ 	if (pm_event == PM_SUSPEND_PREPARE) {
+ 		if (rmnet_work && !rmnet_work_quit && rmnet_work_inited)
+ 			cancel_delayed_work_sync(&rmnet_work->work);
+-	} else if (pm_event == PM_POST_SUSPEND) {
+-		/* qmi_rmnet_work_exit() waits for this section before it
+-		 * cancels the work and frees it
+-		 */
+-		srcu_idx = srcu_read_lock(&qmi_info_srcu);
+-		qmi = srcu_dereference(qmi_info_srcu_ptr, &qmi_info_srcu);
+-		if (!qmi) {
+-			srcu_read_unlock(&qmi_info_srcu, srcu_idx);
+-			return NOTIFY_DONE;
+-		}
+-
++	} else {
+ 		/*
+ 		 * A packet may have queued a powersave exit just before
+ 		 * PREPARE cancelled the work. Keep that request even when
+@@ -1372,9 +1373,10 @@ static int qmi_rmnet_pm_notify_cb(struct notifier_block *notifier,
+ 			queue_delayed_work(rmnet_ps_wq, &rmnet_work->work,
+ 					   NO_DELAY);
+ 		}
+-		srcu_read_unlock(&qmi_info_srcu, srcu_idx);
+ 	}
+ 
++out:
++	srcu_read_unlock(&qmi_info_srcu, srcu_idx);
+ 	return NOTIFY_DONE;
+ }
+ 

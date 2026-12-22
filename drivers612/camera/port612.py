@@ -265,6 +265,112 @@ edit("cam_req_mgr/cam_req_mgr_dev.c", [("g_cam_req_mgr_timer_cachep->name", "\"c
 # (kernel_a52sxq_bone techpack/camera/drivers/cam_req_mgr/cam_req_mgr_core.h:16) has 5000 ms (SPEC/05 P1-3).
 edit("cam_req_mgr/cam_req_mgr_core.h", [("#define CAM_REQ_MGR_WATCHDOG_TIMEOUT          1000\n",
      "#define CAM_REQ_MGR_WATCHDOG_TIMEOUT          5000\n")])
+# Keep the SAFE LUT enabled while any full or paused IFE context owns it.
+safe_mgr = "cam_isp/isp_hw_mgr/cam_ife_hw_mgr.c"
+changes = [
+    ("/* entry function: stop_hw */",
+     """static void cam_ife_mgr_deinit_active(struct cam_ife_hw_mgr_ctx *ctx)
+{
+	if (!ctx->init_done)
+		return;
+
+	cam_ife_hw_mgr_deinit_hw(ctx);
+
+	mutex_lock(&g_ife_hw_mgr.ctx_mutex);
+	if (!atomic_dec_return(&g_ife_hw_mgr.active_ctx_cnt) &&
+		cam_ife_notify_safe_lut_scm(CAM_IFE_SAFE_DISABLE))
+		CAM_ERR(CAM_ISP, "SAFE SCM disable failed");
+	mutex_unlock(&g_ife_hw_mgr.ctx_mutex);
+}
+
+/* entry function: stop_hw */"""),
+    ("""	cam_ife_hw_mgr_deinit_hw(ctx);
+	CAM_DBG(CAM_ISP,
+		"Stop success for ctx id:%d rc :%d", ctx->ctx_index, rc);
+
+	mutex_lock(&g_ife_hw_mgr.ctx_mutex);
+	if (!atomic_dec_return(&g_ife_hw_mgr.active_ctx_cnt)) {
+		rc = cam_ife_notify_safe_lut_scm(CAM_IFE_SAFE_DISABLE);
+		if (rc) {
+			CAM_ERR(CAM_ISP,
+				"SAFE SCM call failed:Check TZ/HYP dependency");
+			rc = 0;
+		}
+	}
+	mutex_unlock(&g_ife_hw_mgr.ctx_mutex);""",
+     """	cam_ife_mgr_deinit_active(ctx);
+	CAM_DBG(CAM_ISP,
+		"Stop success for ctx id:%d rc :%d", ctx->ctx_index, rc);"""),
+    ("""	if (!atomic_fetch_inc(&g_ife_hw_mgr.active_ctx_cnt)) {
+		rc = cam_ife_notify_safe_lut_scm(CAM_IFE_SAFE_ENABLE);
+		if (rc) {
+			CAM_ERR(CAM_ISP,
+				"SAFE SCM call failed:Check TZ/HYP dependency");
+			rc = -EFAULT;
+			goto deinit_hw;
+		}
+	}""",
+     """	if (!atomic_read(&g_ife_hw_mgr.active_ctx_cnt) &&
+		cam_ife_notify_safe_lut_scm(CAM_IFE_SAFE_ENABLE)) {
+		mutex_unlock(&g_ife_hw_mgr.ctx_mutex);
+		CAM_ERR(CAM_ISP, "SAFE SCM enable failed");
+		rc = -EFAULT;
+		cam_ife_hw_mgr_deinit_hw(ctx);
+		goto tasklet_stop;
+	}
+	atomic_inc(&g_ife_hw_mgr.active_ctx_cnt);"""),
+    ("""safe_disable:
+	cam_ife_notify_safe_lut_scm(CAM_IFE_SAFE_DISABLE);
+
+deinit_hw:
+	cam_ife_hw_mgr_deinit_hw(ctx);""",
+     """safe_disable:
+	/* A resumed context still owns its original full-start reference. */
+	cam_ife_mgr_deinit_active(ctx);"""),
+    ("""	if (ctx->init_done)
+		cam_ife_hw_mgr_deinit_hw(ctx);""",
+     """	if (ctx->init_done)
+		cam_ife_mgr_deinit_active(ctx);"""),
+]
+mgr = read(os.path.join(root, safe_mgr))
+for old, new in changes:
+    if mgr.count(old) != 1 or new in mgr:
+        raise SystemExit(f"{safe_mgr}: expected one SAFE anchor: {old[:70]!r}")
+edit(safe_mgr, changes)
+
+# ISP passes a link handle on flush. Device lookup rejects every pause.
+# Publish READY only once the watchdog exists. On init failure preserve
+# the prior link state and propagate the error before notifying devices.
+crm = "cam_req_mgr/cam_req_mgr_core.c"
+ready = """			spin_lock_bh(&link->link_state_spin_lock);
+			link->state = CAM_CRM_LINK_STATE_READY;
+			spin_unlock_bh(&link->link_state_spin_lock);
+			if (control->init_timeout[i])
+				link->skip_init_frame = true;
+"""
+changes = [
+    ("link = (struct cam_req_mgr_core_link *)\n\t\tcam_get_device_priv(timer_data->link_hdl);",
+     "link = cam_get_link_priv(timer_data->link_hdl);"),
+    (ready, ""),
+    ("""				rc = -EFAULT;
+			}
+			/* Pause the timer before sensor stream on */
+			link->watchdog->pause_timer = true;""",
+     """				mutex_unlock(&link->lock);
+				break;
+			}
+			spin_lock_bh(&link->link_state_spin_lock);
+			link->watchdog->pause_timer = true;
+			link->skip_init_frame = !!control->init_timeout[i];
+			link->state = CAM_CRM_LINK_STATE_READY;
+			spin_unlock_bh(&link->link_state_spin_lock);"""),
+]
+core = read(os.path.join(root, crm))
+for old, new in changes:
+    if core.count(old) != 1:
+        raise SystemExit(f"{crm}: expected one watchdog anchor: {old[:70]!r}")
+edit(crm, changes)
+
 # kstrtol() is __must_check; keep the behaviour (value untouched on error), add a log
 resub("cam_sensor_module/cam_ois/cam_ois_mcu_stm32g.c", r"^(\t+)(kstrtol\([^;]*\));",
       r'\1if (\2)\n\1\tCAM_ERR(CAM_OIS, "gyro cal: bad number in efs data");', re.M)
@@ -355,3 +461,73 @@ edit("cam_utils/cam_soc_util.c", [
 open(os.path.join(root, "camera_main.c"), "a").write(
     "\nMODULE_IMPORT_NS(DMA_BUF);\n")
 print("\n".join(log))
+
+# Keep SM5714 errors visible through camera commands and rear_flash sysfs.
+def flash_edit(rel, pairs):
+    path = os.path.join(root, 'cam_sensor_module', rel)
+    text = read(path)
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise SystemExit(f"{path}: expected one flash anchor {old!r}")
+        text = text.replace(old, new)
+    with open(path, 'w') as stream:
+        stream.write(text)
+
+
+flash_edit('cam_flash/cam_flash_core.c', [
+    ('if (is_off_needed)\n\t\tcam_flash_off(fctrl);',
+     'if (is_off_needed)\n\t\trc = cam_flash_off(fctrl);'),
+    ('#elif defined(CONFIG_LEDS_SM5714)\nint cam_flash_off(struct cam_flash_ctrl *flash_ctrl)\n{',
+     '#elif defined(CONFIG_LEDS_SM5714)\nint cam_flash_off(struct cam_flash_ctrl *flash_ctrl)\n{\n\tint rc;\n'),
+    ('\tsm5714_fled_mode_ctrl(SM5714_FLED_MODE_OFF, 0);',
+     '\trc = sm5714_fled_mode_ctrl(SM5714_FLED_MODE_OFF, 0);\n\tif (rc < 0)\n\t\treturn rc;'),
+    ('"Flash off failed: %d", rc);\n\t\t\t\t\tcontinue;',
+     '"Flash off failed: %d", rc);\n\t\t\t\t\tgoto nrt_del_req;'),
+    ('\n\n// Re-Set the PMIC voltage 5V -> 9V\n#if defined(CONFIG_LEDS_SM5714)\n\tsm5714_fled_mode_ctrl(',
+     '\n\tint close_rc = 0;\n\n#if defined(CONFIG_LEDS_SM5714)\n\tclose_rc = sm5714_fled_mode_ctrl('),
+    ('\treturn rc;\n}\n\nvoid cam_flash_shutdown',
+     '\treturn close_rc ? close_rc : rc;\n}\n\nvoid cam_flash_shutdown')])
+flash_edit('cam_flash/cam_flash_dev.c', [
+    ('if (cam_flash_release_dev(fctrl))\n\t\t\tCAM_WARN(CAM_FLASH,\n'
+     '\t\t\t\t"Failed in destroying the device Handle");',
+     'rc = cam_flash_release_dev(fctrl);\n\t\tif (rc)\n'
+     '\t\t\tCAM_WARN(CAM_FLASH, "Flash release failed: %d", rc);'),
+    ('\t\tcam_flash_off(fctrl);',
+     '\t\trc = cam_flash_off(fctrl);\n\t\tif (rc)\n\t\t\tgoto release_mutex;')])
+flash_edit('cam_sensor_utils/cam_sysfs_init.c', [
+    ('\tsm5714_store(buf);',
+     '\tssize_t ret = sm5714_store(buf);\n\n\tif (ret < 0)\n\t\treturn ret;')])
+
+flash_edit('cam_flash/cam_flash_dev.h', [
+    (' * @last_flush_req',
+     ' * @off_pending         : failed PMIC OFF survives frame and handle teardown\n * @last_flush_req'),
+    ('int32_t                             apply_streamoff;',
+     'int32_t                             apply_streamoff;\n\tbool                                off_pending;')])
+
+flash_edit('cam_flash/cam_flash_core.c', [
+    ('if (is_off_needed)\n\t\trc = cam_flash_off(fctrl);',
+     'if (is_off_needed || (type == FLUSH_ALL && fctrl->off_pending))\n\t\trc = cam_flash_off(fctrl);'),
+    ('rc = sm5714_fled_mode_ctrl(SM5714_FLED_MODE_OFF, 0);',
+     'rc = sm5714_fled_mode_ctrl(SM5714_FLED_MODE_OFF, 0);\n\tflash_ctrl->off_pending = rc < 0;'),
+    ('close_rc = sm5714_fled_mode_ctrl(SM5714_FLED_MODE_CLOSE_FLASH, 0);',
+     'close_rc = sm5714_fled_mode_ctrl(SM5714_FLED_MODE_CLOSE_FLASH, 0);\n\tfctrl->off_pending = close_rc < 0;'),
+    ('if (fctrl->bridge_intf.device_hdl != 1) {',
+     'if (fctrl->bridge_intf.device_hdl != -1) {'),
+    ('if (fctrl->flash_state == CAM_FLASH_STATE_INIT)\n\t\treturn;',
+     'if (fctrl->flash_state == CAM_FLASH_STATE_INIT && !fctrl->off_pending)\n\t\treturn;'),
+    ('\t\tfctrl->func_tbl.flush_req(fctrl, FLUSH_ALL, 0);\n\t\trc = cam_flash_off(fctrl);',
+     '\t\trc = fctrl->func_tbl.flush_req(fctrl, FLUSH_ALL, 0);\n\t\tif (rc)\n\t\t\tCAM_ERR(CAM_FLASH, "Shutdown flush failed: %d", rc);\n\t\trc = cam_flash_off(fctrl);')])
+
+flash_edit('cam_flash/cam_flash_dev.c', [
+    ('case CAM_RELEASE_DEV: {',
+     'case CAM_RELEASE_DEV: {\n\t\tint flush_rc = 0;\n'),
+    ('\t\t\tfctrl->func_tbl.flush_req(fctrl, FLUSH_ALL, 0);\n\n\t\trc = cam_flash_release_dev(fctrl);',
+     '\t\t\tflush_rc = fctrl->func_tbl.flush_req(fctrl, FLUSH_ALL, 0);\n\n\t\trc = cam_flash_release_dev(fctrl);'),
+    ('CAM_WARN(CAM_FLASH, "Flash release failed: %d", rc);',
+     'CAM_WARN(CAM_FLASH, "Flash release failed: %d", rc);\n\t\tif (!rc)\n\t\t\trc = flush_rc;'),
+    ('\t\tfctrl->func_tbl.flush_req(fctrl, FLUSH_ALL, 0);\n\t\tfctrl->last_flush_req = 0;',
+     '\t\tflush_rc = fctrl->func_tbl.flush_req(fctrl, FLUSH_ALL, 0);\n\t\tfctrl->last_flush_req = 0;'),
+    ('case CAM_STOP_DEV: {',
+     'case CAM_STOP_DEV: {\n\t\tint flush_rc;\n'),
+    ('\t\trc = cam_flash_off(fctrl);\n\t\tif (rc)',
+     '\t\trc = cam_flash_off(fctrl);\n\t\tif (!rc)\n\t\t\trc = flush_rc;\n\t\tif (rc)')])

@@ -1,0 +1,14 @@
+--- a/kgsl_pwrscale.c
++++ b/kgsl_pwrscale.c
+@@ -518,6 +518,11 @@
+ 
+ static int kgsl_busmon_get_cur_freq(struct device *dev, unsigned long *freq)
+ {
++	struct kgsl_device *device = dev_get_drvdata(dev);
++	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
++
++	/* The bus governor indexes its table by GPU power level. */
++	*freq = pwr->pwrlevels[READ_ONCE(pwr->active_pwrlevel)].gpu_freq;
+ 	return 0;
+ }
+ 

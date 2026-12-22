@@ -159,6 +159,7 @@ int sensors_input_init(void)
 	if (ret < 0) {
 		pr_err("[SENSOR CORE] failed register meta dev\n");
 		input_free_device(meta_input_dev);
+		meta_input_dev = NULL;
 		return ret;
 	}
 
@@ -167,7 +168,7 @@ int sensors_input_init(void)
 	if (ret < 0) {
 		pr_err("[SENSOR CORE] failed create meta symlink\n");
 		input_unregister_device(meta_input_dev);
-		input_free_device(meta_input_dev);
+		meta_input_dev = NULL;
 		return ret;
 	}
 
@@ -179,7 +180,7 @@ void sensors_input_clean(void)
 	sensors_remove_symlink(&meta_input_dev->dev.kobj,
 		meta_input_dev->name);
 	input_unregister_device(meta_input_dev);
-	input_free_device(meta_input_dev);
+	meta_input_dev = NULL;
 }
 
 static int __init sensors_class_init(void)
@@ -202,9 +203,6 @@ static int __init sensors_class_init(void)
 
 		class_destroy(sensors_class);
 		return PTR_ERR(sensor_dev);
-	} else {
-		if ((device_create_file(sensor_dev, *sensor_attr)) < 0)
-			pr_err("[SENSOR CORE] failed flush device_file\n");
 	}
 
 	/* For symbolic link */
@@ -212,6 +210,7 @@ static int __init sensors_class_init(void)
 	if (IS_ERR(sensors_event_class)) {
 		pr_err("%s, create sensors_class is failed.(err=%d)\n",
 			__func__, IS_ERR(sensors_event_class));
+		device_destroy(sensors_class, sensor_dev->devt);
 		class_destroy(sensors_class);
 		return PTR_ERR(sensors_event_class);
 	}
@@ -222,6 +221,7 @@ static int __init sensors_class_init(void)
 		pr_err("[SENSORS CORE] symlink_dev create failed![%d]\n",
 			IS_ERR(symlink_dev));
 
+		device_destroy(sensors_class, sensor_dev->devt);
 		class_destroy(sensors_class);
 		class_destroy(sensors_event_class);
 		return PTR_ERR(symlink_dev);
@@ -230,22 +230,20 @@ static int __init sensors_class_init(void)
 	atomic_set(&sensor_count, 0);
 	sensors_class->dev_uevent = NULL;
 
-	sensors_input_init();
+	/* A flush write immediately reports events through meta_input_dev. */
+	if (!sensors_input_init() && device_create_file(sensor_dev, *sensor_attr) < 0)
+		pr_err("[SENSOR CORE] failed flush device_file\n");
 
 	return 0;
 }
 
 static void __exit sensors_class_exit(void)
 {
-	if (meta_input_dev)
+	if (meta_input_dev) {
+		device_remove_file(sensor_dev, *sensor_attr);
 		sensors_input_clean();
-
-	if (sensors_class || sensors_event_class) {
-		class_destroy(sensors_class);
-		sensors_class = NULL;
-		class_destroy(sensors_event_class);
-		sensors_event_class = NULL;
 	}
+	destroy_sensor_class();
 }
 
 subsys_initcall(sensors_class_init);

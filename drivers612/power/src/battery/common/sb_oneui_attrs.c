@@ -33,6 +33,7 @@
 
 static DEFINE_MUTEX(pt_lock);
 static bool pt_on;
+static bool pt_connected; /* cable work owns eligibility, serialized with sysfs */
 
 bool sb_oneui_pass_through(void)
 {
@@ -60,10 +61,21 @@ static void set_pass_through(struct sec_battery_info *battery, bool enable)
 	queue_delayed_work(battery->monitor_wqueue, &battery->monitor_work, 0);
 }
 
-/* cable removed (cw_nocharge_type) or slate mode (cw_slate_mode): a stale request never blocks the next charge */
+void sb_oneui_pass_through_cable_connected(void)
+{
+	mutex_lock(&pt_lock);
+	pt_connected = true;
+	mutex_unlock(&pt_lock);
+}
+
+/*
+ * Close admission before dropping our vote. The later voter sweep runs
+ * without pt_lock and must not race a successful new enable.
+ */
 void sb_oneui_pass_through_cable_removed(struct sec_battery_info *battery)
 {
 	mutex_lock(&pt_lock);
+	pt_connected = false;
 	if (pt_on) {
 		WRITE_ONCE(pt_on, false);
 		sec_vote(battery->chgen_vote, VOTER_PASS_THROUGH, false, 0);
@@ -108,6 +120,10 @@ static ssize_t pass_through_store(struct device *dev, struct device_attribute *a
 	}
 
 	mutex_lock(&pt_lock);
+	if (x && !pt_connected) {
+		mutex_unlock(&pt_lock);
+		return -ENODEV;
+	}
 	if (pt_on != !!x)
 		set_pass_through(battery, !!x);
 	mutex_unlock(&pt_lock);
@@ -145,7 +161,7 @@ void sb_oneui_attrs_init(struct sec_battery_info *battery)
 {
 	int i, rc;
 
-	WRITE_ONCE(pt_on, false);
+	sb_oneui_pass_through_cable_removed(battery);
 	for (i = 0; i < ARRAY_SIZE(oneui_attrs); i++) {
 		rc = device_create_file(&battery->psy_bat->dev, &oneui_attrs[i]);
 		pr_info("%s: %s (%d)\n", __func__, oneui_attrs[i].attr.name, rc);

@@ -1438,6 +1438,9 @@ int __mockable ss_wrapper_dsi_panel_tx_cmd_set(struct dsi_panel *panel, int type
 	if (dsi_display_clk_ctrl(display->dsi_clk_handle,
 				DSI_ALL_CLKS, DSI_CLK_OFF)) {
 		LCD_ERR(vdd, "[%s] fail to disable clocks\n", display->name);
+		/* A cleanup failure must not replay a successful DCS 0x29. */
+		if (type == TX_DISPLAY_ON)
+			return rc;
 		return -EBUSY;
 	}
 

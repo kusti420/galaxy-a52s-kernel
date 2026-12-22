@@ -26,14 +26,20 @@ Expected table on this phone (from the 6.12 policies, which read the same EPSS L
 = prime table above ltl_max (1804800/2 = 902400), then the silver table / 2. Not compared with a live 5.4 read
 (no 5.4 phone may be touched today).
 
-## Logic (= 5.4)
+## Cluster mapping (as in 5.4)
 min > 902400: silver min 1152000 (silver_min_lock), gold/prime min = value; else silver min = value*2.
 max >= 1056000: gold/prime max = value (silver free); max < 1056000: silver max = min(1804800, value*2),
-gold max = 691200 (g_fmin_up) if value == 902400 else gold fmin, prime max = prime fmin. over_limit and the
-userspace/touch interplay unchanged. WALT CONSERVATIVE sched boost while the prime cluster's QoS min > its fmin
+gold max = 691200 (g_fmin_up) if value == 902400 else gold fmin, prime max = prime fmin.
+WALT CONSERVATIVE sched boost while the prime cluster's QoS min > its fmin
 (sched_set_boost(2) / (-2), refcounted, as 5.4).
 
-## Differences from 5.4 (module on GKI)
+With a positive userspace cap and a positive over_limit, either a userspace or touch minimum
+above ltl_max can raise the cap to over_limit. Lowering the last high minimum directly or
+releasing it restores the saved cap. The driver applies the effective cap once to all three
+clusters and updates both override timers when the cap or over_limit changes.
+Run `bash test-ceiling.sh` on a 64-bit host to exercise these transitions with fake QoS requests.
+
+## Other differences from 5.4 (module on GKI)
 - /sys/power kobject from kernfs (power_kobj is not exported), as a52sxq_volkey.
 - Tables from policy->freq_table of cpu0/cpu7 (5.4: hook in qcom-cpufreq-hw).
 - One freq QoS request per cluster policy and id (5.4: one per CPU; only the first CPU of a cluster ever got a

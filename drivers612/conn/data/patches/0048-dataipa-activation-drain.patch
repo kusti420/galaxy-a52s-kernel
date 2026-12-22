@@ -1,0 +1,31 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c b/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
+index cd0f19d2..3313f84f 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
+@@ -879,6 +879,11 @@ int ipa_pm_deregister(u32 hdl)
+ 	}
+ 	spin_unlock_irqrestore(&client->state_lock, flags);
+ 
++	/* Activation completes before its worker runs the client callback.
++	 * Wait for that tail too, outside client_mutex which it takes.
++	 */
++	flush_work(&client->activate_work);
++
+ 	mutex_lock(&ipa_pm_ctx->client_mutex);
+ 
+ 	/* nullify pointers in pipe array */
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 450bc146..d4e12c87 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -3663,6 +3663,10 @@ static void ipa3_wwan_deregister_netdev_pm_client(void)
+ {
+ 	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->pm_hdl);
+ 	ipa_pm_deregister(rmnet_ipa3_ctx->pm_hdl);
++	/* A grant can queue a wake after remove cancelled it. Deregistration
++	 * drained the last producer, so finish the wake before the netdev goes.
++	 */
++	cancel_work_sync(&ipa3_tx_wakequeue_work);
+ 	/* EMB survives SSR, but the outgoing netdev's TX votes do not. */
+ 	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_pm_hdl);
+ }

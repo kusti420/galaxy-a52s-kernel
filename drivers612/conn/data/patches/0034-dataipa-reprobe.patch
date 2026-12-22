@@ -1,0 +1,17 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index ecc5406c..69d5b7f9 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -4177,8 +4177,10 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		ipa3_qmi_stop_workqueues();
+ 		ipa3_wan_ioctl_stop_qmi_messages();
+ 		ipa_stop_polling_stats();
+-		if (atomic_read(&rmnet_ipa3_ctx->is_initialized))
+-			wwan_unregister_driver();
++		/* A driver can still be registered after a failed warm
++		 * probe. Drop that registration so the next boot probes.
++		 */
++		wwan_unregister_driver();
+ 		if (ipa3_ctx->ipa_mhi_proxy)
+ 			imp_handle_modem_shutdown();
+ 		if (atomic_read(&rmnet_ipa3_ctx->is_ssr) &&

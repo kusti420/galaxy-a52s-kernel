@@ -18,6 +18,13 @@ set -u
 cd "$(dirname "$0")/.."
 NAME="${1:?name}"; IMG="${2:?Image}"; RD="${3:?ramdisk or -}"; DTB="${4:?dtb or -}"; CMD="${5:--}"
 case "${PHONE:-1}" in 1) S=PHONE1; export TSH_IP=172.16.42.1;; 2) S=PHONE2; export TSH_IP=172.16.43.1;; *) exit 1;; esac
+# The stock recovery exposes its shell over USB NCM. A custom harness may
+# use another transport. modprobe -n only checks host module availability.
+if [ "${HARNESS_IMG:-images/a52sxq-ack618-kexec2-recovery.img}" = images/a52sxq-ack618-kexec2-recovery.img ] &&
+   [ ! -d /sys/bus/usb/drivers/cdc_ncm ] && ! modprobe -n -q cdc_ncm; then
+  echo "Host USB NCM driver unavailable for $(uname -r); recovery shell would be unreachable" >&2
+  exit 1
+fi
 PORT=""; for d in /sys/bus/usb/devices/*; do [ "$(cat "$d/serial" 2>/dev/null)" = "$S" ] && PORT=$d; done
 [ -n "$PORT" ] || { echo "$S is not on USB"; exit 1; }
 export TSH_USB_PORT=${PORT##*/}
@@ -30,7 +37,11 @@ adb -s $S shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; don
 # root helper as in test-cycle.sh
 if adb -s $S shell 'su -c id' 2>/dev/null | grep -q uid=0; then R='su -c'; else adb -s $S root >/dev/null 2>&1; timeout 30 adb -s $S wait-for-device; R='sh -c'; fi
 stage() { # <local> <name>: skip if the same file is already there
-  local want; want=$(sha256sum "$1" | cut -c1-64)
+  local want
+  [ -f "$1" ] && [ -s "$1" ] || { echo "Missing or empty payload: $1" >&2; return 1; }
+  want=$(sha256sum < "$1") || return 1
+  want=${want%% *}
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || return 1
   local have; have=$(adb -s $S shell "$R 'sha256sum /cache/a52kx/$2 2>/dev/null'" | cut -c1-64)
   [ "$want" = "$have" ] && return 0
   adb -s $S push "$1" /data/local/tmp/kx.tmp >/dev/null || return 1
@@ -46,7 +57,12 @@ DTA=-; [ "$DTB" != - ] && [ "$DTB" != gen ] && { stage "$DTB" dtb || exit 1; DTA
 say "payload staged on $S:/cache/a52kx"
 NOFLASH=1 HOLD=1 ./test-cycle.sh "${HARNESS_IMG:-images/a52sxq-ack618-kexec2-recovery.img}" 70 > $L/harness-boot.out 2>&1 || { tail -n 3 $L/harness-boot.out; echo "harness did not come up"; exit 1; }
 python3 $T -t 20 'mkdir -p /mnt; mount -t ext4 -o ro /dev/disk/by-partlabel/cache /mnt 2>/dev/null || mount -t ext4 -o ro /dev/sda29 /mnt; ls -la /mnt/a52kx' > $L/stage.txt 2>&1
-grep -q Image $L/stage.txt || { cat $L/stage.txt; echo "cache not mounted in the harness"; python3 $T /leave >/dev/null 2>&1; }
+abort_preparation() {
+  say "$1; returning $S to installed Android"
+  KX_PORT="$TSH_USB_PORT" kexec/kx-finish.sh "$NAME" || exit 21
+  exit 1
+}
+grep -q Image "$L/stage.txt" || { cat "$L/stage.txt"; abort_preparation "cache not mounted in the harness"; }
 if [ "$DTB" = gen ]; then
   # dtb for a DIFFERENT kernel: its own base (+overlay) with this boot's bootloader and
   # hypervisor patches copied from the harness's live tree (kexec/mkkexecdtb.py)
@@ -55,7 +71,7 @@ if [ "$DTB" = gen ]; then
   python3 kexec/mkkexecdtb.py --base "${KEXEC_BASE:-bsp612/out/dist/dtb/yupik.dtb}" $( [ "${KEXEC_OVERLAY:-}" = none ] || echo --overlay "${KEXEC_OVERLAY:-bsp612/out/bringup/a52sxq-bringup.dtbo}" ) --live $L/harness-live.dtb -o $L/kexec.dtb > $L/mkkexecdtb.txt 2>&1 \
     && { for try in 1 2 3; do tools/tput.py $L/kexec.dtb /tmp/kx.dtb > $L/tput.txt 2>&1 && break; \
          echo "dtb push attempt $try failed: $(tail -n 1 $L/tput.txt)"; sleep 2; false; done; } \
-    || { for f in $L/mkkexecdtb.txt $L/tput.txt; do tail -n 3 $f; done; echo "building or pushing the kexec dtb failed"; python3 $T -t 3 /leave >/dev/null 2>&1; }
+    || { for f in $L/mkkexecdtb.txt $L/tput.txt; do tail -n 3 $f; done; abort_preparation "building or pushing the kexec dtb failed"; }
   DTA=/tmp/kx.dtb
 fi
 # The harness refuses to jump in safe mode (previous boot not cleanly ended). That guard is for

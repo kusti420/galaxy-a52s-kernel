@@ -1,0 +1,80 @@
+--- a/os_if/twt/src/osif_twt_ext_req.c
++++ b/os_if/twt/src/osif_twt_ext_req.c
+@@ -1437,24 +1437,25 @@
+ 	struct wlan_objmgr_psoc *psoc;
+ 	int ret = 0, id;
+ 	uint32_t vdev_id;
+ 	struct  twt_pause_dialog_cmd_param params = {0};
+ 
+ 	psoc = wlan_vdev_get_psoc(vdev);
+ 	if (!psoc) {
+ 		osif_err("NULL psoc");
+ 		return -EINVAL;
+ 	}
+ 
+ 	vdev_id = wlan_vdev_get_id(vdev);
++	params.vdev_id = vdev_id;
+ 	ret = osif_is_twt_command_allowed(vdev, vdev_id, psoc);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = osif_fill_peer_macaddr(vdev, params.peer_macaddr.bytes);
+ 	if (ret)
+ 		return ret;
+ 
+ 	if (twt_param_attr) {
+ 		ret = wlan_cfg80211_nla_parse_nested(tb,
+ 					QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX,
+ 					twt_param_attr,
+@@ -1486,24 +1487,25 @@
+ 	int ret = 0;
+ 	uint32_t vdev_id;
+ 	int id, id2;
+ 	struct  twt_resume_dialog_cmd_param params = {0};
+ 
+ 	psoc = wlan_vdev_get_psoc(vdev);
+ 	if (!psoc) {
+ 		osif_err("NULL psoc");
+ 		return -EINVAL;
+ 	}
+ 
+ 	vdev_id = wlan_vdev_get_id(vdev);
++	params.vdev_id = vdev_id;
+ 
+ 	ret = osif_is_twt_command_allowed(vdev, vdev_id, psoc);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = osif_fill_peer_macaddr(vdev, params.peer_macaddr.bytes);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = wlan_cfg80211_nla_parse_nested(tb,
+ 				QCA_WLAN_VENDOR_ATTR_TWT_RESUME_MAX,
+ 				twt_param_attr,
+@@ -1550,24 +1552,25 @@
+ 	struct wlan_objmgr_psoc *psoc;
+ 	int ret = 0, id;
+ 	uint32_t vdev_id;
+ 	struct  twt_nudge_dialog_cmd_param params = {0};
+ 
+ 	psoc = wlan_vdev_get_psoc(vdev);
+ 	if (!psoc) {
+ 		osif_err("NULL psoc");
+ 		return -EINVAL;
+ 	}
+ 
+ 	vdev_id = wlan_vdev_get_id(vdev);
++	params.vdev_id = vdev_id;
+ 	ret = osif_is_twt_command_allowed(vdev, vdev_id, psoc);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = wlan_cfg80211_nla_parse_nested(tb,
+ 				QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_MAX,
+ 				twt_param_attr,
+ 				qca_wlan_vendor_twt_nudge_dialog_policy);
+ 	if (ret)
+ 		return ret;
+ 
+ 	id = QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_MAC_ADDR;

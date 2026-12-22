@@ -1,0 +1,13 @@
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -7014,6 +7014,10 @@
+ 	{"CHANNEL_SWITCH",            drv_cmd_set_channel_switch, true},
+ 	{"SETANTENNAMODE",            drv_cmd_set_antenna_mode, true},
+ 	{"GETANTENNAMODE",            drv_cmd_get_antenna_mode, false},
++#ifdef DISABLE_CHANNEL_LIST
++	{"SET_INDOOR_CHANNELS",       drv_cmd_set_disable_chan_list, true},
++	{"GET_INDOOR_CHANNELS",       drv_cmd_get_disable_chan_list, false},
++#endif
+ 	{"SET_DISABLE_CHANNEL_LIST",  drv_cmd_set_disable_chan_list, true},
+ 	{"GET_DISABLE_CHANNEL_LIST",  drv_cmd_get_disable_chan_list, false},
+ 	{"GET_ANI_LEVEL",             drv_cmd_get_ani_level, false},

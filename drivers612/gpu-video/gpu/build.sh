@@ -12,7 +12,7 @@ MK=(make -C "$BSP/kernel" O="$BSP/out/lahaina" ARCH=arm64 LLVM="$CLANG/" KCONFIG
     CONFIG_ARCH_LAHAINA=y CONFIG_ARCH_YUPIK=y KGSL_RECLAIM="${KGSL_RECLAIM:-n}"
     KCFLAGS="-I$BSP/kernel/drivers/devfreq ${A52_KCFLAGS:-}" SOCINCLUDE="$INC")
 if [ "${1:-}" = clean ]; then "${MK[@]}" clean; exit; fi
-"${MK[@]}" modules 2>&1 | tee "$G/build.log" | grep -E 'error|warning|ERROR|WARNING|LD \[M\]' || true
+"${MK[@]}" modules 2>&1 | tee "$G/build.log" | awk '/error|warning|ERROR|WARNING|LD \[M\]/ { print; fflush() }'
 ls -l "$G/src/msm_kgsl.ko"
 # unresolved-symbol check: every undefined symbol must be exported by vmlinux or a soc-repo module
 export LC_ALL=C

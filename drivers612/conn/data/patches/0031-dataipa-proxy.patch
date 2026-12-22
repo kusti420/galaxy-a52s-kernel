@@ -1,0 +1,75 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 84510dfc..1577dd7b 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -4116,6 +4116,11 @@ static void ipa3_handle_modem_minidump(void)
+ 	}
+ }
+ 
++/* A warm MPSS boot with uC loaded owns one vote until handshake
++ * or the next shutdown. A failed INIT may never deliver a handshake.
++ */
++static atomic_t ipa3_ssr_powerup_vote = ATOMIC_INIT(0);
++
+ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			   unsigned long code,
+ 			   void *data)
+@@ -4145,6 +4150,11 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		IPAWANINFO("IPA received MPSS BEFORE_SHUTDOWN\n");
+ 		/* hold a proxy vote for the modem. */
+ 		ipa3_proxy_clk_vote(atomic_read(&rmnet_ipa3_ctx->is_ssr));
++		/* The shutdown vote now protects cleanup, even if a late
++		 * handshake races us for the previous powerup vote.
++		 */
++		if (atomic_xchg(&ipa3_ssr_powerup_vote, 0))
++			ipa3_proxy_clk_unvote();
+ 		/* send SSR before-shutdown notification to IPACM */
+ 		notify_data = data;
+ 		if (notify_data->crashed)
+@@ -4174,6 +4184,10 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 	case SUBSYS_AFTER_SHUTDOWN:
+ #endif
+ 		IPAWANINFO("IPA Received MPSS AFTER_SHUTDOWN\n");
++		/* An aborted powerup goes straight here. In that case the
++		 * normal unvote below retires the powerup vote itself.
++		 */
++		atomic_set(&ipa3_ssr_powerup_vote, 0);
+ 		ipa3_proxy_clk_unvote();
+ 		/* Clean up netdev resources in AFTER_SHUTDOWN for remoteproc
+ 		 * enabled targets. */
+@@ -4214,7 +4228,15 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			ipa3_q6_pre_powerup_cleanup();
+ 		}
+ 		/* hold a proxy vote for the modem. */
+-		ipa3_proxy_clk_vote(atomic_read(&rmnet_ipa3_ctx->is_ssr));
++		if (!atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
++			ipa3_proxy_clk_vote(false);
++		} else if (ipa3_uc_loaded_check()) {
++			/* Sample uC once, matching ipa3_proxy_clk_vote(true).
++			 * Before uC load there is no extra vote to retire.
++			 */
++			ipa3_proxy_clk_vote(false);
++			atomic_set(&ipa3_ssr_powerup_vote, 1);
++		}
+ 		ipa3_reset_freeze_vote();
+ 		IPAWANINFO("IPA BEFORE_POWERUP handling is complete\n");
+ 		break;
+@@ -5887,16 +5909,10 @@ void ipa3_broadcast_quota_reach_ind(u32 mux_id,
+ void ipa3_q6_handshake_complete(bool ssr_bootup)
+ {
+ 	/* It is required to recover the network stats after SSR recovery */
+-	if (ssr_bootup) {
+-		/*
+-		 * In case the uC is required to be loaded by the Modem,
+-		 * the proxy vote will be removed only when uC loading is
+-		 * complete and indication is received by the AP. After SSR,
+-		 * uC is already loaded. Therefore, proxy vote can be removed
+-		 * once Modem init is complete.
+-		 */
++	if (atomic_xchg(&ipa3_ssr_powerup_vote, 0))
+ 		ipa3_proxy_clk_unvote();
+ 
++	if (ssr_bootup) {
+ 		/* send SSR power-up notification to IPACM */
+ 		rmnet_ipa_send_ssr_notification(true);
+ 

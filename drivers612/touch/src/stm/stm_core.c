@@ -1350,6 +1350,7 @@ static ssize_t secure_touch_enable_store(struct device *dev,
 
 		stm_pm_runtime_put_sync(ts);
 		atomic_set(&ts->secure_enabled, 0);
+		stm_ts_sync_wirecharger(ts, false);
 
 		sysfs_notify(&ts->plat_data->input_dev->dev.kobj, NULL, "secure_touch");
 
@@ -1580,8 +1581,7 @@ void stm_ts_reinit(void *data)
 	if (ts->plat_data->wirelesscharger_mode != TYPE_WIRELESS_CHARGER_NONE)
 		stm_ts_set_wirelesscharger_mode(ts);
 
-	if (ts->charger_mode != TYPE_WIRE_CHARGER_NONE)
-		stm_ts_set_wirecharger_mode(ts);
+	stm_ts_sync_wirecharger(ts, true);
 
 	stm_ts_set_cover_type(ts, ts->plat_data->touch_functions & STM_TS_TOUCHTYPE_BIT_COVER);
 
@@ -1644,7 +1644,7 @@ static void stm_ts_coord_parsing(struct stm_ts_data *ts, struct stm_ts_event_coo
 		ts->plat_data->coord[t_id].palm_count++;
 
 	ts->plat_data->coord[t_id].palm = (ts->plat_data->coord[t_id].ttype == STM_TS_TOUCHTYPE_PALM);
-	if (ts->plat_data->coord[t_id].palm)
+	if (ts->plat_data->coord[t_id].palm && p_event_coord->tchsta != SEC_TS_COORDINATE_ACTION_RELEASE)
 		ts->plat_data->palm_flag |= (1 << t_id);
 	else
 		ts->plat_data->palm_flag &= ~(1 << t_id);
@@ -1772,8 +1772,21 @@ static void stm_ts_coordinate_event(struct stm_ts_data *ts, u8 *event_buff)
 
 	t_id = p_event_coord->tid;
 
+	/* NONE carries no contact transition. Keep the last reported slot. */
+	if (p_event_coord->tchsta == SEC_TS_COORDINATE_ACTION_NONE)
+		return;
+
 	if (t_id < SEC_TS_SUPPORT_TOUCH_COUNT) {
 		ts->plat_data->prev_coord[t_id] = ts->plat_data->coord[t_id];
+		/* A reused slot starts a new palm transition history. */
+		if (ts->plat_data->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_NONE ||
+		    ts->plat_data->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_RELEASE) {
+			ts->plat_data->coord[t_id].palm = false;
+			ts->plat_data->coord[t_id].palm_count = 0;
+			ts->plat_data->coord[t_id].noise_level = 0;
+			ts->plat_data->coord[t_id].max_strength = 0;
+			ts->plat_data->coord[t_id].hover_id_num = 0;
+		}
 		stm_ts_coord_parsing(ts, p_event_coord, t_id);
 
 		if ((ts->plat_data->coord[t_id].ttype == STM_TS_TOUCHTYPE_NORMAL)
@@ -1782,9 +1795,23 @@ static void stm_ts_coordinate_event(struct stm_ts_data *ts, u8 *event_buff)
 				|| (ts->plat_data->coord[t_id].ttype == STM_TS_TOUCHTYPE_GLOVE)) {
 			sec_input_coord_event_fill_slot(&ts->client->dev, t_id);
 		} else {
+			/* Ignore filtered contacts without poisoning the last reported
+			 * slot. Still close a reported finger on a release packet. */
+			bool release = p_event_coord->tchsta == SEC_TS_COORDINATE_ACTION_RELEASE;
+
+			ts->plat_data->coord[t_id] = ts->plat_data->prev_coord[t_id];
+			if (ts->plat_data->prev_coord[t_id].palm &&
+			    (ts->plat_data->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_PRESS ||
+			     ts->plat_data->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_MOVE))
+				ts->plat_data->palm_flag |= 1 << t_id;
+			if (release && (ts->plat_data->coord[t_id].action == SEC_TS_COORDINATE_ACTION_PRESS ||
+					ts->plat_data->coord[t_id].action == SEC_TS_COORDINATE_ACTION_MOVE)) {
+				ts->plat_data->coord[t_id].action = SEC_TS_COORDINATE_ACTION_RELEASE;
+				sec_input_coord_event_fill_slot(&ts->client->dev, t_id);
+			}
 			input_err(true, &ts->client->dev,
 					"%s: do not support coordinate type(%d)\n",
-					__func__, ts->plat_data->coord[t_id].ttype);
+					__func__, (p_event_coord->ttype_3_2 << 2) | p_event_coord->ttype_1_0);
 		}
 	} else {
 		input_err(true, &ts->client->dev, "%s: tid(%d) is out of range\n", __func__, t_id);
@@ -2222,12 +2249,19 @@ int stm_ts_input_open(struct input_dev *dev)
 	mutex_lock(&ts->switching_mutex);
 
 	if (ts->plat_data->power_state == SEC_INPUT_STATE_LPM) {
+		stm_ts_sync_wirecharger(ts, false);
 		ts->plat_data->lpmode(ts, TO_TOUCH_MODE);
 		sec_input_set_grip_type(&ts->client->dev, ONLY_EDGE_HANDLER);
 	} else {
 		ret = ts->plat_data->start_device(ts);
 		if (ret < 0)
 			input_err(true, &ts->client->dev, "%s: Failed to start device\n", __func__);
+		if (ret < 0 && ts->plat_data->power_state == SEC_INPUT_STATE_POWER_OFF) {
+			ts->plat_data->enabled = false;
+			mutex_unlock(&ts->switching_mutex);
+			mutex_unlock(&ts->modechange);
+			return ret;
+		}
 	}
 	mutex_unlock(&ts->switching_mutex);
 
@@ -2275,11 +2309,12 @@ retry_fodmode:
 		}
 	}
 
+	mutex_lock(&ts->modechange);
 	cancel_delayed_work(&ts->work_print_info);
 	ts->plat_data->print_info_cnt_open = 0;
 	ts->plat_data->print_info_cnt_release = 0;
-	if (!ts->plat_data->shutdown_called)
-		schedule_work(&ts->work_print_info.work);
+	stm_ts_queue_print_info_locked(ts, 0);
+	mutex_unlock(&ts->modechange);
 	mutex_lock(&ts->switching_mutex);
 	ts->flip_status_prev = ts->flip_status_current;
 	mutex_unlock(&ts->switching_mutex);
@@ -2423,6 +2458,7 @@ void stm_ts_input_close(struct input_dev *dev)
 int stm_ts_stop_device(void *data)
 {
 	struct stm_ts_data *ts = (struct stm_ts_data *)data;
+	int ret;
 
 	input_info(true, &ts->client->dev, "%s\n", __func__);
 
@@ -2430,7 +2466,7 @@ int stm_ts_stop_device(void *data)
 
 	if (ts->plat_data->power_state == SEC_INPUT_STATE_POWER_OFF) {
 		input_err(true, &ts->client->dev, "%s: already power off\n", __func__);
-		goto out;
+		goto power_off;
 	}
 
 	disable_irq(ts->irq);
@@ -2445,16 +2481,19 @@ int stm_ts_stop_device(void *data)
 	if (ts->plat_data->unuse_dvdd_power)
 		ts->stm_ts_command(ts, STM_TS_CMD_SENSE_OFF, false);
 
+	mutex_lock(&ts->charger_mutex);
 	ts->plat_data->power_state = SEC_INPUT_STATE_POWER_OFF;
+	mutex_unlock(&ts->charger_mutex);
 
 	stm_ts_locked_release_all_finger(ts);
 
-	ts->plat_data->power(&ts->client->dev, false);
+power_off:
+	/* Logical OFF gates transfers even when a rail still needs release. */
+	ret = ts->plat_data->power(&ts->client->dev, false);
 	ts->plat_data->pinctrl_configure(&ts->client->dev, false);
 
-out:
 	mutex_unlock(&ts->device_mutex);
-	return 0;
+	return ret;
 }
 
 int stm_ts_start_device(void *data)
@@ -2465,9 +2504,8 @@ int stm_ts_start_device(void *data)
 
 	input_info(true, &ts->client->dev, "%s\n", __func__);
 
-	ts->plat_data->pinctrl_configure(&ts->client->dev, true);
-
 	mutex_lock(&ts->device_mutex);
+	ts->plat_data->pinctrl_configure(&ts->client->dev, true);
 
 	if (ts->plat_data->power_state == SEC_INPUT_STATE_POWER_ON) {
 		input_err(true, &ts->client->dev, "%s: already power on\n", __func__);
@@ -2476,7 +2514,11 @@ int stm_ts_start_device(void *data)
 
 	stm_ts_locked_release_all_finger(ts);
 
-	ts->plat_data->power(&ts->client->dev, true);
+	ret = ts->plat_data->power(&ts->client->dev, true);
+	if (ret) {
+		ts->plat_data->pinctrl_configure(&ts->client->dev, false);
+		goto out;
+	}
 
 	sec_delay(TOUCH_POWER_ON_DWORK_TIME);
 
@@ -2506,7 +2548,11 @@ static int stm_ts_hw_init(struct stm_ts_data *ts)
 
 	ts->plat_data->pinctrl_configure(&ts->client->dev, true);
 
-	ts->plat_data->power(&ts->client->dev, true);
+	ret = ts->plat_data->power(&ts->client->dev, true);
+	if (ret) {
+		ts->plat_data->pinctrl_configure(&ts->client->dev, false);
+		return ret;
+	}
 	if (!ts->plat_data->regulator_boot_on)
 		sec_delay(TOUCH_POWER_ON_DWORK_TIME);
 
@@ -2562,7 +2608,8 @@ static int stm_ts_hw_init(struct stm_ts_data *ts)
 		return ret;
 	}
 
-	ts->pFrame = kzalloc(ts->rx_count * ts->tx_count * 2 + 1, GFP_KERNEL);
+	/* One trailing byte for stm_ts_frame_type(), zero until a successful read. */
+	ts->pFrame = kzalloc(ts->rx_count * ts->tx_count * sizeof(*ts->pFrame) + 1, GFP_KERNEL);
 	if (!ts->pFrame) {
 		ret = -ENOMEM;
 		return ret;
@@ -2699,6 +2746,7 @@ static int stm_ts_init(struct stm_ts_data *ts)
 #endif
 #endif
 	mutex_init(&ts->device_mutex);
+	mutex_init(&ts->charger_mutex);
 	mutex_init(&ts->read_write_mutex);
 	mutex_init(&ts->eventlock);
 	mutex_init(&ts->modechange);
@@ -2973,7 +3021,9 @@ int stm_ts_remove(struct stm_ts_data *ts)
 	stm_ts_tool_proc_remove();
 #endif
 	mutex_lock(&ts->modechange);
+	mutex_lock(&ts->charger_mutex);
 	ts->plat_data->shutdown_called = true;
+	mutex_unlock(&ts->charger_mutex);
 	mutex_unlock(&ts->modechange);
 
 	disable_irq_nosync(ts->client->irq);
@@ -2995,7 +3045,9 @@ void stm_ts_shutdown(struct stm_ts_data *ts)
 #if IS_ENABLED(CONFIG_PM)
 int stm_ts_pm_suspend(struct stm_ts_data *ts)
 {
+	mutex_lock(&ts->charger_mutex);
 	reinit_completion(&ts->plat_data->resume_done);
+	mutex_unlock(&ts->charger_mutex);
 
 	return 0;
 }
@@ -3003,6 +3055,7 @@ int stm_ts_pm_suspend(struct stm_ts_data *ts)
 int stm_ts_pm_resume(struct stm_ts_data *ts)
 {
 	complete_all(&ts->plat_data->resume_done);
+	stm_ts_sync_wirecharger(ts, false);
 
 	return 0;
 }

@@ -1,0 +1,41 @@
+Subject: usb: preserve shipped stream lifetime checks on clean assembly
+
+The 6.12 donor predates the shipped USB audio service checks. Restore
+the missing substream error, inactive stream guard and bounded release
+before applying the unprobed service teardown change.
+
+--- a/sound/usb/usb_audio_qmi_svc.c
++++ b/sound/usb/usb_audio_qmi_svc.c
+@@ -1466,7 +1466,8 @@
+ 
+ 	if (!subs) {
+ 		uaudio_err("invalid substream\n");
+-		return -EFAULT;
++		/* the card may be gone, the caller must not touch chip */
++		return -ENODEV;
+ 	}
+ 
+ 	chip = uadev[pcm_card_num].chip;
+@@ -1494,6 +1495,13 @@
+ 		uaudio_err("interface# %d already in use card# %d\n",
+ 			subs->cur_audiofmt ? subs->cur_audiofmt->iface : -1, pcm_card_num);
+ 		return -EBUSY;
++	}
++
++	/* disable of a stream that was never enabled or is already released */
++	if (!req_msg->enable && (*info_idx < 0)) {
++		uaudio_err("no active stream for card# %u, dev# %u dir%u\n",
++				pcm_card_num, pcm_dev_num, direction);
++		return -ENODEV;
+ 	}
+ 
+ 	return 0;
+@@ -1621,7 +1629,7 @@
+ 			uaudio_dbg("release resources: intf# %d card# %d\n",
+ 					info->intf_num, pcm_card_num);
+ 		}
+-		if (atomic_dec_and_test(&uadev[pcm_card_num].in_use))
++		if (atomic_dec_if_positive(&uadev[pcm_card_num].in_use) == 0)
+ 			uaudio_dev_release(&uadev[pcm_card_num]);
+ 		mutex_unlock(&chip->mutex);
+ 	}

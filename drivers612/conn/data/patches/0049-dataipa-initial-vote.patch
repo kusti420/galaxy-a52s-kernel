@@ -1,0 +1,86 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index d4e12c87..d8e6d8cc 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -3710,7 +3710,7 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	int ret, i, j;
+ 	struct net_device *dev;
+ 	int wan_cons_ep;
+-	bool warm, acquire;
++	bool acquire;
+ 
+ 	pr_info("rmnet_ipa3 started initialization\n");
+ 
+@@ -3765,7 +3765,6 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	/* SSR describes the modem, not ownership. A failed initial
+ 	 * probe leaves no ioctl device or Q6 clients to inherit.
+ 	 */
+-	warm = atomic_read(&rmnet_ipa3_ctx->is_ssr);
+ 	acquire = !rmnet_ipa3_ctx->wan_resources;
+ 	if (acquire) {
+ 		ret = ipa3_wan_ioctl_init();
+@@ -3853,7 +3852,10 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	 */
+ 	rmnet_ipa3_ctx->wan_resources = true;
+ 	atomic_set(&rmnet_ipa3_ctx->is_initialized, 1);
+-	if (!warm &&
++	/* ipa3_post_init took one vote for the first successful probe,
++	 * which can follow a failed cold probe and a modem restart.
++	 */
++	if (acquire &&
+ 		ipa3_ctx_get_type(IPA_HW_TYPE) !=
+ 		IPA_HW_v4_0) {
+ 		/* offline charging mode */
+@@ -4181,6 +4183,11 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			   unsigned long code,
+ 			   void *data)
+ {
++	/* Whether the last BEFORE event took the vote AFTER_SHUTDOWN drops.
++	 * Modem transitions are serialized. uC can load in between, so do
++	 * not sample it again.
++	 */
++	static bool shutdown_vote;
+ 	struct qcom_ssr_notify_data *notify_data;
+ 
+ 	if (!ipa3_rmnet_ctx.ipa_rmnet_ssr)
+@@ -4205,7 +4212,10 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ #endif
+ 		IPAWANINFO("IPA received MPSS BEFORE_SHUTDOWN\n");
+ 		/* hold a proxy vote for the modem. */
+-		ipa3_proxy_clk_vote(atomic_read(&rmnet_ipa3_ctx->is_ssr));
++		shutdown_vote = !atomic_read(&rmnet_ipa3_ctx->is_ssr) ||
++			ipa3_uc_loaded_check();
++		if (shutdown_vote)
++			ipa3_proxy_clk_vote(false);
+ 		/* The shutdown vote now protects cleanup, even if a late
+ 		 * handshake races us for the previous powerup vote.
+ 		 */
+@@ -4249,7 +4259,10 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		 * normal unvote below retires the powerup vote itself.
+ 		 */
+ 		atomic_set(&ipa3_ssr_powerup_vote, 0);
+-		ipa3_proxy_clk_unvote();
++		if (shutdown_vote) {
++			shutdown_vote = false;
++			ipa3_proxy_clk_unvote();
++		}
+ 		/* Clean up netdev resources in AFTER_SHUTDOWN for remoteproc
+ 		 * enabled targets. */
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
+@@ -4289,6 +4302,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			ipa3_q6_pre_powerup_cleanup();
+ 		}
+ 		/* hold a proxy vote for the modem. */
++		shutdown_vote = true;
+ 		if (!atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+ 			ipa3_proxy_clk_vote(false);
+ 		} else if (ipa3_uc_loaded_check()) {
+@@ -4297,6 +4311,8 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			 */
+ 			ipa3_proxy_clk_vote(false);
+ 			atomic_set(&ipa3_ssr_powerup_vote, 1);
++		} else {
++			shutdown_vote = false;
+ 		}
+ 		ipa3_reset_freeze_vote();
+ 		IPAWANINFO("IPA BEFORE_POWERUP handling is complete\n");

@@ -1,0 +1,58 @@
+--- a/components/umac/twt/core/src/wlan_twt_main.c
++++ b/components/umac/twt/core/src/wlan_twt_main.c
+@@ -1696,20 +1696,21 @@
+ 
+ 	wlan_objmgr_peer_release_ref(peer, WLAN_TWT_ID);
+ }
+ 
+ enum wlan_twt_session_state
+ wlan_twt_get_session_state(struct wlan_objmgr_psoc *psoc,
+ 			   struct qdf_mac_addr *peer_mac, uint8_t dialog_id)
+ {
+ 	struct wlan_objmgr_peer *peer;
+ 	struct twt_peer_priv_obj *peer_priv;
++	enum wlan_twt_session_state state = WLAN_TWT_SETUP_STATE_NOT_ESTABLISHED;
+ 	uint8_t i;
+ 
+ 	peer = wlan_objmgr_get_peer_by_mac(psoc, peer_mac->bytes,
+ 					   WLAN_TWT_ID);
+ 
+ 	if (!peer) {
+ 		twt_err("Peer object not found "QDF_MAC_ADDR_FMT,
+ 			QDF_MAC_ADDR_REF(peer_mac->bytes));
+ 		return WLAN_TWT_SETUP_STATE_NOT_ESTABLISHED;
+ 	}
+@@ -1720,30 +1721,29 @@
+ 	if (!peer_priv) {
+ 		wlan_objmgr_peer_release_ref(peer, WLAN_TWT_ID);
+ 		twt_err(" peer twt component object is NULL");
+ 		return WLAN_TWT_SETUP_STATE_NOT_ESTABLISHED;
+ 	}
+ 
+ 	qdf_mutex_acquire(&peer_priv->twt_peer_lock);
+ 	for (i = 0; i < peer_priv->num_twt_sessions; i++) {
+ 		if (peer_priv->session_info[i].dialog_id == dialog_id &&
+ 		    dialog_id != TWT_ALL_SESSIONS_DIALOG_ID) {
+-		    qdf_mutex_release(&peer_priv->twt_peer_lock);
+-		    wlan_objmgr_peer_release_ref(peer, WLAN_TWT_ID);
+-			return peer_priv->session_info[i].state;
++			state = peer_priv->session_info[i].state;
++			break;
+ 		}
+ 	}
+ 
+ 	qdf_mutex_release(&peer_priv->twt_peer_lock);
+ 	wlan_objmgr_peer_release_ref(peer, WLAN_TWT_ID);
+ 
+-	return WLAN_TWT_SETUP_STATE_NOT_ESTABLISHED;
++	return state;
+ }
+ 
+ /**
+  * wlan_twt_process_renego_failure() - Process TWT re-negotiation failure
+  * @psoc: psoc
+  * @event: pointer to event buf containing twt response parameters
+  *
+  * Return: None
+  */
+ static void

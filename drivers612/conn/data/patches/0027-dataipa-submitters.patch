@@ -1,0 +1,198 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
+index 96e0b63c..6e83525b 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
+@@ -58,6 +58,8 @@ struct rmnet_ctl_ipa3_context {
+ 	u32 apps_to_ipa3_low_lat_hdl;
+ 	u32 ipa3_to_apps_low_lat_hdl;
+ 	spinlock_t tx_lock;
++	/* Direct senders and the worker own PM until they publish TX results. */
++	unsigned int submitters;
+ 	struct ipa3_rmnet_ctl_cb_info cb_info;
+ 	struct sk_buff_head tx_queue;
+ 	u32 rmnet_ctl_pm_hdl;
+@@ -536,6 +538,7 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 		kfree_skb(skb);
+ 		return ret;
+ 	}
++	rmnet_ctl_ipa3_ctx->submitters++;
+ 	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 
+ 	memset(&meta, 0, sizeof(meta));
+@@ -558,6 +561,11 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 			rmnet_ctl_ipa3_ctx->stats.tx_pkt_dropped++;
+ 			rmnet_ctl_ipa3_ctx->stats.tx_byte_dropped +=
+ 				skb->len;
++			rmnet_ctl_ipa3_ctx->submitters--;
++			if (!rmnet_ctl_ipa3_ctx->submitters &&
++			    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
++				ipa_pm_deferred_deactivate(
++					rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 			spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
+ 				flags);
+ 			kfree_skb(skb);
+@@ -581,9 +589,9 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 	ret = 0;
+ 
+ out:
+-	if (atomic_read(
+-		&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts)
+-		== 0)
++	rmnet_ctl_ipa3_ctx->submitters--;
++	if (!rmnet_ctl_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	return ret;
+@@ -598,7 +606,10 @@ static void rmnet_ctl_wakeup_ipa(struct work_struct *work)
+ 	int len = 0;
+ 	struct ipa_tx_meta meta;
+ 
+-	/* calling from WQ */
++	/* Reserve PM ownership before the sleepable activation. */
++	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
++	rmnet_ctl_ipa3_ctx->submitters++;
++	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	ret = ipa_pm_activate_sync(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 	if (ret) {
+ 		IPAERR("[%s] fatal: ipa pm activate failed %d\n",
+@@ -606,7 +617,7 @@ static void rmnet_ctl_wakeup_ipa(struct work_struct *work)
+ 		queue_delayed_work(rmnet_ctl_ipa3_ctx->wq,
+ 			&rmnet_ctl_wakeup_work,
+ 			msecs_to_jiffies(1));
+-		return;
++		goto out;
+ 	}
+ 
+ 	memset(&meta, 0, sizeof(meta));
+@@ -661,12 +672,12 @@ delayed_work:
+ 		&rmnet_ctl_wakeup_work,
+ 		msecs_to_jiffies(1));
+ out:
+-	if (atomic_read(
+-		&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts)
+-		== 0) {
++	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
++	rmnet_ctl_ipa3_ctx->submitters--;
++	if (!rmnet_ctl_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+-	}
+-
++	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ }
+ 
+ /**
+@@ -698,12 +709,14 @@ static void apps_rmnet_ctl_tx_complete_notify(void *priv,
+ 		return;
+ 	}
+ 
++	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	atomic_dec(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts);
+ 
+-	if (atomic_read(
+-		&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts) == 0)
++	if (!rmnet_ctl_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 
++	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	kfree_skb(skb);
+ }
+ 
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ll_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ll_ipa.c
+index 6ccb6d11..0166da00 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ll_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ll_ipa.c
+@@ -77,6 +77,8 @@ struct rmnet_ll_ipa3_context {
+ 	u32 apps_to_ipa3_low_lat_data_hdl;
+ 	u32 ipa3_to_apps_low_lat_data_hdl;
+ 	spinlock_t tx_lock;
++	/* Direct senders and the worker own PM until they publish TX results. */
++	unsigned int submitters;
+ 	struct ipa3_rmnet_ll_cb_info cb_info;
+ 	atomic_t under_flow_controlled_state;
+ 	u32 free_credit_thrshld;
+@@ -717,6 +719,7 @@ int ipa_rmnet_ll_xmit(struct sk_buff *skb)
+ 		kfree_skb(skb);
+ 		return -EPERM;
+ 	}
++	rmnet_ll_ipa3_ctx->submitters++;
+ 	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ 
+ 	len = skb->len;
+@@ -733,6 +736,11 @@ int ipa_rmnet_ll_xmit(struct sk_buff *skb)
+ 			rmnet_ll_ipa3_ctx->stats.tx_pkt_dropped++;
+ 			rmnet_ll_ipa3_ctx->stats.tx_byte_dropped +=
+ 				skb->len;
++			rmnet_ll_ipa3_ctx->submitters--;
++			if (!rmnet_ll_ipa3_ctx->submitters &&
++			    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
++				ipa_pm_deferred_deactivate(
++					rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 			spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock,
+ 				flags);
+ 			kfree_skb(skb);
+@@ -756,9 +764,9 @@ int ipa_rmnet_ll_xmit(struct sk_buff *skb)
+ 	rmnet_ll_ipa3_ctx->stats.tx_byte_sent += len;
+ 
+ out:
+-	if (atomic_read(
+-		&rmnet_ll_ipa3_ctx->stats.outstanding_pkts)
+-		== 0)
++	rmnet_ll_ipa3_ctx->submitters--;
++	if (!rmnet_ll_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ 	return (free_desc > 0) ? free_desc : 0;
+@@ -772,7 +780,10 @@ static void rmnet_ll_wakeup_ipa(struct work_struct *work)
+ 	struct sk_buff *skb;
+ 	int len = 0;
+ 
+-	/* calling from WQ */
++	/* Reserve PM ownership before the sleepable activation. */
++	spin_lock_irqsave(&rmnet_ll_ipa3_ctx->tx_lock, flags);
++	rmnet_ll_ipa3_ctx->submitters++;
++	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ 	ret = ipa_pm_activate_sync(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 	if (ret) {
+ 		IPAERR("[%s] fatal: ipa pm activate failed %d\n",
+@@ -780,7 +791,7 @@ static void rmnet_ll_wakeup_ipa(struct work_struct *work)
+ 		queue_delayed_work(rmnet_ll_ipa3_ctx->wq,
+ 			&rmnet_ll_wakeup_work,
+ 			msecs_to_jiffies(1));
+-		return;
++		goto out;
+ 	}
+ 
+ 	spin_lock_irqsave(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+@@ -827,12 +838,12 @@ delayed_work:
+ 		&rmnet_ll_wakeup_work,
+ 		msecs_to_jiffies(1));
+ out:
+-	if (atomic_read(
+-		&rmnet_ll_ipa3_ctx->stats.outstanding_pkts)
+-		== 0) {
++	spin_lock_irqsave(&rmnet_ll_ipa3_ctx->tx_lock, flags);
++	rmnet_ll_ipa3_ctx->submitters--;
++	if (!rmnet_ll_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+-	}
+-
++	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ }
+ 
+ /**
+@@ -870,8 +881,8 @@ static void apps_rmnet_ll_tx_complete_notify(void *priv,
+ 		flags);
+ 	atomic_dec(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts);
+ 
+-	if (atomic_read(
+-		&rmnet_ll_ipa3_ctx->stats.outstanding_pkts) == 0)
++	if (!rmnet_ll_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 
+ 	if (atomic_read(

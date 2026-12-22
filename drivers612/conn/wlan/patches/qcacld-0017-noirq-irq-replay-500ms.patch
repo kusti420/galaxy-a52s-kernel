@@ -1,0 +1,26 @@
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -848,4 +848,23 @@
+ 	status = qdf_wait_for_event_completion(&psoc_ctx->wow.target_suspend,
+ 					       PMO_TARGET_SUSPEND_TIMEOUT);
++#ifdef HIF_IPCI
++	if (status == QDF_STATUS_E_TIMEOUT && hif_ctx &&
++	    !psoc_ctx->wow.target_suspend.force_set) {
++		uint32_t last_tp = 0;
++
++		if (hif_ipci_retry_ce2(hif_ctx, &last_tp, false)) {
++			status = qdf_wait_for_event_completion(
++					&psoc_ctx->wow.target_suspend, 240);
++			if (status == QDF_STATUS_E_TIMEOUT &&
++			    !psoc_ctx->wow.target_suspend.force_set) {
++				/* Only reassert for new work after a drain. */
++				hif_ipci_retry_ce2(hif_ctx, &last_tp, true);
++				status = qdf_wait_for_event_completion(
++					&psoc_ctx->wow.target_suspend, 260);
++			}
++			pmo_err("CE2 replay wait status %d", status);
++		}
++	}
++#endif
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		if (hif_ctx) {

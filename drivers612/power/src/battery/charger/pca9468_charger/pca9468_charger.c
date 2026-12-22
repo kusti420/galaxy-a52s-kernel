@@ -23,7 +23,7 @@
 #include <linux/gpio.h>
 #include <linux/i2c.h>
 #include <linux/regmap.h>
-#include <linux/rtc.h>
+#include <linux/timekeeping.h>
 #include <linux/debugfs.h>
 #if IS_ENABLED(CONFIG_BATTERY_SAMSUNG)
 #include <linux/of_gpio.h>
@@ -1048,6 +1048,36 @@ error:
 	return ret;
 }
 
+/* Serialize the PM handoff with replacement and cancellation. The worker
+ * can rearm itself, so never wait for it under timer_lock.
+ */
+static void pca9468_arm_timer(struct pca9468_charger *pca9468)
+{
+	unsigned long flags, delay;
+	u64 now;
+
+	spin_lock_irqsave(&pca9468->timer_lock, flags);
+	delay = msecs_to_jiffies(pca9468->timer_period);
+	now = ktime_get_boottime_ns();
+	if (!pca9468->resume_timer &&
+	    (pca9468->timer_suspended ||
+	     schedule_delayed_work(&pca9468->timer_work, delay))) {
+		pca9468->timer_deadline_ns = now + (u64)delay * TICK_NSEC;
+		pca9468->resume_timer = pca9468->timer_suspended;
+	}
+	spin_unlock_irqrestore(&pca9468->timer_lock, flags);
+}
+
+static void pca9468_cancel_timer(struct pca9468_charger *pca9468)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&pca9468->timer_lock, flags);
+	pca9468->resume_timer = false;
+	cancel_delayed_work(&pca9468->timer_work);
+	spin_unlock_irqrestore(&pca9468->timer_lock, flags);
+}
+
 /* Stop Charging */
 static int pca9468_stop_charging(struct pca9468_charger *pca9468)
 {
@@ -1059,7 +1089,7 @@ static int pca9468_stop_charging(struct pca9468_charger *pca9468)
 		(pca9468->timer_id != TIMER_ID_NONE) ||
 		(pca9468->enable == true)) {
 		// Stop Direct charging
-		cancel_delayed_work(&pca9468->timer_work);
+		pca9468_cancel_timer(pca9468);
 		cancel_delayed_work(&pca9468->pps_work);
 		mutex_lock(&pca9468->lock);
 		pca9468->timer_id = TIMER_ID_NONE;
@@ -1334,7 +1364,7 @@ static int pca9468_set_ta_current_comp(struct pca9468_charger *pca9468)
 	/* Save previous iin adc */
 	pca9468->prev_iin = iin;
 
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 	return 0;
 }
@@ -1459,7 +1489,7 @@ static int pca9468_set_ta_current_comp2(struct pca9468_charger *pca9468)
 	/* Save previous iin adc */
 	pca9468->prev_iin = iin;
 
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 	return 0;
 }
@@ -1520,7 +1550,7 @@ static int pca9468_set_ta_voltage_comp(struct pca9468_charger *pca9468)
 			mutex_unlock(&pca9468->lock);
 		}
 	}
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 	return 0;
 }
@@ -1716,7 +1746,7 @@ static int pca9468_change_sw_freq(struct pca9468_charger *pca9468)
 		goto error;
 		break;
 	}
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 error:
 	pr_info("%s: ret=%d\n", __func__, ret);
@@ -2067,7 +2097,7 @@ static int pca9468_adjust_ta_current (struct pca9468_charger *pca9468)
 				} /* if (pca9468->iin_cc > pca9468->pdata->iin_low_freq) else */
 			} /* if (pca9468->iin_cc > pca9468->iin_cfg) else */
 		} /* if (pca9468->ta_cur == pca9468->iin_cc/pca9468->chg_mode) else */
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 	} /* if (pca9468->req_sw_freq != REQ_SW_FREQ_0) else */
 
 error:
@@ -2173,7 +2203,7 @@ static int pca9468_adjust_ta_voltage(struct pca9468_charger *pca9468)
 			mutex_unlock(&pca9468->lock);
 		}
 	}
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 	return 0;
 }
@@ -2217,7 +2247,7 @@ static int pca9468_set_bypass_ta_current(struct pca9468_charger *pca9468)
 	pca9468->timer_id = TIMER_PDMSG_SEND;
 	pca9468->timer_period = 0;
 	mutex_unlock(&pca9468->lock);
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 error:
 	pr_info("%s: ret=%d\n", __func__, ret);
@@ -2247,7 +2277,7 @@ static int pca9468_set_bypass_ta_voltage_by_soc(struct pca9468_charger *pca9468,
 	pca9468->timer_id = TIMER_PDMSG_SEND;
 	pca9468->timer_period = 0;
 	mutex_unlock(&pca9468->lock);
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 	return ret;
 }
@@ -2296,7 +2326,7 @@ static int pca9468_set_bypass_ta_voltage(struct pca9468_charger *pca9468)
 	pca9468->timer_id = TIMER_PDMSG_SEND;
 	pca9468->timer_period = 0;
 	mutex_unlock(&pca9468->lock);
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 error:
 	pr_info("%s: ret=%d\n", __func__, ret);
@@ -2320,7 +2350,7 @@ static int pca9468_set_new_iin(struct pca9468_charger *pca9468)
 			ret = pca9468_set_bypass_ta_current(pca9468);
 		} else {
 			/* cancel delayed_work */
-			cancel_delayed_work(&pca9468->timer_work);
+			pca9468_cancel_timer(pca9468);
 
 			/* Set new IIN to IIN_CC */
 			pca9468->iin_cc = pca9468->new_iin;
@@ -2342,7 +2372,7 @@ static int pca9468_set_new_iin(struct pca9468_charger *pca9468)
 	} else if (pca9468->charging_state == DC_STATE_WC_CV_MODE) {
 		/* Charging State is WC CV state */
 		/* cancel delayed_work */
-		cancel_delayed_work(&pca9468->timer_work);
+		pca9468_cancel_timer(pca9468);
 
 		/* Set IIN_CFG to new iin */
 		pca9468->iin_cfg = pca9468->new_iin;
@@ -2366,7 +2396,7 @@ static int pca9468_set_new_iin(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_CHECK_WCCVMODE;
 		pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 	} else {
 		/* Wait for next valid state */
 		pr_info("%s: Not support new iin yet in charging state=%d\n", __func__, pca9468->charging_state);
@@ -2401,7 +2431,7 @@ static int pca9468_set_new_vfloat(struct pca9468_charger *pca9468)
 			/* Compare the new VBAT with present vfloat */
 			if (pca9468->new_vfloat > pca9468->vfloat) {
 				/* cancel delayed_work */
-				cancel_delayed_work(&pca9468->timer_work);
+				pca9468_cancel_timer(pca9468);
 
 				/* Set vfloat decrement flag to false */
 				pca9468->dec_vfloat = false;
@@ -2471,12 +2501,12 @@ static int pca9468_set_new_vfloat(struct pca9468_charger *pca9468)
 				pca9468->timer_id = TIMER_PDMSG_SEND;
 				pca9468->timer_period = 0;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else if (pca9468->new_vfloat == pca9468->vfloat) {
 				/* New vfloat is same as the present vfloat */
 				/* Don't need any setting */
 				/* cancel delayed_work */
-				cancel_delayed_work(&pca9468->timer_work);
+				pca9468_cancel_timer(pca9468);
 
 				/* Clear req_new_vfloat */
 				mutex_lock(&pca9468->lock);
@@ -2494,11 +2524,11 @@ static int pca9468_set_new_vfloat(struct pca9468_charger *pca9468)
 					pca9468->timer_id = TIMER_CHECK_CVMODE;
 				pca9468->timer_period = 0;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else {
 				/* The new vfloat is lower than present vfloat */
 				/* cancel delayed_work */
-				cancel_delayed_work(&pca9468->timer_work);
+				pca9468_cancel_timer(pca9468);
 
 				/* Set vfloat decrement flag */
 				pca9468->dec_vfloat = true;
@@ -2533,7 +2563,7 @@ static int pca9468_set_new_vfloat(struct pca9468_charger *pca9468)
 				pca9468->timer_id = TIMER_ENTER_CVMODE;
 				pca9468->timer_period = 0;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			}
 		}
 	} else if (pca9468->charging_state == DC_STATE_WC_CV_MODE) {
@@ -2543,7 +2573,7 @@ static int pca9468_set_new_vfloat(struct pca9468_charger *pca9468)
 		/* Compare the new VBAT with the current VBAT */
 		if (pca9468->new_vfloat > vbat) {
 			/* cancel delayed_work */
-			cancel_delayed_work(&pca9468->timer_work);
+			pca9468_cancel_timer(pca9468);
 
 			/* Set VFLOAT to new vfloat */
 			pca9468->vfloat = pca9468->new_vfloat;
@@ -2571,7 +2601,7 @@ static int pca9468_set_new_vfloat(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_WCCVMODE;
 			pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 		}
 	} else {
 		/* Wait for next valid state */
@@ -2634,7 +2664,7 @@ static int pca9468_set_new_dc_mode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_BYPASSMODE;
 			pca9468->timer_period = PCA9468_BYPASS_WAIT_T;	/* 200ms */
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 		} else {
 			/* DC mode is normal mode */
 			/* TA voltage is not changed to bypass mode yet */
@@ -2659,7 +2689,7 @@ static int pca9468_set_new_dc_mode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_PDMSG_SEND;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 		}
 	} else {
 		/* Change DC mode from Pass Through mode to Normal mode */
@@ -2690,7 +2720,7 @@ static int pca9468_set_new_dc_mode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_PRESET_DC;
 		pca9468->timer_period = 0;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 	}
 
 error:
@@ -3300,7 +3330,7 @@ static int pca9468_charge_adjust_ccmode(struct pca9468_charger *pca9468)
 			pr_info("%s: CC adjust End(LOOP): iin=%d, vbatt=%d, ta_cur=%d, ta_vol=%d, ta_ctrl=%d\n",
 					__func__, iin, vbatt, pca9468->ta_cur, pca9468->ta_vol, pca9468->ta_ctrl);
 		}
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	case CCMODE_VFLT_LOOP:
@@ -3320,7 +3350,7 @@ static int pca9468_charge_adjust_ccmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_ENTER_CVMODE;
 		pca9468->timer_period = 0;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	case CCMODE_LOOP_INACTIVE:
@@ -3541,7 +3571,7 @@ static int pca9468_charge_adjust_ccmode(struct pca9468_charger *pca9468)
 		}
 		/* Save previous iin adc */
 		pca9468->prev_iin = iin;
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	case CCMODE_VIN_UVLO:
@@ -3553,7 +3583,7 @@ static int pca9468_charge_adjust_ccmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_ADJUST_CCMODE;
 		pca9468->timer_period = 1000;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	default:
@@ -3601,7 +3631,7 @@ static int pca9468_charge_start_ccmode(struct pca9468_charger *pca9468)
 	pca9468->timer_id = TIMER_PDMSG_SEND;
 	pca9468->timer_period = 0;
 	mutex_unlock(&pca9468->lock);
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 error:
 	pr_info("%s: End, ret=%d\n", __func__, ret);
@@ -3645,7 +3675,7 @@ static int pca9468_charge_ccmode(struct pca9468_charger *pca9468)
 				pca9468->timer_id = TIMER_PRESET_DC;
 				pca9468->timer_period = 0;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 				ret = 0;
 				goto error;
 			} else {
@@ -3706,7 +3736,7 @@ static int pca9468_charge_ccmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_ENTER_CVMODE;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CCMODE_IIN_LOOP:
@@ -3744,7 +3774,7 @@ static int pca9468_charge_ccmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_PDMSG_SEND;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CCMODE_VIN_UVLO:
@@ -3756,7 +3786,7 @@ static int pca9468_charge_ccmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_CCMODE;
 			pca9468->timer_period = 1000;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		default:
@@ -3827,7 +3857,7 @@ static int pca9468_charge_start_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_CVMODE;
 			pca9468->timer_period = PCA9468_CVMODE_CHECK_T;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 		} else {
 			/* Already called stop charging by notification function */
 			pr_info("%s: Already stop DC\n", __func__);
@@ -3853,7 +3883,7 @@ static int pca9468_charge_start_cvmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_PDMSG_SEND;
 		pca9468->timer_period = 0;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	case CVMODE_VFLT_LOOP:
@@ -3872,7 +3902,7 @@ static int pca9468_charge_start_cvmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_PDMSG_SEND;
 		pca9468->timer_period = 0;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	case CVMODE_LOOP_INACTIVE:
@@ -3890,7 +3920,7 @@ static int pca9468_charge_start_cvmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_CHECK_CVMODE;
 		pca9468->timer_period = 0;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	case CVMODE_VIN_UVLO:
@@ -3902,7 +3932,7 @@ static int pca9468_charge_start_cvmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_ENTER_CVMODE;
 		pca9468->timer_period = 1000;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	default:
@@ -3991,7 +4021,7 @@ static int pca9468_charge_cvmode(struct pca9468_charger *pca9468)
 					pca9468->timer_period = PCA9468_CVMODE_CHECK_T;
 				}
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else {
 				/* Already called stop charging by notification function */
 				pr_info("%s: Already stop DC\n", __func__);
@@ -4031,7 +4061,7 @@ static int pca9468_charge_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_PDMSG_SEND;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CVMODE_VFLT_LOOP:
@@ -4047,7 +4077,7 @@ static int pca9468_charge_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_PDMSG_SEND;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CVMODE_LOOP_INACTIVE:
@@ -4067,7 +4097,7 @@ static int pca9468_charge_cvmode(struct pca9468_charger *pca9468)
 				pca9468->timer_period = PCA9468_CVMODE_CHECK_T;
 			}
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CVMODE_VIN_UVLO:
@@ -4079,7 +4109,7 @@ static int pca9468_charge_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_CVMODE;
 			pca9468->timer_period = 1000;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		default:
@@ -4138,7 +4168,7 @@ static int pca9468_charge_wc_cvmode(struct pca9468_charger *pca9468)
 				pca9468->timer_id = TIMER_CHECK_WCCVMODE;
 				pca9468->timer_period = PCA9468_CVMODE_CHECK_T;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else {
 				/* Already called stop charging by notification function */
 				pr_info("%s: Already stop DC\n", __func__);
@@ -4161,7 +4191,7 @@ static int pca9468_charge_wc_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_WCCVMODE;
 			pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CVMODE_VFLT_LOOP:
@@ -4179,7 +4209,7 @@ static int pca9468_charge_wc_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_WCCVMODE;
 			pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CVMODE_LOOP_INACTIVE:
@@ -4189,7 +4219,7 @@ static int pca9468_charge_wc_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_WCCVMODE;
 			pca9468->timer_period = PCA9468_CVMODE_CHECK_T;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		case CVMODE_VIN_UVLO:
@@ -4201,7 +4231,7 @@ static int pca9468_charge_wc_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_WCCVMODE;
 			pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		default:
@@ -4253,7 +4283,7 @@ static int pca9468_charge_fpdo_cvmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_CHECK_FPDOCVMODE;
 		pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 	} else if (pca9468->req_new_vfloat == true) {
 		/* Set VFLOAT to new vfloat */
 		pca9468->vfloat = pca9468->new_vfloat;
@@ -4271,7 +4301,7 @@ static int pca9468_charge_fpdo_cvmode(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_CHECK_FPDOCVMODE;
 		pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 	} else {
 		cvmode = pca9468_check_cvmode_status(pca9468);
 		if (cvmode < 0) {
@@ -4320,7 +4350,7 @@ static int pca9468_charge_fpdo_cvmode(struct pca9468_charger *pca9468)
 				pca9468->timer_id = TIMER_CHECK_FPDOCVMODE;
 				pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else {
 				/* Already called stop charging by notification function */
 				pr_info("%s: Already stop DC\n", __func__);
@@ -4346,7 +4376,7 @@ static int pca9468_charge_fpdo_cvmode(struct pca9468_charger *pca9468)
 				pca9468->timer_id = TIMER_CHECK_FPDOCVMODE;
 				pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else {
 				/* Already called stop charging by notification function */
 				pr_info("%s: Already stop DC\n", __func__);
@@ -4371,7 +4401,7 @@ static int pca9468_charge_fpdo_cvmode(struct pca9468_charger *pca9468)
 				pca9468->timer_id = TIMER_CHECK_FPDOCVMODE;
 				pca9468->timer_period = PCA9468_CVMODE_CHECK2_T;
 				mutex_unlock(&pca9468->lock);
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else {
 				/* Already called stop charging by notification function */
 				pr_info("%s: Already stop DC\n", __func__);
@@ -4384,7 +4414,7 @@ static int pca9468_charge_fpdo_cvmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_FPDOCVMODE;
 			pca9468->timer_period = PCA9468_CVMODE_CHECK3_T;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			break;
 
 		default:
@@ -4460,7 +4490,7 @@ static int pca9468_charge_bypass_mode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_PDMSG_SEND;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 		} else {
 			/* Ignore other status */
 			/* Keep Bypass mode */
@@ -4471,7 +4501,7 @@ static int pca9468_charge_bypass_mode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_CHECK_BYPASSMODE;
 			pca9468->timer_period = PCA9468_BYPMODE_CHECK_T;	/* 10s */
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 		}
 	}
 
@@ -4572,7 +4602,7 @@ static int pca9468_preset_dcmode(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_PRESET_CONFIG;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			goto error;
 		}
 
@@ -4654,7 +4684,7 @@ static int pca9468_preset_dcmode(struct pca9468_charger *pca9468)
 	pca9468->timer_id = TIMER_PDMSG_SEND;
 	pca9468->timer_period = 0;
 	mutex_unlock(&pca9468->lock);
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 
 error:
 	pr_info("%s: End, ret=%d\n", __func__, ret);
@@ -4733,7 +4763,7 @@ static int pca9468_preset_config(struct pca9468_charger *pca9468)
 	pca9468->timer_id = TIMER_CHECK_ACTIVE;
 	pca9468->timer_period = PCA9468_ENABLE_DELAY_T;
 	mutex_unlock(&pca9468->lock);
-	schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	pca9468_arm_timer(pca9468);
 	ret = 0;
 
 error:
@@ -4780,7 +4810,7 @@ static int pca9468_check_active_state(struct pca9468_charger *pca9468)
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
 		}
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		ret = 0;
 	} else if (ret == -EAGAIN) {
 		/* It is the retry condition */
@@ -4796,7 +4826,7 @@ static int pca9468_check_active_state(struct pca9468_charger *pca9468)
 			pca9468->timer_id = TIMER_PRESET_DC;
 			pca9468->timer_period = 0;
 			mutex_unlock(&pca9468->lock);
-			schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+			pca9468_arm_timer(pca9468);
 			ret = 0;
 		} else {
 			pr_err("%s: retry fail\n", __func__);
@@ -4949,7 +4979,7 @@ static int pca9468_check_vbatmin(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_VBATMIN_CHECK;
 		pca9468->timer_period = PCA9468_VBATMIN_CHECK_T;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		goto error;
 	}
 
@@ -4962,7 +4992,7 @@ static int pca9468_check_vbatmin(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_PRESET_DC;
 		pca9468->timer_period = 0;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 	} else {
 		/* Switching charger is enabled */
 		if (vbat > PCA9468_DC_VBAT_MIN) {
@@ -4981,48 +5011,13 @@ static int pca9468_check_vbatmin(struct pca9468_charger *pca9468)
 		pca9468->timer_id = TIMER_VBATMIN_CHECK;
 		pca9468->timer_period = PCA9468_VBATMIN_CHECK_T;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 	}
 
 error:
 	pr_info("%s: End, ret=%d\n", __func__, ret);
 	return ret;
 }
-
-#ifdef CONFIG_RTC_HCTOSYS
-static int get_current_time(unsigned long *now_tm_sec)
-{
-	struct rtc_time tm;
-	struct rtc_device *rtc;
-	int rc;
-
-	rtc = rtc_class_open(CONFIG_RTC_HCTOSYS_DEVICE);
-	if (rtc == NULL) {
-		pr_err("%s: unable to open rtc device (%s)\n",
-			__FILE__, CONFIG_RTC_HCTOSYS_DEVICE);
-		return -EINVAL;
-	}
-
-	rc = rtc_read_time(rtc, &tm);
-	if (rc) {
-		pr_err("Error reading rtc device (%s) : %d\n",
-			CONFIG_RTC_HCTOSYS_DEVICE, rc);
-		goto close_time;
-	}
-
-	rc = rtc_valid_tm(&tm);
-	if (rc) {
-		pr_err("Invalid RTC time (%s): %d\n",
-			CONFIG_RTC_HCTOSYS_DEVICE, rc);
-		goto close_time;
-	}
-	*now_tm_sec = rtc_tm_to_time64(&tm);
-
- close_time:
-	rtc_class_close(rtc);
-	return rc;
-}
-#endif
 
 /* delayed work function for charging timer */
 static void pca9468_timer_work(struct work_struct *work)
@@ -5041,15 +5036,8 @@ static void pca9468_timer_work(struct work_struct *work)
 	}
 #endif
 
-#ifdef CONFIG_RTC_HCTOSYS
-	get_current_time(&pca9468->last_update_time);
-
-	pr_info("%s: timer id=%d, charging_state=%d, last_update_time=%lu\n",
-		__func__, pca9468->timer_id, pca9468->charging_state, pca9468->last_update_time);
-#else
 	pr_info("%s: timer id=%d, charging_state=%d\n",
 		__func__, pca9468->timer_id, pca9468->charging_state);
-#endif
 
 	/* Check req_enable flag */
 	if (pca9468->req_enable == false) {
@@ -5174,7 +5162,7 @@ static void pca9468_timer_work(struct work_struct *work)
 		}
 		pca9468->timer_period = PCA9468_PDMSG_WAIT_T;
 		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+		pca9468_arm_timer(pca9468);
 		break;
 
 	case TIMER_ADJUST_TAVOL:
@@ -5226,7 +5214,7 @@ static void pca9468_timer_work(struct work_struct *work)
 	/* Check the charging state again */
 	if (pca9468->charging_state == DC_STATE_NO_CHARGING) {
 		/* Cancel work queue again */
-		cancel_delayed_work(&pca9468->timer_work);
+		pca9468_cancel_timer(pca9468);
 		cancel_delayed_work(&pca9468->pps_work);
 	}
 	return;
@@ -5493,7 +5481,7 @@ static irqreturn_t pca9468_interrupt_handler(int irq, void *data)
 				/* Go to Pre CV Mode */
 				pca9468->timer_id = TIMER_ENTER_CVMODE;
 				pca9468->timer_period = 10;
-				schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+				pca9468_arm_timer(pca9468);
 			} else if (sts[REG_STS_A] & PCA9468_BIT_IIN_LOOP_STS) {
 				/* IIN loop or ICHG loop is in regulation */
 				pr_info("%s: IIN loop interrupt\n", __func__);
@@ -5821,12 +5809,12 @@ static int pca9468_chg_set_property(struct power_supply *psy,
 						(pca9468->charging_state == DC_STATE_FPDO_CV_MODE) ||
 						(pca9468->charging_state == DC_STATE_WC_CV_MODE)) {
 						/* cancel delayed_work */
-						cancel_delayed_work(&pca9468->timer_work);
+						pca9468_cancel_timer(pca9468);
 						/* do delayed work at once */
 						mutex_lock(&pca9468->lock);
 						pca9468->timer_period = 0;	// ms unit
 						mutex_unlock(&pca9468->lock);
-						schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+						pca9468_arm_timer(pca9468);
 					} else {
 						/* Wait for next valid state - cc, cv, or bypass state */
 						pr_info("%s: Not support new vfloat yet in charging state=%d\n",
@@ -5864,12 +5852,12 @@ static int pca9468_chg_set_property(struct power_supply *psy,
 						(pca9468->charging_state == DC_STATE_FPDO_CV_MODE) ||
 						(pca9468->charging_state == DC_STATE_WC_CV_MODE)) {
 						/* cancel delayed_work */
-						cancel_delayed_work(&pca9468->timer_work);
+						pca9468_cancel_timer(pca9468);
 						/* do delayed work at once */
 						mutex_lock(&pca9468->lock);
 						pca9468->timer_period = 0;	// ms unit
 						mutex_unlock(&pca9468->lock);
-						schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+						pca9468_arm_timer(pca9468);
 					} else {
 						/* Wait for next valid state - cc, cv, or bypass state */
 						pr_info("%s: Not support new vfloat yet in charging state=%d\n",
@@ -5923,12 +5911,12 @@ static int pca9468_chg_set_property(struct power_supply *psy,
 							(pca9468->charging_state == DC_STATE_FPDO_CV_MODE) ||
 							(pca9468->charging_state == DC_STATE_WC_CV_MODE)) {
 							/* cancel delayed_work */
-							cancel_delayed_work(&pca9468->timer_work);
+							pca9468_cancel_timer(pca9468);
 							/* do delayed work at once */
 							mutex_lock(&pca9468->lock);
 							pca9468->timer_period = 0;	// ms unit
 							mutex_unlock(&pca9468->lock);
-							schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+							pca9468_arm_timer(pca9468);
 						} else {
 							/* Wait for next valid state - cc, cv, or bypass state */
 							pr_info("%s: Not support new iin yet in charging state=%d\n",
@@ -5995,12 +5983,12 @@ static int pca9468_chg_set_property(struct power_supply *psy,
 								(pca9468->charging_state == DC_STATE_CHARGING_DONE) ||
 								(pca9468->charging_state == DC_STATE_WC_CV_MODE)) {
 								/* cancel delayed_work */
-								cancel_delayed_work(&pca9468->timer_work);
+								pca9468_cancel_timer(pca9468);
 								/* do delayed work at once */
 								mutex_lock(&pca9468->lock);
 								pca9468->timer_period = 0;	// ms unit
 								mutex_unlock(&pca9468->lock);
-								schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+								pca9468_arm_timer(pca9468);
 							} else {
 								/* Wait for next valid state - cc, cv, or bypass state */
 								pr_info("%s: Not support new iin yet in charging state=%d\n",
@@ -6101,12 +6089,12 @@ static int pca9468_chg_set_property(struct power_supply *psy,
 								(pca9468->charging_state == DC_STATE_FPDO_CV_MODE) ||
 								(pca9468->charging_state == DC_STATE_WC_CV_MODE)) {
 								/* cancel delayed_work */
-								cancel_delayed_work(&pca9468->timer_work);
+								pca9468_cancel_timer(pca9468);
 								/* do delayed work at once */
 								mutex_lock(&pca9468->lock);
 								pca9468->timer_period = 0;	// ms unit
 								mutex_unlock(&pca9468->lock);
-								schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+								pca9468_arm_timer(pca9468);
 							} else {
 								/* Wait for next valid state - cc, cv, or bypass state */
 								pr_info("%s: Not support new iin yet in charging state=%d\n",
@@ -6167,7 +6155,7 @@ static int pca9468_chg_set_property(struct power_supply *psy,
 					pca9468->timer_period = 5000;	/* The delay time for PD state goes to PE_SNK_STATE */
 #endif
 					mutex_unlock(&pca9468->lock);
-					schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+					pca9468_arm_timer(pca9468);
 					ret = 0;
 				} else {
 					pr_info("## %s: duplicate charging enabled(%d)\n", __func__, val->intval);
@@ -6200,12 +6188,12 @@ static int pca9468_chg_set_property(struct power_supply *psy,
 							(pca9468->charging_state == DC_STATE_CV_MODE) ||
 							(pca9468->charging_state == DC_STATE_BYPASS_MODE)) {
 							/* cancel delayed_work */
-							cancel_delayed_work(&pca9468->timer_work);
+							pca9468_cancel_timer(pca9468);
 							/* do delayed work at once */
 							mutex_lock(&pca9468->lock);
 							pca9468->timer_period = 0;	// ms unit
 							mutex_unlock(&pca9468->lock);
-							schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+							pca9468_arm_timer(pca9468);
 						} else {
 							/* Wait for next valid state - cc, cv, or bypass state */
 							pr_info("%s: Not support new dc mode yet in charging state=%d\n",
@@ -6860,6 +6848,7 @@ static int pca9468_charger_probe(struct i2c_client *client)
 	pca9468_chg->monitor_wake_lock = wakeup_source_register(&client->dev, "pca9468-charger-monitor");
 
 	/* initialize work */
+	spin_lock_init(&pca9468_chg->timer_lock);
 	INIT_DELAYED_WORK(&pca9468_chg->timer_work, pca9468_timer_work);
 	mutex_lock(&pca9468_chg->lock);
 	pca9468_chg->timer_id = TIMER_ID_NONE;
@@ -7007,7 +6996,7 @@ static void pca9468_charger_shutdown(struct i2c_client *client)
 	if (client->irq)
 		free_irq(client->irq, pca9468_chg);
 
-	cancel_delayed_work(&pca9468_chg->timer_work);
+	pca9468_cancel_timer(pca9468_chg);
 	cancel_delayed_work(&pca9468_chg->pps_work);
 #if IS_ENABLED(CONFIG_BATTERY_SAMSUNG)
 	cancel_delayed_work(&pca9468_chg->wdt_control_work);
@@ -7031,61 +7020,36 @@ MODULE_DEVICE_TABLE(of, pca9468_charger_match_table);
 #endif /* CONFIG_OF */
 
 #if defined(CONFIG_PM)
-#ifdef CONFIG_RTC_HCTOSYS
-static void pca9468_check_and_update_charging_timer(struct pca9468_charger *pca9468)
-{
-	unsigned long current_time = 0, next_update_time, time_left;
-
-	get_current_time(&current_time);
-
-	if (pca9468->timer_id != TIMER_ID_NONE)	{
-		next_update_time = pca9468->last_update_time + (pca9468->timer_period / 1000);	// unit is second
-
-		pr_info("%s: current_time=%ld, next_update_time=%ld\n", __func__, current_time, next_update_time);
-
-		if (next_update_time > current_time)
-			time_left = next_update_time - current_time;
-		else
-			time_left = 0;
-
-		mutex_lock(&pca9468->lock);
-		pca9468->timer_period = time_left * 1000;	// ms unit
-		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
-		pr_info("%s: timer_id=%d, time_period=%ld\n", __func__, pca9468->timer_id, pca9468->timer_period);
-	}
-	pca9468->last_update_time = current_time;
-}
-#endif
-
 static int pca9468_charger_suspend(struct device *dev)
 {
 	struct pca9468_charger *pca9468 = dev_get_drvdata(dev);
+	unsigned long flags;
 
-	pr_info("%s: cancel delayed work\n", __func__);
-
-	/* cancel delayed_work */
-	cancel_delayed_work(&pca9468->timer_work);
+	spin_lock_irqsave(&pca9468->timer_lock, flags);
+	pca9468->timer_suspended = true;
+	if (cancel_delayed_work(&pca9468->timer_work))
+		pca9468->resume_timer = true;
+	spin_unlock_irqrestore(&pca9468->timer_lock, flags);
 	return 0;
 }
 
 static int pca9468_charger_resume(struct device *dev)
 {
 	struct pca9468_charger *pca9468 = dev_get_drvdata(dev);
+	unsigned long flags, delay = 0;
+	u64 now, deadline;
 
-	pr_info("%s: update_timer\n", __func__);
-
-	/* Update the current timer */
-#ifdef CONFIG_RTC_HCTOSYS
-	pca9468_check_and_update_charging_timer(pca9468);
-#else
-	if (pca9468->timer_id != TIMER_ID_NONE) {
-		mutex_lock(&pca9468->lock);
-		pca9468->timer_period = 0;	// ms unit
-		mutex_unlock(&pca9468->lock);
-		schedule_delayed_work(&pca9468->timer_work, msecs_to_jiffies(pca9468->timer_period));
+	spin_lock_irqsave(&pca9468->timer_lock, flags);
+	pca9468->timer_suspended = false;
+	if (pca9468->resume_timer && READ_ONCE(pca9468->timer_id) != TIMER_ID_NONE) {
+		now = ktime_get_boottime_ns();
+		deadline = pca9468->timer_deadline_ns;
+		if (deadline > now)
+			delay = DIV_ROUND_UP_ULL(deadline - now, TICK_NSEC);
+		schedule_delayed_work(&pca9468->timer_work, delay);
 	}
-#endif
+	pca9468->resume_timer = false;
+	spin_unlock_irqrestore(&pca9468->timer_lock, flags);
 	return 0;
 }
 #else

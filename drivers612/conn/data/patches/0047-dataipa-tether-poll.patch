@@ -1,0 +1,149 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 300d7c8e..450bc146 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -3671,8 +3671,23 @@ static void ipa3_wwan_deregister_netdev_pm_client(void)
+ static DEFINE_MUTEX(ipa3_publish_lock);
+ static bool ipa3_mpss_down;
+ static bool ipa3_recovery_pending;
++/* Publication lock owns tether polling: probe opens it, shutdown and
++ * remove close it. A nonzero polling_interval exists only while open.
++ */
++static bool ipa3_tether_poll_open;
+ static unsigned int ipa3_mpss_generation;
+ 
++/* Never waits: the worker takes the publication lock and can sit in a
++ * QMI timeout. Clearing the interval under the lock keeps it from rearming.
++ */
++static void ipa_stop_polling_stats(void)
++{
++	lockdep_assert_held(&ipa3_publish_lock);
++	ipa3_tether_poll_open = false;
++	ipa3_rmnet_ctx.polling_interval = 0;
++	cancel_delayed_work(&ipa_tether_stats_poll_wakequeue_work);
++}
++
+ /**
+  * ipa3_wwan_probe() - Initialized the module and registers as a
+  * network interface to the network stack
+@@ -3872,6 +3887,7 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	else
+ 		/* LE platform not loads uC */
+ 		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_V01);
++	ipa3_tether_poll_open = true;
+ 	ipa3_wan_ioctl_enable_qmi_messages();
+ 	mutex_unlock(&ipa3_publish_lock);
+ 
+@@ -3915,7 +3931,10 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 	/* Driver unbind waits for probe, including its failure unwind.
+ 	 * Never detach a partly constructed netdev from the SSR notifier.
+ 	 */
++	mutex_lock(&ipa3_publish_lock);
+ 	ipa3_wan_ioctl_stop_qmi_messages();
++	ipa_stop_polling_stats();
++	mutex_unlock(&ipa3_publish_lock);
+ 	if (atomic_read(&rmnet_ipa3_ctx->is_ssr) && IPA_NETDEV())
+ 		netif_device_detach(IPA_NETDEV());
+ 	ipa_teardown_pipes();
+@@ -3928,7 +3947,6 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 	ipa3_wwan_deregister_netdev_pm_client();
+ #endif
+ 	cancel_work_sync(&ipa3_tx_wakequeue_work);
+-	cancel_delayed_work(&ipa_tether_stats_poll_wakequeue_work);
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
+ 	if (IPA_NETDEV())
+ 		free_netdev(IPA_NETDEV());
+@@ -4052,12 +4070,6 @@ static int rmnet_ipa_ap_resume(struct device *dev)
+ 	return 0;
+ }
+ 
+-static void ipa_stop_polling_stats(void)
+-{
+-	cancel_delayed_work(&ipa_tether_stats_poll_wakequeue_work);
+-	ipa3_rmnet_ctx.polling_interval = 0;
+-}
+-
+ static const struct of_device_id rmnet_ipa_dt_match[] = {
+ 	{.compatible = "qcom,rmnet-ipa3"},
+ 	{},
+@@ -4201,6 +4213,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			ipa3_handle_modem_minidump();
+ 		mutex_lock(&ipa3_publish_lock);
+ 		ipa3_wan_ioctl_stop_qmi_messages();
++		ipa_stop_polling_stats();
+ 		ipa3_qmi_stop_workqueues();
+ 		ipa3_mpss_down = true;
+ 		ipa3_recovery_pending = true;
+@@ -4210,7 +4223,6 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		mutex_unlock(&ipa3_publish_lock);
+ 		atomic_set(&rmnet_ipa3_ctx->is_ssr, 1);
+ 		ipa3_q6_pre_shutdown_cleanup();
+-		ipa_stop_polling_stats();
+ 		/* A driver can still be registered after a failed warm
+ 		 * probe. Drop that registration so the next boot probes.
+ 		 */
+@@ -4459,9 +4471,11 @@ static void tethering_stats_poll_queue(struct work_struct *work)
+ 	rmnet_ipa_get_stats_and_update();
+ 
+ 	/* Schedule again only if there's an active polling interval */
++	mutex_lock(&ipa3_publish_lock);
+ 	if (ipa3_rmnet_ctx.polling_interval != 0)
+ 		schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work,
+ 			msecs_to_jiffies(ipa3_rmnet_ctx.polling_interval*1000));
++	mutex_unlock(&ipa3_publish_lock);
+ }
+ 
+ /**
+@@ -4559,6 +4573,7 @@ static void rmnet_ipa_send_quota_reach_ind(bool is_warning_limit)
+  *
+  * Return codes:
+  * 0: Success
++ * -EAGAIN: Modem shutdown or driver removal closed polling
+  */
+ int rmnet_ipa3_poll_tethering_stats(struct wan_ioctl_poll_tethering_stats *data)
+ {
+@@ -4566,11 +4581,18 @@ int rmnet_ipa3_poll_tethering_stats(struct wan_ioctl_poll_tethering_stats *data)
+ 	memset(&stop_req, 0,
+ 		sizeof(struct ipa_stop_data_usage_quota_req_msg_v01));
+ 
++	/* The ioctl admission check precedes a usercopy that can sleep. */
++	mutex_lock(&ipa3_publish_lock);
++	if (!ipa3_tether_poll_open) {
++		mutex_unlock(&ipa3_publish_lock);
++		return -EAGAIN;
++	}
+ 	ipa3_rmnet_ctx.polling_interval = data->polling_interval_secs;
++	mutex_unlock(&ipa3_publish_lock);
+ 
+ 	cancel_delayed_work_sync(&ipa_tether_stats_poll_wakequeue_work);
+ 
+-	if (ipa3_rmnet_ctx.polling_interval == 0) {
++	if (data->polling_interval_secs == 0) {
+ 		/* stop quota */
+ #ifdef IPA_DATA_WARNING_QUOTA
+ 		stop_req.is_quota_limit_valid = true;
+@@ -4583,7 +4605,11 @@ int rmnet_ipa3_poll_tethering_stats(struct wan_ioctl_poll_tethering_stats *data)
+ 		return 0;
+ 	}
+ 
+-	schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work, 0);
++	/* A shutdown or a later stop request may have cleared the interval. */
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_rmnet_ctx.polling_interval != 0)
++		schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work, 0);
++	mutex_unlock(&ipa3_publish_lock);
+ 	return 0;
+ }
+ 
+@@ -7138,6 +7164,11 @@ void ipa3_wwan_cleanup(void)
+ 			SUBSYS_REMOTE_MODEM, ret);
+ 	}
+ 	wwan_unregister_driver();
++	/* Remove closed polling, so nothing can arm it again. Wait for a
++	 * running poll before its QMI lock and this module go away. It takes
++	 * none of the locks held here.
++	 */
++	cancel_delayed_work_sync(&ipa_tether_stats_poll_wakequeue_work);
+ 	ipa3_qmi_service_exit();
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
+ 	/* Final teardown has no ensuing SSR AFTER_SHUTDOWN to free the netdev. */

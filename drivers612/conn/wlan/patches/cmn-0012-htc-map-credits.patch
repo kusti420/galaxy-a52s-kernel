@@ -1,0 +1,45 @@
+--- a/htc/htc_send.c
++++ b/htc/htc_send.c
+@@ -715,6 +715,16 @@
+ }
+ #endif
+ 
++/* Caller holds the TX lock. Only packets still in the issue queue failed. */
++static void htc_restore_unsent_credits(HTC_ENDPOINT *ep, HTC_PACKET_QUEUE *queue)
++{
++	HTC_PACKET *pkt;
++
++	HTC_PACKET_QUEUE_ITERATE_ALLOW_REMOVE(queue, pkt) {
++		ep->TxCredits += pkt->PktInfo.AsTx.CreditsUsed;
++	} HTC_PACKET_QUEUE_ITERATE_END;
++}
++
+ /**
+  * htc_issue_packets() - HTC function to send packets from a queue
+  * @target: HTC target on which packets need to be sent
+@@ -837,6 +847,11 @@
+ 					("%s nbuf Map Fail Endpnt %pK\n",
+ 					__func__, pEndpoint));
+ 				HTC_PACKET_ENQUEUE_TO_HEAD(pPktQueue, pPacket);
++				if (!pEndpoint->async_update)
++					LOCK_HTC_TX(target);
++				htc_restore_unsent_credits(pEndpoint, pPktQueue);
++				if (!pEndpoint->async_update)
++					UNLOCK_HTC_TX(target);
+ 				status = QDF_STATUS_E_FAILURE;
+ 				break;
+ 			}
+@@ -959,12 +974,7 @@
+ 			htc_packet_set_magic_cookie(pPacket, 0);
+ 			/* put it back into the callers queue */
+ 			HTC_PACKET_ENQUEUE_TO_HEAD(pPktQueue, pPacket);
+-			/* reclaim credits */
+-			HTC_PACKET_QUEUE_ITERATE_ALLOW_REMOVE(pPktQueue,
+-							      pPacket) {
+-			    pEndpoint->TxCredits +=
+-				pPacket->PktInfo.AsTx.CreditsUsed;
+-			} HTC_PACKET_QUEUE_ITERATE_END;
++			htc_restore_unsent_credits(pEndpoint, pPktQueue);
+ 			if (!pEndpoint->async_update) {
+ 				UNLOCK_HTC_TX(target);
+ 			}

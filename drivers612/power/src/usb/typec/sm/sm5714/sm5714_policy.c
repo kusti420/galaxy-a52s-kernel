@@ -2084,19 +2084,21 @@ static policy_state sm5714_usbpd_policy_prs_snk_src_source_on(
 #endif
 		sm5714_usbpd_send_ctrl_msg(pd_data, &policy->tx_msg_header,
 				USBPD_PS_RDY, USBPD_UFP, USBPD_SOURCE);
-#if defined(CONFIG_TYPEC)
-		if (pdic_data->typec_try_state_change == TRY_ROLE_SWAP_PR &&
-			pdic_data->pd_support) {
-			pdic_data->typec_power_role = TYPEC_SOURCE;
-			typec_set_pwr_role(pdic_data->port, pdic_data->typec_power_role);
-			/* Role change try and new mode detected */
-			dev_info(pd_data->dev, "%s - typec_reverse_completion\n", __func__);
-			pdic_data->typec_try_state_change = TRY_ROLE_SWAP_NONE;
-			complete(&pdic_data->typec_reverse_completion);
-		}
-#endif
 	} else if (pd_data->protocol_tx.status != DEFAULT_PROTOCOL_NONE) {
 		if (pd_data->protocol_tx.status == MESSAGE_SENT) {
+#if defined(CONFIG_TYPEC)
+			/* Assert_Rp set the local role before PS_RDY was confirmed. */
+			if (pdic_data->typec_try_state_change == TRY_ROLE_SWAP_PR &&
+			    pdic_data->pd_support) {
+				pdic_data->typec_power_role = TYPEC_SOURCE;
+				typec_set_pwr_role(pdic_data->port,
+						   pdic_data->typec_power_role);
+				dev_info(pd_data->dev, "%s - typec_reverse_completion\n",
+					 __func__);
+				pdic_data->typec_try_state_change = TRY_ROLE_SWAP_NONE;
+				complete(&pdic_data->typec_reverse_completion);
+			}
+#endif
 			msleep(tSwapSourceStart); /* 20ms */
 			return PE_SRC_Startup;
 		} else {

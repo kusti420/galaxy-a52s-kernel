@@ -72,8 +72,9 @@ static int get_current_soc( char *name)
 	union power_supply_propval value = {0, };
 
 	value.intval = SEC_FUELGAUGE_CAPACITY_TYPE_DYNAMIC_SCALE;
-	psy_do_property(name, get,
-			POWER_SUPPLY_PROP_CAPACITY, value);
+	if (psy_do_property(name, get,
+			POWER_SUPPLY_PROP_CAPACITY, value) < 0)
+		return -1;
 
 	return value.intval;
 }
@@ -81,14 +82,18 @@ static int get_current_soc( char *name)
 int sec_calc_ttf(struct sec_battery_info * battery, unsigned int ttf_curr)
 {
 	struct sec_cv_slope *cv_data = battery->ttf_d->cv_data;
-	int total_time;
+	int total_time, soc;
 
 	if (!cv_data || (ttf_curr <= 0)) {
 		pr_info("%s: no cv_data or val: %d\n", __func__, ttf_curr);
 		return -1;
 	}
 
-	total_time = get_cc_cv_time(battery, ttf_curr, get_current_soc(battery->pdata->fuelgauge_name), true);
+	soc = get_current_soc(battery->pdata->fuelgauge_name);
+	if (soc < 0)
+		return -1;
+
+	total_time = get_cc_cv_time(battery, ttf_curr, soc, true);
 	if (is_full_capacity(battery->fs)) {
 		int now_full_cap = get_full_capacity(battery->fs);
 

@@ -1,0 +1,245 @@
+a52sxq: track WWAN platform registration independently of modem readiness
+
+Unloading ipanetm on a host without a modem used to dereference a missing context. Serialize registration and clean up only resources owned by the driver. Drain pending QMI work before releasing its handles.
+
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index 88d464b4..8e9fa6d7 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -40,7 +40,6 @@
+ static struct qmi_handle *ipa3_svc_handle;
+ static struct workqueue_struct *ipa_clnt_req_workqueue;
+ static bool ipa3_qmi_modem_init_fin, ipa3_qmi_indication_fin;
+-static struct work_struct ipa3_qmi_service_init_work;
+ static uint32_t ipa_wan_platform;
+ struct ipa3_qmi_context *ipa3_qmi_ctx;
+ static bool workqueues_stopped;
+@@ -2484,6 +2483,8 @@ destroy_ipa_A7_svc_wq:
+ 	ipa3_qmi_ctx = NULL;
+ }
+ 
++static DECLARE_WORK(ipa3_qmi_service_init_work, ipa3_qmi_service_init_worker);
++
+ int ipa3_qmi_service_init(uint32_t wan_platform_type)
+ {
+ 	ipa_wan_platform = wan_platform_type;
+@@ -2493,18 +2494,18 @@ int ipa3_qmi_service_init(uint32_t wan_platform_type)
+ 	send_qmi_init_q6 = true;
+ 	workqueues_stopped = false;
+ 
+-	if (!ipa3_svc_handle) {
+-		INIT_WORK(&ipa3_qmi_service_init_work,
+-			ipa3_qmi_service_init_worker);
++	if (!ipa3_svc_handle)
+ 		schedule_work(&ipa3_qmi_service_init_work);
+-	}
+ 	return 0;
+ }
+ 
+ void ipa3_qmi_service_exit(void)
+ {
+-
++	/* Teardown may race a scheduled or partially completed service init. */
+ 	workqueues_stopped = true;
++	cancel_work_sync(&ipa3_qmi_service_init_work);
++	cancel_delayed_work_sync(&ipa3_work_svc_arrive);
++	cancel_delayed_work_sync(&ipa3_work_svc_exit);
+ 
+ 	IPADBG_BOOTUP("Entry\n");
+ 	/* qmi-service */
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index e09d9bfb..f94f605b 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -3580,9 +3580,18 @@ struct ipa3_rmnet_context ipa3_rmnet_ctx;
+ static int ipa3_wwan_probe(struct platform_device *pdev);
+ static struct platform_device *m_pdev;
+ 
++static DEFINE_MUTEX(wwan_lifecycle_lock);
++static DEFINE_MUTEX(wwan_driver_lock);
++static bool wwan_registered;
++
+ static void ipa3_delayed_probe(struct work_struct *work)
+ {
+-	(void)ipa3_wwan_probe(m_pdev);
++	/* A ready callback may outlive the driver registration. */
++	mutex_lock(&wwan_driver_lock);
++	if (wwan_registered && rmnet_ipa3_ctx &&
++	    !atomic_read(&rmnet_ipa3_ctx->is_initialized))
++		(void)ipa3_wwan_probe(m_pdev);
++	mutex_unlock(&wwan_driver_lock);
+ }
+ 
+ static DECLARE_WORK(ipa3_scheduled_probe, ipa3_delayed_probe);
+@@ -3864,6 +3873,14 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ #endif
+ {
+ 
++	/* Probe can return success while waiting for the IPA ready callback. */
++	if (!rmnet_ipa3_ctx || !atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0))
++		return 0;
++#else
++		return;
++#endif
++	}
+ 	IPAWANINFO("rmnet_ipa started deinitialization\n");
+ 	ipa_teardown_pipes();
+ 	/* Clean up netdev resources in BEFORE_SHUTDOWN for non remoteproc
+@@ -4029,6 +4046,39 @@ static struct platform_driver rmnet_ipa_driver = {
+ 	.remove = ipa3_wwan_remove,
+ };
+ 
++/*
++ * ipanetm can register before ipam has created a WWAN context. A successful
++ * registration need not bind a device. Modem restarts also unbind/rebind
++ * the driver, so neither the context nor is_initialized tracks ownership.
++ * SSR callbacks only take the driver lock: final cleanup waits for them
++ * when unregistering notifiers while holding the lifecycle lock.
++ */
++static int wwan_register_driver(void)
++{
++	int rc = 0;
++
++	mutex_lock(&wwan_driver_lock);
++	if (!wwan_registered) {
++		rc = platform_driver_register(&rmnet_ipa_driver);
++		if (rc)
++			IPAWANERR_RL("rmnet_ipa driver register fail rc=%d\n", rc);
++		else
++			wwan_registered = true;
++	}
++	mutex_unlock(&wwan_driver_lock);
++	return rc;
++}
++
++static void wwan_unregister_driver(void)
++{
++	mutex_lock(&wwan_driver_lock);
++	if (wwan_registered) {
++		platform_driver_unregister(&rmnet_ipa_driver);
++		wwan_registered = false;
++	}
++	mutex_unlock(&wwan_driver_lock);
++}
++
+ /**
+  * rmnet_ipa_send_ssr_notification(bool ssr_done) - send SSR notification
+  *
+@@ -4105,7 +4155,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		ipa3_wan_ioctl_stop_qmi_messages();
+ 		ipa_stop_polling_stats();
+ 		if (atomic_read(&rmnet_ipa3_ctx->is_initialized))
+-			platform_driver_unregister(&rmnet_ipa_driver);
++			wwan_unregister_driver();
+ 		if (ipa3_ctx->ipa_mhi_proxy)
+ 			imp_handle_modem_shutdown();
+ 		if (atomic_read(&rmnet_ipa3_ctx->is_ssr) &&
+@@ -4172,7 +4222,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		IPAWANINFO("IPA received MPSS AFTER_POWERUP\n");
+ 		if (!atomic_read(&rmnet_ipa3_ctx->is_initialized) &&
+ 		       atomic_read(&rmnet_ipa3_ctx->is_ssr))
+-			platform_driver_register(&rmnet_ipa_driver);
++			wwan_register_driver();
+ 		ipa3_odl_pipe_open_from_ssr();
+ 		IPAWANINFO("IPA AFTER_POWERUP handling is complete\n");
+ 		break;
+@@ -6629,9 +6679,11 @@ static void rmnet_ipa_debugfs_remove(void){}
+ 
+ int ipa3_wwan_platform_driver_register(void)
+ {
+-	int rc = platform_driver_register(&rmnet_ipa_driver);
+-	if (rc)
+-		IPAWANERR_RL("rmnet_ipa driver register fail rc=%d\n", rc);
++	int rc;
++
++	mutex_lock(&wwan_lifecycle_lock);
++	rc = wwan_register_driver();
++	mutex_unlock(&wwan_lifecycle_lock);
+ 
+ 	/* We are here, network stack initialization is finished */
+ 	ipa_net_initialized = true;
+@@ -6785,7 +6837,20 @@ int rmnet_ipa3_query_per_client_stats_v2(
+ 	return ret;
+ }
+ 
+-int ipa3_wwan_init(void)
++static void wwan_free_context(void)
++{
++	rmnet_ipa_debugfs_remove();
++	ipa3_qmi_cleanup();
++	mutex_destroy(&rmnet_ipa3_ctx->clock_vote.mutex);
++	mutex_destroy(&rmnet_ipa3_ctx->per_client_stats_guard);
++	mutex_destroy(&rmnet_ipa3_ctx->add_mux_channel_lock);
++	mutex_destroy(&rmnet_ipa3_ctx->pipe_handle_guard);
++	mutex_destroy(&rmnet_ipa3_ctx->ioctl_guard);
++	kfree(rmnet_ipa3_ctx);
++	rmnet_ipa3_ctx = NULL;
++}
++
++static int wwan_init_context(void)
+ {
+ 	int i, j;
+ 	struct ipa_tether_device_info *teth_ptr = NULL;
+@@ -6889,7 +6954,17 @@ fail_unreg_lcl_mdm_ssr:
+ 		rmnet_ipa3_ctx->lcl_mdm_subsys_notify_handle = NULL;
+ 	}
+ fail_dbgfs_rm:
+-	rmnet_ipa_debugfs_remove();
++	wwan_free_context();
++	return rc;
++}
++
++int ipa3_wwan_init(void)
++{
++	int rc;
++
++	mutex_lock(&wwan_lifecycle_lock);
++	rc = wwan_init_context();
++	mutex_unlock(&wwan_lifecycle_lock);
+ 	return rc;
+ }
+ 
+@@ -6897,7 +6972,12 @@ void ipa3_wwan_cleanup(void)
+ {
+ 	int ret;
+ 
+-	platform_driver_unregister(&rmnet_ipa_driver);
++	mutex_lock(&wwan_lifecycle_lock);
++	if (!rmnet_ipa3_ctx) {
++		wwan_unregister_driver();
++		goto out;
++	}
++
+ 	if (rmnet_ipa3_ctx->lcl_mdm_subsys_notify_handle) {
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
+ 		ret = qcom_unregister_ssr_notifier(
+@@ -6928,14 +7008,20 @@ void ipa3_wwan_cleanup(void)
+ 			"Failed to unregister subsys %s notifier ret=%d\n",
+ 			SUBSYS_REMOTE_MODEM, ret);
+ 	}
+-	rmnet_ipa_debugfs_remove();
+-	ipa3_qmi_cleanup();
+-	mutex_destroy(&rmnet_ipa3_ctx->per_client_stats_guard);
+-	mutex_destroy(&rmnet_ipa3_ctx->add_mux_channel_lock);
+-	mutex_destroy(&rmnet_ipa3_ctx->pipe_handle_guard);
+-	mutex_destroy(&rmnet_ipa3_ctx->ioctl_guard);
+-	kfree(rmnet_ipa3_ctx);
+-	rmnet_ipa3_ctx = NULL;
++	wwan_unregister_driver();
++	ipa3_qmi_service_exit();
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
++	/* Final teardown has no ensuing SSR AFTER_SHUTDOWN to free the netdev. */
++	if (IPA_NETDEV()) {
++		unregister_netdev(IPA_NETDEV());
++		ipa3_wwan_deregister_netdev_pm_client();
++		free_netdev(IPA_NETDEV());
++		rmnet_ipa3_ctx->wwan_priv = NULL;
++	}
++#endif
++	wwan_free_context();
++out:
++	mutex_unlock(&wwan_lifecycle_lock);
+ }
+ EXPORT_SYMBOL(ipa3_wwan_cleanup);
+ 

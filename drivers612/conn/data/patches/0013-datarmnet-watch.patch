@@ -1,0 +1,35 @@
+datarmnet: keep stopped bearers stopped on watchdog expiry
+
+diff --git a/core/dfc_qmi.c b/core/dfc_qmi.c
+index 0afe46ed..513af88c 100644
+--- a/core/dfc_qmi.c
++++ b/core/dfc_qmi.c
+@@ -1177,11 +1177,14 @@ static void dfc_update_tx_link_status(struct net_device *dev,
+ 	if (itm->tx_off == !tx_status)
+ 		return;
+ 
++	/* A query reply can arm the watchdog with zero adjusted grant. */
++	if (!tx_status)
++		qmi_rmnet_watchdog_remove(itm);
++
+ 	if (itm->grant_size && !tx_status) {
+ 		itm->grant_size = 0;
+ 		itm->tcp_bidir = false;
+ 		itm->bytes_in_flight = 0;
+-		qmi_rmnet_watchdog_remove(itm);
+ 		dfc_bearer_flow_ctl(dev, itm, qos);
+ 	} else if (itm->grant_size == 0 && tx_status && !itm->rat_switch) {
+ 		itm->grant_size = DEFAULT_GRANT;
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index 9778bfb8..dd901c81 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -272,7 +272,7 @@ static void qmi_rmnet_watchdog_fn(struct timer_list *t)
+ 
+ 	spin_lock_bh(&bearer->qos->qos_lock);
+ 
+-	if (bearer->watchdog_quit)
++	if (bearer->watchdog_quit || bearer->tx_off || bearer->rat_switch)
+ 		goto done;
+ 
+ 	/*

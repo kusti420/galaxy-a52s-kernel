@@ -1,0 +1,11 @@
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -1284,7 +1284,7 @@
+ 
+ 	if (hif_try_prevent_ep_vote_access(hif_ctx)) {
+ 		hdd_debug("Prevent suspend, ep work pending");
+-		err = QDF_STATUS_E_BUSY;
++		err = -EBUSY;
+ 		goto resume_txrx;
+ 	}
+ 

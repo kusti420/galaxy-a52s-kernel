@@ -1,0 +1,101 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 1577dd7b..214e83b0 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -4121,6 +4121,10 @@ static void ipa3_handle_modem_minidump(void)
+  */
+ static atomic_t ipa3_ssr_powerup_vote = ATOMIC_INIT(0);
+ 
++/* Serialize modem state and IPACM messages, never the QMI waits. */
++static DEFINE_MUTEX(ipa3_publish_lock);
++static bool ipa3_mpss_down;
++
+ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			   unsigned long code,
+ 			   void *data)
+@@ -4159,8 +4163,11 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		notify_data = data;
+ 		if (notify_data->crashed)
+ 			ipa3_handle_modem_minidump();
++		mutex_lock(&ipa3_publish_lock);
++		ipa3_mpss_down = true;
+ 		ipa3_set_modem_up(false);
+ 		rmnet_ipa_send_ssr_notification(false);
++		mutex_unlock(&ipa3_publish_lock);
+ 		atomic_set(&rmnet_ipa3_ctx->is_ssr, 1);
+ 		ipa3_q6_pre_shutdown_cleanup();
+ 		if (IPA_NETDEV())
+@@ -4225,6 +4232,10 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		if (atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+ 			/* clean up cached QMI msg/handlers */
+ 			ipa3_qmi_service_exit();
++			/* service_exit has drained the previous INIT worker. */
++			mutex_lock(&ipa3_publish_lock);
++			ipa3_mpss_down = false;
++			mutex_unlock(&ipa3_publish_lock);
+ 			ipa3_q6_pre_powerup_cleanup();
+ 		}
+ 		/* hold a proxy vote for the modem. */
+@@ -4432,7 +4443,14 @@ static void rmnet_ipa_get_network_stats_and_update(void)
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = IPA_TETHERING_STATS_UPDATE_NETWORK_STATS;
+ 	msg_meta.msg_len = sizeof(struct ipa_get_apn_data_stats_resp_msg_v01);
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		kfree(resp);
++		return;
++	}
+ 	rc = ipa_send_msg(&msg_meta, resp, rmnet_ipa_free_msg);
++	mutex_unlock(&ipa3_publish_lock);
+ 	if (rc) {
+ 		IPAWANERR("ipa_send_msg failed: %d\n", rc);
+ 		kfree(resp);
+@@ -5908,25 +5926,38 @@ void ipa3_broadcast_quota_reach_ind(u32 mux_id,
+  */
+ void ipa3_q6_handshake_complete(bool ssr_bootup)
+ {
+-	/* It is required to recover the network stats after SSR recovery */
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return;
++	}
++
+ 	if (atomic_xchg(&ipa3_ssr_powerup_vote, 0))
+ 		ipa3_proxy_clk_unvote();
+ 
+ 	if (ssr_bootup) {
+-		/* send SSR power-up notification to IPACM */
+ 		rmnet_ipa_send_ssr_notification(true);
+-
+-		/*
+-		 * It is required to recover the network stats after
+-		 * SSR recovery
+-		 */
++		mutex_unlock(&ipa3_publish_lock);
+ 		rmnet_ipa_get_network_stats_and_update();
++		mutex_lock(&ipa3_publish_lock);
++		if (ipa3_mpss_down) {
++			mutex_unlock(&ipa3_publish_lock);
++			return;
++		}
+ 	}
+ 
+-	if (ipa3_ctx->ipa_mhi_proxy)
++	if (ipa3_ctx->ipa_mhi_proxy) {
++		mutex_unlock(&ipa3_publish_lock);
+ 		imp_handle_modem_ready();
+-
++		mutex_lock(&ipa3_publish_lock);
++		if (ipa3_mpss_down) {
++			mutex_unlock(&ipa3_publish_lock);
++			return;
++		}
++	}
+ 	ipa3_set_modem_up(true);
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	if (ipa3_ctx->ipa_config_is_mhi)
+ 		ipa_send_mhi_endp_ind_to_modem();
+ 

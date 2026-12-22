@@ -1,0 +1,12 @@
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -856,6 +856,9 @@
+ 		pmo_err("Credits:%d; Pending_Cmds: %d",
+ 			pmo_tgt_psoc_get_host_credits(psoc),
+ 			pmo_tgt_psoc_get_pending_cmnds(psoc));
++		pmo_err("Before send Credits:%d; Pending_Cmds: %d; initial wake up %d",
++			host_credits, wmi_pending_cmds,
++			pmo_core_get_wow_initial_wake_up(psoc_ctx));
+ 		pmo_tgt_update_target_suspend_flag(psoc, false);
+ 		if (!psoc_ctx->wow.target_suspend.force_set)
+ 			qdf_trigger_self_recovery(psoc, QDF_SUSPEND_TIMEOUT);

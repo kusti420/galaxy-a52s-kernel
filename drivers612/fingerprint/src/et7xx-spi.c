@@ -85,14 +85,13 @@ static void et7xx_power_control(struct et7xx_data *etspi, int status)
 {
 	int retval = 0;
 
-	if (etspi->ldo_enabled == status)
-	{
+	if (etspi->ldo_enabled == status && !(status == 1 && etspi->wake_pending)) {
 		pr_err("called duplicate\n");
 		return;
 	}
 	pr_info("status = %d\n", status);
 	if (status == 1) {
-		if (etspi->regulator_3p3) {
+		if (etspi->regulator_3p3 && !etspi->wake_pending) {
 			retval = regulator_enable(etspi->regulator_3p3);
 			if (retval) {
 				pr_err("regulator enable failed rc=%d\n", retval);
@@ -100,11 +99,12 @@ static void et7xx_power_control(struct et7xx_data *etspi, int status)
 			}
 			etspi->ldo_enabled = 1;
 			usleep_range(2300, 2350);
-		} else if (etspi->ldo_pin) {
+		} else if (!etspi->wake_pending && etspi->ldo_pin) {
 			gpio_set_value(etspi->ldo_pin, 1);
 			etspi->ldo_enabled = 1;
 			usleep_range(2100, 2150);
 		}
+		etspi->wake_pending = false;
 		if (etspi->sleepPin) {
 			gpio_set_value(etspi->sleepPin, 1);
 			usleep_range(1100, 1150);
@@ -119,8 +119,10 @@ static void et7xx_power_control(struct et7xx_data *etspi, int status)
 			retval = regulator_disable(etspi->regulator_3p3);
 			if (retval) {
 				pr_err("regulator disable failed rc=%d\n", retval);
+				etspi->wake_pending = true;
 				goto regulator_failed;
 			}
+			etspi->wake_pending = false;
 			etspi->ldo_enabled = 0;
 		} else if (etspi->ldo_pin) {
 			gpio_set_value(etspi->ldo_pin, 0);

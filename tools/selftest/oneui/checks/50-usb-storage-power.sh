@@ -7,6 +7,30 @@ G=/config/usb_gadget/g1
 cfg=$(getprop sys.usb.config); stt=$(getprop sys.usb.state)
 C usb.state "$([ "$cfg" = "$stt" ] && [ "$(getprop sys.usb.configured)" != "" ] && echo PASS || echo FAIL)" kernel+ROM "config=$cfg state=$stt" "UDC=$(rd $G/UDC) controller=$(getprop sys.usb.controller) persist=$(getprop persist.sys.usb.config)"
 C usb.adb PASS kernel "adbd=$(svc adbd)" "this check ran over adb"
+check_gadget_speed() {
+    local udc=$1 report=$2 first samsung last state
+    if [ ! -r "$udc/current_speed" ] || [ ! -r "$report" ]; then
+        C usb.gadget_speed SKIP kernel "speed interfaces unavailable"
+        return
+    fi
+    state=$(cat "$udc/state")
+    first=$(cat "$udc/current_speed")
+    samsung=$(cat "$report")
+    last=$(cat "$udc/current_speed")
+    if [ "$state" != configured ] || [ "$(cat "$udc/state")" != configured ] || [ "$first" != "$last" ]; then
+        C usb.gadget_speed SKIP kernel "link unconfigured or changing"
+        return
+    fi
+    case "$first" in low-speed|full-speed|high-speed|super-speed|super-speed-plus|wireless) ;;
+        *) C usb.gadget_speed SKIP kernel "unrecognized controller speed: $first"; return ;;
+    esac
+    if [ "$samsung" = "$first" ]; then
+        C usb.gadget_speed PASS kernel "Samsung matches controller" "negotiated=$first"
+    else
+        C usb.gadget_speed FAIL kernel "Samsung=$samsung controller=$first"
+    fi
+}
+check_gadget_speed /sys/class/udc/a600000.dwc3 /sys/class/usb_notify/usb_control/gadget_speed
 fn=$(ls $G/functions 2>/dev/null | tr '\n' ' ')
 setl usb.functions kernel 3 "$fn"
 for f in ss_mon.mtp ss_mon.ptp conn_gadget.0 ffs.mtp ffs.adb; do

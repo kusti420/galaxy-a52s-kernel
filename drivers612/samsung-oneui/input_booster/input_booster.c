@@ -28,6 +28,7 @@
 #include <linux/device.h>
 #include <linux/init.h>
 #include <linux/input.h>
+#include <linux/input/mt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -518,7 +519,7 @@ static void trigger_input_booster(int dev_type, int key_id, int event_type)
 }
 
 /* ----------------------------------------------------------------------------------------- */
-/* event decoding (5.4 evdev_booster.c, unchanged logic) */
+/* event decoding (based on 5.4 evdev_booster.c) */
 
 static unsigned int create_uniq_id(int type, int code, int slot)
 {
@@ -534,7 +535,7 @@ static int chk_next_data(const struct input_value *vals, int next_idx, int input
 	case BTN_TOUCH:
 		return next_type == EV_ABS && next_code == ABS_PRESSURE;
 	case EV_KEY:
-		return 1;
+		return next_type == EV_KEY;
 	default:
 		return 0;
 	}
@@ -563,8 +564,14 @@ static int chk_boost_on_off(const struct input_value *vals, int idx, int dev_typ
 	return ret_val;
 }
 
+enum ib_tracking_mode {
+	IB_KEYS_ONLY,
+	IB_TRACKING_EDGES,
+};
+
 static int get_device_type(int *device_type, unsigned int *keyId, int *cur_idx,
-			   const struct input_value *vals, int evt_cnt)
+			   const struct input_value *vals, int evt_cnt,
+			   enum ib_tracking_mode tracking)
 {
 	int i, ret_val = -1, dev_type = NONE_TYPE_DEVICE;
 	int uniq_slot = 0, next_idx = 0, target_idx = 0;
@@ -599,7 +606,7 @@ static int get_device_type(int *device_type, unsigned int *keyId, int *cur_idx,
 			default:
 				break;
 			}
-		} else if (vals[i].type == EV_ABS) {
+		} else if (tracking == IB_TRACKING_EDGES && vals[i].type == EV_ABS) {
 			target_idx = i;
 			if (vals[i].code == ABS_MT_TRACKING_ID) {
 				if (vals[i].value >= 0) {
@@ -633,21 +640,21 @@ static int get_device_type(int *device_type, unsigned int *keyId, int *cur_idx,
 					   vals[i].value, i, evt_cnt);
 			}
 		} else if (vals[i].type == EV_MSC && vals[i].code == MSC_SCAN) {
-			next_idx = i++;
-			if (!chk_next_data(vals, next_idx, EV_KEY))
-				break;
-			next_idx = i++;
-			target_idx = next_idx;
-			switch (vals[next_idx].code) {
+			/* Consume only a scan/key pair. The key owns both ID and value. */
+			next_idx = i + 1;
+			if (next_idx >= evt_cnt || !chk_next_data(vals, next_idx, EV_KEY))
+				continue;
+			i = next_idx;
+			target_idx = i;
+			uniq_slot = vals[i].code;
+			switch (vals[i].code) {
 			case BTN_LEFT:
 			case BTN_RIGHT:
 			case BTN_MIDDLE:
 				dev_type = MOUSE;
-				uniq_slot = vals[next_idx].code;
 				break;
 			default:
 				dev_type = KEYBOARD;
-				uniq_slot = vals[next_idx].code;
 				break;
 			}
 		}
@@ -667,14 +674,15 @@ found:
 }
 
 /* 5.4 input_booster(): one packet, ib_lock held */
-static void input_booster(const struct input_value *vals, int evt_cnt)
+static void ib_decode(const struct input_value *vals, int evt_cnt,
+		      enum ib_tracking_mode tracking)
 {
 	int dev_type, cur_idx = 0, enable;
 	unsigned int keyId;
 
 	while (cur_idx < evt_cnt) {
 		keyId = 0;
-		enable = get_device_type(&dev_type, &keyId, &cur_idx, vals, evt_cnt);
+		enable = get_device_type(&dev_type, &keyId, &cur_idx, vals, evt_cnt, tracking);
 		if (enable < 0 || keyId == 0)
 			continue;
 		if (dev_type <= NONE_TYPE_DEVICE || dev_type >= MAX_DEVICE_TYPE_NUM)
@@ -688,13 +696,27 @@ static void input_booster(const struct input_value *vals, int evt_cnt)
 	}
 }
 
+static void input_booster(const struct input_value *vals, int evt_cnt)
+{
+	ib_decode(vals, evt_cnt, IB_TRACKING_EDGES);
+}
+
 /* ----------------------------------------------------------------------------------------- */
 /* event path: input handler -> packet ring -> ib_wq */
 
 #define IB_RING_SIZE	64		/* packets */
 #define IB_PKT_PAD	3		/* the 5.4 decoder may look up to 2 entries past the end */
 
+struct ib_handle {
+	struct input_handle handle;
+	struct delayed_work poll;
+	bool opened;
+	unsigned int tries;
+	unsigned int contacts;	/* event callback or quiesced close */
+};
+
 struct ib_pkt {
+	unsigned int before, after;	/* boost levels, never handle pointers */
 	unsigned int cnt;
 	struct input_value vals[MAX_EVENTS + IB_PKT_PAD];
 };
@@ -704,6 +726,42 @@ static unsigned int ib_ring_head, ib_ring_tail;	/* head: next write, tail: next 
 static DEFINE_SPINLOCK(ib_ring_lock);
 static unsigned long ib_ring_drops;
 static struct ib_pkt ib_scratch;		/* only used by the (single, ordered) worker */
+
+/* The input core owns the slots. Count each device once at each threshold,
+ * so two single-finger devices never look like one two-finger gesture.
+ * All publishers serialize with the packet ring under ib_ring_lock.
+ */
+static unsigned int ib_touch_users, ib_multi_users;
+
+static unsigned int ib_levels(void)
+{
+	return ib_multi_users ? 2 : !!ib_touch_users;
+}
+
+static void ib_set_contacts(struct ib_handle *ih, unsigned int contacts)
+{
+	if (ih->contacts == contacts)
+		return;
+	ib_touch_users -= ih->contacts > 0;
+	ib_multi_users -= ih->contacts > 1;
+	ih->contacts = contacts;
+	ib_touch_users += contacts > 0;
+	ib_multi_users += contacts > 1;
+}
+
+/* Only the worker generates tracking edges for the 5.4 decoder. */
+static void ib_sync_levels(int target)
+{
+	struct input_value edge = { EV_ABS, ABS_MT_TRACKING_ID, 0 };
+	int delta = target - evdev_mt_slot;
+
+	if (delta < 0)
+		edge.value = -1;
+	while (delta) {
+		input_booster(&edge, 1);
+		delta += delta < 0 ? 1 : -1;
+	}
+}
 
 static void ib_evt_workfn(struct work_struct *work)
 {
@@ -716,19 +774,31 @@ static void ib_evt_workfn(struct work_struct *work)
 		if (have) {
 			struct ib_pkt *p = &ib_ring[ib_ring_tail % IB_RING_SIZE];
 
+			ib_scratch.before = p->before;
+			ib_scratch.after = p->after;
 			ib_scratch.cnt = p->cnt;
 			memcpy(ib_scratch.vals, p->vals, sizeof(p->vals[0]) * p->cnt);
 			ib_ring_tail++;
+		} else {
+			/* Include the final state even when the last packet was lost. */
+			ib_scratch.before = ib_levels();
 		}
 		spin_unlock_irqrestore(&ib_ring_lock, flags);
-		if (!have)
-			break;
-		memset(&ib_scratch.vals[ib_scratch.cnt], 0, sizeof(ib_scratch.vals[0]) * IB_PKT_PAD);
 
 		mutex_lock(&ib_lock);
-		if (!ib_dying)
-			input_booster(ib_scratch.vals, ib_scratch.cnt);
+		if (!ib_dying) {
+			ib_sync_levels(ib_scratch.before);
+			if (have) {
+				ib_sync_levels(ib_scratch.after);
+				memset(&ib_scratch.vals[ib_scratch.cnt], 0,
+				       sizeof(ib_scratch.vals[0]) * IB_PKT_PAD);
+				/* Slot state is already reflected in the two snapshots. */
+				ib_decode(ib_scratch.vals, ib_scratch.cnt, IB_KEYS_ONLY);
+			}
+		}
 		mutex_unlock(&ib_lock);
+		if (!have)
+			break;
 	}
 }
 static DECLARE_WORK(ib_evt_work, ib_evt_workfn);
@@ -749,25 +819,57 @@ static bool ib_pkt_relevant(const struct input_value *vals, unsigned int count)
 	return false;
 }
 
-/* called by the input core with dev->event_lock held, irqs off: copy + queue, never consume */
+/* dev->event_lock protects the slot snapshot. Only the first two levels
+ * vote, even when the device supports many more contacts.
+ */
+static unsigned int ib_read_contacts(struct ib_handle *ih,
+				     const struct input_value *vals, unsigned int count)
+{
+	const struct input_mt *mt = ih->handle.dev->mt;
+	unsigned int i, active = 0;
+
+	if (mt) {
+		for (i = 0; i < mt->num_slots && active < 2; i++)
+			active += input_mt_is_active(&mt->slots[i]);
+		return active;
+	}
+
+	/* Legacy devices without a slot array still report tracking edges. */
+	active = ih->contacts;
+	for (i = 0; i < count; i++) {
+		if (vals[i].type != EV_ABS || vals[i].code != ABS_MT_TRACKING_ID)
+			continue;
+		if (vals[i].value >= 0)
+			active++;
+		else if (active)
+			active--;
+	}
+	return active;
+}
+
+/* called by the input core with dev->event_lock held, irqs off: never consume */
 static unsigned int sec_input_boost_events(struct input_handle *handle,
 					   struct input_value *vals, unsigned int count)
 {
+	struct ib_handle *ih = handle->private;
+	unsigned int before, contacts;
 	unsigned long flags;
 
-	if (!ib_ring || count == 0 || !ib_pkt_relevant(vals, count))
+	if (!ib_ring || !count || !ib_pkt_relevant(vals, count))
 		return count;
-	if (count > MAX_EVENTS) {	/* 5.4: "Exceed max event number" */
-		ib_ring_drops++;
-		return count;
-	}
 
+	contacts = ib_read_contacts(ih, vals, count);
 	spin_lock_irqsave(&ib_ring_lock, flags);
-	if (ib_ring_head - ib_ring_tail >= IB_RING_SIZE) {
+	before = ib_levels();
+	ib_set_contacts(ih, contacts);
+	if (count > MAX_EVENTS || ib_ring_head - ib_ring_tail >= IB_RING_SIZE) {
 		ib_ring_drops++;
 	} else {
 		struct ib_pkt *p = &ib_ring[ib_ring_head % IB_RING_SIZE];
 
+		/* Keep both boundaries. A loss or close can fall between packets. */
+		p->before = before;
+		p->after = ib_levels();
 		p->cnt = count;
 		memcpy(p->vals, vals, sizeof(vals[0]) * count);
 		ib_ring_head++;
@@ -777,6 +879,23 @@ static unsigned int sec_input_boost_events(struct input_handle *handle,
 	return count;
 }
 
+/* input_close_device() has quiesced callbacks. Publish the release in ring
+ * order before this handle can disappear or be re-opened.
+ */
+static void ib_close_handle(struct ib_handle *ih)
+{
+	unsigned long flags;
+
+	input_close_device(&ih->handle);
+	ih->opened = false;
+	if (!ih->contacts)
+		return;
+	spin_lock_irqsave(&ib_ring_lock, flags);
+	ib_set_contacts(ih, 0);
+	spin_unlock_irqrestore(&ib_ring_lock, flags);
+	queue_work(ib_wq, &ib_evt_work);
+}
+
 /*
  * Connection: the handle is registered at connect() but opened only once some other user
  * (Android's EventHub) has the device open, and closed again when we are the last user, so
@@ -784,13 +903,6 @@ static unsigned int sec_input_boost_events(struct input_handle *handle,
  * open() is a no-op before its probe finished, an early open would leave it disabled).
  * Polled with a deferrable timer (no idle wake-ups).
  */
-struct ib_handle {
-	struct input_handle handle;
-	struct delayed_work poll;
-	bool opened;
-	unsigned int tries;
-};
-
 static void ib_handle_poll(struct work_struct *work)
 {
 	struct ib_handle *ih = container_of(to_delayed_work(work), struct ib_handle, poll);
@@ -802,8 +914,7 @@ static void ib_handle_poll(struct work_struct *work)
 		if (!input_open_device(&ih->handle))
 			ih->opened = true;
 	} else if (ih->opened && users <= 1) {
-		input_close_device(&ih->handle);
-		ih->opened = false;
+		ib_close_handle(ih);
 	}
 
 	if (ih->opened)
@@ -843,7 +954,7 @@ static void sec_input_boost_disconnect(struct input_handle *handle)
 
 	cancel_delayed_work_sync(&ih->poll);
 	if (ih->opened)
-		input_close_device(handle);
+		ib_close_handle(ih);
 	input_unregister_handle(handle);
 	kfree(ih);
 }

@@ -140,13 +140,16 @@ struct sx9360_p {
 	bool vdd_owned;		/* 6.12: grip_en requested by us (freed on remove / probe failure) */
 	struct sx9360_stats st;	/* 6.12: read-only diagnostics, see grip_stats */
 	bool skip_data;
+	bool touch_pending;
+	bool rearm_pending;
 
 	int irq;
 	int gpio_nirq;
 	int state;
 	int init_done;
 
-	atomic_t enable;
+	atomic_t enable;	/* applied host IRQ state */
+	bool enable_requested;	/* protected by mode_mutex across chip resets */
 #ifdef CONFIG_SUPPORT_CAMERA_FREEFALL
 	int poll_delay;
 #endif
@@ -164,6 +167,7 @@ struct sx9360_p {
 	s16 diff_avg;
 	int diff_cnt;
 	s32 useful_avg;
+	s32 sum_diff, sum_useful;
 
 	int irq_count;
 	int abnormal_mode;
@@ -244,8 +248,10 @@ static int sx9360_i2c_write(struct sx9360_p *data, u8 reg_addr, u8 buf)
 	msg.buf = (char *)w_buf;
 
 	ret = i2c_transfer(data->client->adapter, &msg, 1);
-	if (ret < 0)
+	if (ret != 1) {
 		GRIP_ERR("i2c write error %d\n", ret);
+		return ret < 0 ? ret : -EIO;
+	}
 
 	return 0;
 }
@@ -414,24 +420,23 @@ static void sx9360_display_data_reg(struct sx9360_p *data)
 	}
 }
 
-static void sx9360_get_gain(struct sx9360_p *data)
+static void sx9360_get_gain(struct sx9360_p *data, bool *valid)
 {
-	u8 msByte;
+	u8 afe, prox;
 	static const int again_phm[] = {7500, 22500, 37500, 52500, 60000, 75000, 90000, 105000};
-	sx9360_i2c_read(data, SX9360_AFEPARAM1PHM_REG, &msByte);
-	msByte = (msByte >> 4) & 0x07;
-	data->again_m = again_phm[msByte];
 
-	sx9360_i2c_read(data, SX9360_PROXCTRL0PHM_REG, &msByte);
-	msByte = (msByte >> 3) & 0x07;
-	if (msByte)
-		data->dgain_m = 1 << (msByte - 1);
-	else
-		data->dgain_m = 1;
+	*valid = sx9360_i2c_read(data, SX9360_AFEPARAM1PHM_REG, &afe) == 2 &&
+		 sx9360_i2c_read(data, SX9360_PROXCTRL0PHM_REG, &prox) == 2;
+	if (!*valid)
+		return;
+
+	data->again_m = again_phm[(afe >> 4) & 0x07];
+	prox = (prox >> 3) & 0x07;
+	data->dgain_m = prox ? 1 << (prox - 1) : 1;
 }
 
-
-static void sx9360_get_data(struct sx9360_p *data)
+/* read_mutex covers the entire sample and its diagnostic window. */
+static bool sx9360_sample_locked(struct sx9360_p *data, bool *diff_valid)
 {
 	u8 msByte = 0;
 	u8 lsByte = 0;
@@ -440,13 +445,15 @@ static void sx9360_get_data(struct sx9360_p *data)
 	s16 avg = 0, diff = 0;
 	s16 retry = 0;
 	u8 convstat = 0;
+	bool complete, valid;
 
-	mutex_lock(&data->read_mutex);
-
-	sx9360_get_gain(data);
+	sx9360_get_gain(data, &complete);
 
 	while (1) {
-		sx9360_i2c_read(data, SX9360_STAT_REG, &convstat);
+		if (sx9360_i2c_read(data, SX9360_STAT_REG, &convstat) != 2) {
+			complete = false;
+			break;
+		}
 		convstat &= 0x01;
 
 		if (++retry > 5 || convstat == 0)
@@ -457,23 +464,34 @@ static void sx9360_get_data(struct sx9360_p *data)
 	GRIP_INFO("retry : %d, CONVSTAT : %u\n", retry, convstat);
 
 	/* diff read */
-	sx9360_i2c_read(data, SX9360_REGDIFFMSBPHM, &msByte);
-	sx9360_i2c_read(data, SX9360_REGDIFFLSBPHM, &lsByte);
+	valid = sx9360_i2c_read(data, SX9360_REGDIFFMSBPHM, &msByte) == 2;
+	if (sx9360_i2c_read(data, SX9360_REGDIFFLSBPHM, &lsByte) != 2)
+		valid = false;
 
+	/* Rearm needs only the difference pair, independent of raw_data. */
+	if (diff_valid)
+		*diff_valid = valid;
+	if (!valid)
+		return false;
 	diff = (s16)msByte;
 	diff = (diff << 8) | ((s16)lsByte);
+	if (diff_valid)
+		data->diff = diff;
 
 	/* Calculate out the Main Cap information */
-	sx9360_i2c_read(data, SX9360_REGUSEMSBPHM, &msByte);
-	sx9360_i2c_read(data, SX9360_REGUSELSBPHM, &lsByte);
+	if (!complete ||
+	    sx9360_i2c_read(data, SX9360_REGUSEMSBPHM, &msByte) != 2 ||
+	    sx9360_i2c_read(data, SX9360_REGUSELSBPHM, &lsByte) != 2)
+		return false;
 
 	useful = (s32)msByte;
 	useful = (useful << 8) | ((s32)lsByte);
 	if (useful > 32767)
 		useful -= 65536;
 
-	sx9360_i2c_read(data, SX9360_REGOFFSETMSBPHM, &msByte);
-	sx9360_i2c_read(data, SX9360_REGOFFSETLSBPHM, &lsByte);
+	if (sx9360_i2c_read(data, SX9360_REGOFFSETMSBPHM, &msByte) != 2 ||
+	    sx9360_i2c_read(data, SX9360_REGOFFSETLSBPHM, &lsByte) != 2)
+		return false;
 
 	offset = (u16)msByte;
 	offset = (offset << 8) | ((u16)lsByte);
@@ -485,8 +503,9 @@ static void sx9360_get_data(struct sx9360_p *data)
 		  (s32)(((s64)useful * data->again_m) / (data->dgain_m * 32768));
 
 	/* avg read */
-	sx9360_i2c_read(data, SX9360_REGAVGMSBPHM, &msByte);
-	sx9360_i2c_read(data, SX9360_REGAVGLSBPHM, &lsByte);
+	if (sx9360_i2c_read(data, SX9360_REGAVGMSBPHM, &msByte) != 2 ||
+	    sx9360_i2c_read(data, SX9360_REGAVGLSBPHM, &lsByte) != 2)
+		return false;
 
 	avg = (s16)msByte;
 	avg = (avg << 8) | ((s16)lsByte);
@@ -497,19 +516,34 @@ static void sx9360_get_data(struct sx9360_p *data)
 	data->avg = avg;
 	data->diff = diff;
 
-	mutex_unlock(&data->read_mutex);
-
 	GRIP_INFO("capMain: %ld, useful: %ld, avg: %d, diff: %d, Offset: %u\n",
 		  (long int)capMain, (long int)useful, avg, diff, offset);
+	return true;
 }
 
-static int sx9360_set_mode(struct sx9360_p *data, unsigned char mode)
+static bool sx9360_sample(struct sx9360_p *data, s16 *sample)
+{
+	bool valid;
+
+	mutex_lock(&data->read_mutex);
+	sx9360_sample_locked(data, &valid);
+	if (valid && sample)
+		*sample = data->diff;
+	mutex_unlock(&data->read_mutex);
+	return valid;
+}
+
+static void sx9360_get_data(struct sx9360_p *data)
+{
+	sx9360_sample(data, NULL);
+}
+
+static int sx9360_set_mode_locked(struct sx9360_p *data, unsigned char mode)
 {
 	int ret = -EINVAL;
 
 	GRIP_INFO("%u\n", mode);
 
-	mutex_lock(&data->mode_mutex);
 	if (mode == SX9360_MODE_SLEEP) {
 		ret = sx9360_i2c_write(data, SX9360_GNRLCTRL0_REG, SX9360_GNRLCTRL0_VAL_PHOFF);
 	} else if (mode == SX9360_MODE_NORMAL) {
@@ -524,15 +558,21 @@ static int sx9360_set_mode(struct sx9360_p *data, unsigned char mode)
 
 	GRIP_INFO("change the mode : %u\n", mode);
 
-	mutex_unlock(&data->mode_mutex);
 	return ret;
 }
 
 static void sx9360_check_status(struct sx9360_p *data)
 {
 	u8 status = 0;
+	s16 diff;
 
-	sx9360_i2c_read(data, SX9360_STAT_REG, &status);
+	/* Retry the same threshold decision, not an ordinary edge report. */
+	if (!sx9360_sample(data, &diff) ||
+	    sx9360_i2c_read(data, SX9360_STAT_REG, &status) != 2) {
+		WRITE_ONCE(data->rearm_pending, true);
+		return;
+	}
+	WRITE_ONCE(data->rearm_pending, false);
 
 	GRIP_INFO("(status: 0x%x)\n", status);
 
@@ -543,56 +583,87 @@ static void sx9360_check_status(struct sx9360_p *data)
 		return;
 	}
 
-	if ((status & CSX_STATUS_REG) && (data->diff > data->detect_threshold)) {
+	if ((status & CSX_STATUS_REG) && (diff > data->detect_threshold)) {
 		sx9360_send_event(data, ACTIVE);
 	} else {
 		sx9360_send_event(data, IDLE);
 	}
 }
 
-static void sx9360_set_enable(struct sx9360_p *data, int enable)
+static void sx9360_irq_off_locked(struct sx9360_p *data)
 {
-	int pre_enable = atomic_read(&data->enable);
+	disable_irq(data->irq);
+	disable_irq_wake(data->irq);
+	data->st.en_off++;
+	data->st.en_ns += ktime_to_ns(ktime_sub(ktime_get_boottime(), data->st.en_since));
+	atomic_set(&data->enable, OFF);
+}
 
-	GRIP_INFO("%d\n", enable);
+/* Both setup and reset clear the chip mask, independently of the host IRQ.
+ * Only acquire a host reference on the OFF -> ON transition.
+ */
+static int sx9360_arm_locked(struct sx9360_p *data)
+{
+	u8 pending;
+	int ret;
 
-	if (enable) {
-		if (pre_enable == OFF) {
-			data->diff_avg = 0;
-			data->diff_cnt = 0;
-			data->useful_avg = 0;
-			sx9360_get_data(data);
-			sx9360_check_status(data);
-
-			msleep(20);
-
-			/* make sure no interrupts are pending since enabling irq
-			 * will only work on next falling edge */
-			sx9360_read_irqstate(data);
-
-			/* enable interrupt */
-			sx9360_i2c_write(data, SX9360_IRQ_ENABLE_REG, 0x0E);
-
-			enable_irq(data->irq);
-			enable_irq_wake(data->irq);
-
-			data->st.en_on++;
-			data->st.en_since = ktime_get_boottime();
-			atomic_set(&data->enable, ON);
-		}
-	} else {
-		if (pre_enable == ON) {
-			/* disable interrupt */
-			sx9360_i2c_write(data, SX9360_IRQ_ENABLE_REG, 0x00);
-
-			disable_irq(data->irq);
-			disable_irq_wake(data->irq);
-
-			data->st.en_off++;
-			data->st.en_ns += ktime_to_ns(ktime_sub(ktime_get_boottime(), data->st.en_since));
-			atomic_set(&data->enable, OFF);
-		}
+	/* Clear pending edges before arming, then sample the current level. */
+	ret = sx9360_i2c_read(data, SX9360_IRQSTAT_REG, &pending);
+	if (ret == 2)
+		ret = sx9360_i2c_write(data, SX9360_IRQ_ENABLE_REG, 0x0E);
+	else if (ret >= 0)
+		ret = -EIO;
+	if (ret) {
+		if (atomic_read(&data->enable))
+			sx9360_irq_off_locked(data);
+		return ret;
 	}
+
+	if (!atomic_read(&data->enable)) {
+		enable_irq(data->irq);
+		enable_irq_wake(data->irq);
+		data->st.en_on++;
+		data->st.en_since = ktime_get_boottime();
+		atomic_set(&data->enable, ON);
+	}
+	WRITE_ONCE(data->touch_pending, false);
+	sx9360_check_status(data);
+	return 0;
+}
+
+static int sx9360_set_enable(struct sx9360_p *data, int enable)
+{
+	int ret = 0;
+
+	mutex_lock(&data->mode_mutex);
+	/* Preserve the request across transient errors until an explicit OFF. */
+	data->enable_requested = !!enable;
+	if (!enable) {
+		if (atomic_read(&data->enable)) {
+			ret = sx9360_i2c_write(data, SX9360_IRQ_ENABLE_REG, 0);
+			sx9360_irq_off_locked(data);
+		}
+	} else if (!atomic_read(&data->enable)) {
+		mutex_lock(&data->read_mutex);
+		data->diff_avg = 0;
+		data->diff_cnt = 0;
+		data->useful_avg = 0;
+		mutex_unlock(&data->read_mutex);
+		msleep(20);
+		ret = sx9360_arm_locked(data);
+	}
+	mutex_unlock(&data->mode_mutex);
+	return ret;
+}
+
+static void sx9360_configure_locked(struct sx9360_p *data)
+{
+	sx9360_initialize_chip(data);
+	sx9360_set_mode_locked(data, SX9360_MODE_NORMAL);
+	if (data->enable_requested)
+		sx9360_arm_locked(data);
+	else
+		sx9360_read_irqstate(data);
 }
 
 static void sx9360_set_debug_work(struct sx9360_p *data, u8 enable,
@@ -717,27 +788,30 @@ static ssize_t sx9360_touch_mode_show(struct device *dev,
 static ssize_t sx9360_raw_data_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	static s32 sum_diff, sum_useful;
 	struct sx9360_p *data = dev_get_drvdata(dev);
+	ssize_t ret = -EIO;
 
-	sx9360_get_data(data);
+	mutex_lock(&data->read_mutex);
+	if (!sx9360_sample_locked(data, NULL))
+		goto out;
 
-	if (data->diff_cnt == 0) {
-		sum_diff = (s32)data->diff;
-		sum_useful = data->useful;
-	} else {
-		sum_diff += (s32)data->diff;
-		sum_useful += data->useful;
+	if (!data->diff_cnt) {
+		data->sum_diff = 0;
+		data->sum_useful = 0;
 	}
-
+	data->sum_diff += data->diff;
+	data->sum_useful += data->useful;
 	if (++data->diff_cnt >= DIFF_READ_NUM) {
-		data->diff_avg = (s16)(sum_diff / DIFF_READ_NUM);
-		data->useful_avg = sum_useful / DIFF_READ_NUM;
+		data->diff_avg = (s16)(data->sum_diff / DIFF_READ_NUM);
+		data->useful_avg = data->sum_useful / DIFF_READ_NUM;
 		data->diff_cnt = 0;
 	}
 
-	return snprintf(buf, PAGE_SIZE, "%ld,%ld,%u,%d,%d\n", (long int)data->capMain,
-			(long int)data->useful, data->offset, data->diff, data->avg);
+	ret = snprintf(buf, PAGE_SIZE, "%ld,%ld,%u,%d,%d\n", (long int)data->capMain,
+		       (long int)data->useful, data->offset, data->diff, data->avg);
+out:
+	mutex_unlock(&data->read_mutex);
+	return ret;
 }
 
 static ssize_t sx9360_diff_avg_show(struct device *dev,
@@ -1355,8 +1429,11 @@ static ssize_t sx9360_enable_store(struct device *dev,
 	}
 
 	GRIP_INFO("new_value = %u\n", enable);
-	if ((enable == 0) || (enable == 1))
-		sx9360_set_enable(data, (int)enable);
+	if ((enable == 0) || (enable == 1)) {
+		ret = sx9360_set_enable(data, (int)enable);
+		if (ret)
+			return ret;
+	}
 #ifdef CONFIG_SUPPORT_CAMERA_FREEFALL
 	if (enable == 0)
 		sx9360_set_camera_freefall_mode(data, OFF);
@@ -1422,7 +1499,13 @@ static void sx9360_touch_process(struct sx9360_p *data, u8 irqstat)
 {
 	u8 status = 0;
 
-	sx9360_i2c_read(data, SX9360_STAT_REG, &status);
+	WRITE_ONCE(data->rearm_pending, false);
+	/* IRQSTAT was acknowledged. A short transfer has no touch state. */
+	if (sx9360_i2c_read(data, SX9360_STAT_REG, &status) != 2) {
+		WRITE_ONCE(data->touch_pending, true);
+		return;
+	}
+	WRITE_ONCE(data->touch_pending, false);
 	GRIP_INFO("0x%x\n", status);
 
 	sx9360_get_data(data);
@@ -1489,12 +1572,9 @@ static void sx9360_init_work_func(struct work_struct *work)
 	struct sx9360_p *data = container_of((struct delayed_work *)work,
 					     struct sx9360_p, init_work);
 
-	sx9360_initialize_chip(data);
-
-	sx9360_set_mode(data, SX9360_MODE_NORMAL);
-	/* make sure no interrupts are pending since enabling irq
-	 * will only work on next falling edge */
-	sx9360_read_irqstate(data);
+	mutex_lock(&data->mode_mutex);
+	sx9360_configure_locked(data);
+	mutex_unlock(&data->mode_mutex);
 }
 
 static void sx9360_irq_work_func(struct work_struct *work)
@@ -1502,6 +1582,9 @@ static void sx9360_irq_work_func(struct work_struct *work)
 	struct sx9360_p *data = container_of((struct delayed_work *)work,
 					     struct sx9360_p, irq_work);
 
+	mutex_lock(&data->mode_mutex);
+	if (!atomic_read(&data->enable))
+		goto out;
 	if (sx9360_get_nirq_state(data) == 0)
 		sx9360_process_interrupt(data);
 	else {
@@ -1509,6 +1592,8 @@ static void sx9360_irq_work_func(struct work_struct *work)
 		sx9360_st_event(data, 'H', 0, 0, 0);
 		GRIP_ERR("nirq read high %d\n", sx9360_get_nirq_state(data));
 	}
+out:
+	mutex_unlock(&data->mode_mutex);
 }
 static void sx9360_check_first_working(struct sx9360_p *data)
 {
@@ -1539,6 +1624,22 @@ static void sx9360_read_register(struct sx9360_p *data)
 			offset = 0;
 		}
 	}
+}
+
+/* A second edge need not arrive. Reconcile on the existing debug tick. */
+static void sx9360_resync_touch(struct sx9360_p *data)
+{
+	if (!READ_ONCE(data->touch_pending) && !READ_ONCE(data->rearm_pending))
+		return;
+
+	mutex_lock(&data->mode_mutex);
+	if (atomic_read(&data->enable) == ON) {
+		if (data->rearm_pending)
+			sx9360_check_status(data);
+		else if (data->touch_pending)
+			sx9360_touch_process(data, 0);
+	}
+	mutex_unlock(&data->mode_mutex);
 }
 
 static void sx9360_debug_work_func(struct work_struct *work)
@@ -1589,6 +1690,8 @@ static void sx9360_debug_work_func(struct work_struct *work)
 		}
 	}
 
+	sx9360_resync_touch(data);
+
 	if (atomic_read(&data->enable) == ON) {
 		if (data->abnormal_mode) {
 			sx9360_get_data(data);
@@ -1611,9 +1714,11 @@ static void sx9360_debug_work_func(struct work_struct *work)
 	}
 
 	/* Zero Detect Defence code*/
-	if (data->debug_zero_count >= ZERO_DETECT_TIME) {
+	mutex_lock(&data->mode_mutex);
+	if (data->debug_zero_count >= ZERO_DETECT_TIME ||
+	    (data->enable_requested && !atomic_read(&data->enable))) {
 		ret = sx9360_i2c_read(data, SX9360_GNRLCTRL0_REG, &value);
-		if (ret < 0)
+		if (ret != 2)
 			GRIP_ERR("fail to read PHEN :0x%02x (%d)\n", value, ret);
 		else if (value == 0) {
 			GRIP_INFO("detected all data zero!!!\n");
@@ -1622,15 +1727,17 @@ static void sx9360_debug_work_func(struct work_struct *work)
 			data->st.zero_reset++;
 			sx9360_i2c_write(data, SX9360_SOFTRESET_REG, SX9360_SOFTRESET);
 			msleep(300);
-			sx9360_initialize_chip(data);
-			sx9360_set_mode(data, SX9360_MODE_NORMAL);
-			sx9360_read_irqstate(data);
+			sx9360_configure_locked(data);
 			msleep(20);
+		} else if (data->enable_requested && !atomic_read(&data->enable)) {
+			/* A failed rearm leaves the original request pending. */
+			sx9360_arm_locked(data);
 		}
 		data->debug_zero_count = 0;
 	} else {
 		data->debug_zero_count++;
 	}
+	mutex_unlock(&data->mode_mutex);
 
 	schedule_delayed_work(&data->debug_work, msecs_to_jiffies(2000));
 }
@@ -1671,13 +1778,6 @@ static int sx9360_input_init(struct sx9360_p *data)
 
 	ret = sensors_create_symlink(&dev->dev.kobj, dev->name);
 	if (ret < 0) {
-		input_unregister_device(dev);
-		return ret;
-	}
-
-	ret = sysfs_create_group(&dev->dev.kobj, &sx9360_attribute_group);
-	if (ret < 0) {
-		sensors_remove_symlink(&dev->dev.kobj, dev->name);
 		input_unregister_device(dev);
 		return ret;
 	}
@@ -1993,6 +2093,13 @@ static int sx9360_probe(struct i2c_client *client)
 		goto exit_register_failed;
 	}
 
+	/* Do not expose enable until its locks, work items and IRQ exist. */
+	ret = sysfs_create_group(&data->input->dev.kobj, &sx9360_attribute_group);
+	if (ret) {
+		sensors_unregister(data->factory_device, sensor_attrs);
+		goto exit_register_failed;
+	}
+
 	schedule_delayed_work(&data->init_work, msecs_to_jiffies(300));
 	sx9360_set_debug_work(data, ON, 20000);
 
@@ -2009,6 +2116,7 @@ static int sx9360_probe(struct i2c_client *client)
 
 exit_register_failed:
 	free_irq(data->irq, data);
+	cancel_delayed_work_sync(&data->irq_work);
 exit_request_threaded_irq:
 exit_chip_reset:
 	gpio_free(data->gpio_nirq);
@@ -2021,7 +2129,6 @@ exit_of_node:
 	wakeup_source_unregister(data->grip_ws);
 	input_unregister_device(data->noti_input_dev);
 exit_noti_input_init:
-	sysfs_remove_group(&data->input->dev.kobj, &sx9360_attribute_group);
 	sensors_remove_symlink(&data->input->dev.kobj, data->input->name);
 	input_unregister_device(data->input);
 exit_input_init:
@@ -2038,14 +2145,14 @@ static void sx9360_remove(struct i2c_client *client)
 {
 	struct sx9360_p *data = (struct sx9360_p *)i2c_get_clientdata(client);
 
-	if (atomic_read(&data->enable) == ON)
-		sx9360_set_enable(data, OFF);
-
-	sx9360_set_mode(data, SX9360_MODE_SLEEP);
-
+	sysfs_remove_group(&data->input->dev.kobj, &sx9360_attribute_group);
 	cancel_delayed_work_sync(&data->init_work);
-	cancel_delayed_work_sync(&data->irq_work);
 	cancel_delayed_work_sync(&data->debug_work);
+	sx9360_set_enable(data, OFF);
+	mutex_lock(&data->mode_mutex);
+	sx9360_set_mode_locked(data, SX9360_MODE_SLEEP);
+	mutex_unlock(&data->mode_mutex);
+	cancel_delayed_work_sync(&data->irq_work);
 	free_irq(data->irq, data);
 	gpio_free(data->gpio_nirq);
 
@@ -2061,7 +2168,6 @@ static void sx9360_remove(struct i2c_client *client)
 	wakeup_source_unregister(data->grip_ws);
 	sensors_unregister(data->factory_device, sensor_attrs);
 	sensors_remove_symlink(&data->input->dev.kobj, data->input->name);
-	sysfs_remove_group(&data->input->dev.kobj, &sx9360_attribute_group);
 	input_unregister_device(data->input);
 	input_unregister_device(data->noti_input_dev);
 	mutex_destroy(&data->mode_mutex);
@@ -2111,10 +2217,11 @@ static void sx9360_shutdown(struct i2c_client *client)
 
 	GRIP_INFO("\n");
 	sx9360_set_debug_work(data, OFF, 1000);
-	if (atomic_read(&data->enable) == ON)
-		sx9360_set_enable(data, OFF);
-
-	sx9360_set_mode(data, SX9360_MODE_SLEEP);
+	cancel_delayed_work_sync(&data->init_work);
+	sx9360_set_enable(data, OFF);
+	mutex_lock(&data->mode_mutex);
+	sx9360_set_mode_locked(data, SX9360_MODE_SLEEP);
+	mutex_unlock(&data->mode_mutex);
 }
 
 static const struct of_device_id sx9360_match_table[] = {

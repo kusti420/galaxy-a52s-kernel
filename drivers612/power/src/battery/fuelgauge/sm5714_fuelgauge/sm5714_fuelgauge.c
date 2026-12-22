@@ -46,9 +46,6 @@ static bool sm5714_fg_init(struct sm5714_fuelgauge_data *fuelgauge, bool is_surg
 
 
 static int sm5714_device_id = -1;
-#if !defined(CONFIG_SEC_FACTORY)
-static int sm5714_fg_debug_print;
-#endif
 
 #include "a52_lpm_bootargs.h"
 static unsigned int __read_mostly lpcharge;
@@ -179,70 +176,7 @@ static int sm5714_fg_write_sram(struct sm5714_fuelgauge_data *fuelgauge, int sra
 bool sm5714_fg_fuelalert_init(struct sm5714_fuelgauge_data *fuelgauge,
 			int soc);
 
-#if !defined(CONFIG_SEC_FACTORY)
-static void sm5714_dump_all(struct sm5714_fuelgauge_data *fuelgauge)
-{
-	int val;
-	int i;
-	int r_size = (int)ARRAY_SIZE(sm5714_srams)/4;
-	char temp_buf[660] = {0,};
-
-	switch (sm5714_fg_debug_print%5) {
-	case 0:
-		for (i = 0; i < (int)ARRAY_SIZE(sm5714_regs); i++) {
-			val = -1;
-			val = sm5714_read_word(fuelgauge->i2c, sm5714_regs[i]);
-			sprintf(temp_buf+strlen(temp_buf), "%02x:%04x,", sm5714_regs[i], val);
-		}
-		pr_info("[sm5714_fg_all_regs] %s\n", temp_buf);
-		memset(temp_buf, 0x0, sizeof(temp_buf));
-		sm5714_fg_debug_print++;
-		break;
-	case 1:
-		for (i = 0; i < r_size; i++) {
-			val = -1;
-			val = sm5714_fg_read_sram(fuelgauge, sm5714_srams[i]);
-			sprintf(temp_buf+strlen(temp_buf), "%02x:%04x,", sm5714_srams[i], val);
-		}
-		pr_info("[sm5714_fg_all_srams_1] %s\n", temp_buf);
-		memset(temp_buf, 0x0, sizeof(temp_buf));
-		sm5714_fg_debug_print++;
-		break;
-	case 2:
-		for (i = r_size; i < r_size*2; i++) {
-			val = -1;
-			val = sm5714_fg_read_sram(fuelgauge, sm5714_srams[i]);
-			sprintf(temp_buf+strlen(temp_buf), "%02x:%04x,", sm5714_srams[i], val);
-		}
-		pr_info("[sm5714_fg_all_srams_2] %s\n", temp_buf);
-		memset(temp_buf, 0x0, sizeof(temp_buf));
-		sm5714_fg_debug_print++;
-		break;
-	case 3:
-		for (i = r_size*2; i < r_size*3; i++) {
-			val = -1;
-			val = sm5714_fg_read_sram(fuelgauge, sm5714_srams[i]);
-			sprintf(temp_buf+strlen(temp_buf), "%02x:%04x,", sm5714_srams[i], val);
-		}
-		pr_info("[sm5714_fg_all_srams_3] %s\n", temp_buf);
-		memset(temp_buf, 0x0, sizeof(temp_buf));
-		sm5714_fg_debug_print++;
-		break;
-	case 4:
-		for (i = r_size*3; i < r_size*4; i++) {
-			val = -1;
-			val = sm5714_fg_read_sram(fuelgauge, sm5714_srams[i]);
-			sprintf(temp_buf+strlen(temp_buf), "%02x:%04x,", sm5714_srams[i], val);
-		}
-		pr_info("[sm5714_fg_all_srams_4] %s\n", temp_buf);
-		memset(temp_buf, 0x0, sizeof(temp_buf));
-		sm5714_fg_debug_print = 0;
-		break;
-
-
-	}
-}
-#else
+#if defined(CONFIG_SEC_FACTORY)
 static void sm5714_fg_reg_dump(struct sm5714_fuelgauge_data *fuelgauge)
 {
 	int ret_data = 0;
@@ -308,12 +242,14 @@ static void sm5714_fuel_gauge_abnormal_reg_check(struct sm5714_fuelgauge_data *f
 }
 #endif
 
-static bool sm5714_fg_check_reg_init_need(struct sm5714_fuelgauge_data *fuelgauge)
+static int sm5714_fg_check_reg_init_need(struct sm5714_fuelgauge_data *fuelgauge)
 {
 	int ret;
 
 	ret = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
 
+	if (ret < 0)
+		return ret;
 	if ((ret & INIT_CHECK_MASK) == DISABLE_RE_INIT) {
 		pr_info("%s: SM5714_REG_FG_SYSTEM_STATUS : 0x%x , return FALSE NO init need\n", __func__, ret);
 		return 0;
@@ -323,16 +259,19 @@ static bool sm5714_fg_check_reg_init_need(struct sm5714_fuelgauge_data *fuelgaug
 	return 1;
 }
 
-static unsigned int sm5714_get_vbat(struct sm5714_fuelgauge_data *fuelgauge)
+static int sm5714_get_vbat(struct sm5714_fuelgauge_data *fuelgauge)
 {
-	int ret1 = 0, ret2 = 0;
+	int ret1 = 0, ret2 = 0, status;
 	unsigned int vbat = 0, vbat_avg = 0; /* = 3500; 3500 means 3500mV*/
 
 	ret1 = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_VBAT);
 	ret2 = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_VBAT_AVG);
 
 	/* auto value change to vsys by jig */
-	if (sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS) & 0x8000) {
+	status = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
+	if (status < 0)
+		return status;
+	if (status & 0x8000) {
 		if (fuelgauge->isjigmoderealvbat) {
 			ret1 = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_VSYS);
 			pr_info("%s : nENQ4 high JIG_ON, BUT need real VBAT, return VSYS_REG 0x%x\n", __func__, ret1);
@@ -347,7 +286,7 @@ static unsigned int sm5714_get_vbat(struct sm5714_fuelgauge_data *fuelgauge)
 
 	if (ret1 < 0) {
 		pr_err("%s: read vbat reg fail", __func__);
-		vbat = 4000;
+		return ret1;
 	} else {
 		if (ret1 & 0x8000)
 			vbat = 2700 - (((ret1 & 0x7fff) * 10) / 109);
@@ -406,9 +345,9 @@ static int sm5714_get_curr(struct sm5714_fuelgauge_data *fuelgauge)
 	s_stat = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
 	a_stat = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_AUX_STAT);
 
-	if (ret < 0) {
-		pr_err("%s: read curr reg fail", __func__);
-		curr = 0;
+	if (ret < 0 || s_stat < 0 || a_stat < 0) {
+		fuelgauge->current_valid = false;
+		return -ENODATA;
 	} else {
 		curr = ((ret&0x7fff)*1000)/2044;
 		if (ret & 0x8000)
@@ -419,8 +358,8 @@ static int sm5714_get_curr(struct sm5714_fuelgauge_data *fuelgauge)
 
 	ret = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_CURRENT_AVG);
 	if (ret < 0) {
-		pr_err("%s: read curr_avg reg fail", __func__);
-		curr_avg = 0;
+		fuelgauge->current_valid = false;
+		return -ENODATA;
 	} else {
 		curr_avg = ((ret&0x7fff)*1000)/2044;
 		if (ret & 0x8000)
@@ -442,7 +381,8 @@ static int sm5714_get_curr(struct sm5714_fuelgauge_data *fuelgauge)
 	fuelgauge->info.batt_current = curr;
 	fuelgauge->info.batt_avgcurrent = curr_avg;
 
-	return curr;
+	fuelgauge->current_valid = true;
+	return 0;
 }
 
 static int sm5714_get_temperature(struct sm5714_fuelgauge_data *fuelgauge)
@@ -481,9 +421,28 @@ static int sm5714_get_cycle(struct sm5714_fuelgauge_data *fuelgauge)
 	return cycle;
 }
 
+static bool sm5714_store_asoc(struct sm5714_fuelgauge_data *fuelgauge, int value)
+{
+	int addr = SM5714_FG_ADDR_SRAM_USER_RESERV_2;
+
+	if (sm5714_fg_write_sram(fuelgauge, addr, value) < 0)
+		return false;
+
+	return sm5714_fg_read_sram(fuelgauge, addr) == value;
+}
+
+static void sm5714_asoc_init(struct sm5714_fuelgauge_data *fuelgauge);
+
 static int sm5714_get_asoc(struct sm5714_fuelgauge_data *fuelgauge)
 {
 	int soh, pre_soh, h_flag, c_flag, delta_t, temp;
+
+	/* Retry cold initialization when no saved health was readable. */
+	if (fuelgauge->info.soh < 0) {
+		sm5714_asoc_init(fuelgauge);
+		if (fuelgauge->info.soh < 0)
+			return -1;
+	}
 
 	soh = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_AGING_RATE_FILT);
 	pre_soh = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_2);
@@ -491,6 +450,10 @@ static int sm5714_get_asoc(struct sm5714_fuelgauge_data *fuelgauge)
 
 	pr_info("%s : asoc = %d, ic_soh = 0x%x, pre = 0x%x, cycle = %d, t = %d\n",
 		__func__, fuelgauge->info.soh, soh, pre_soh, c_flag, fuelgauge->info.temperature);
+
+	/* A failed read must never become a lower persisted health value. */
+	if (soh < 0 || pre_soh < 0 || c_flag < 0)
+		return fuelgauge->info.soh;
 
 	soh = soh * 100 / 2048;
 
@@ -504,7 +467,10 @@ static int sm5714_get_asoc(struct sm5714_fuelgauge_data *fuelgauge)
 			if (c_flag != h_flag) {
 				pre_soh = pre_soh-1;
 				temp = (c_flag<<7) | pre_soh;
-				sm5714_fg_write_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_2, temp);
+				if (!sm5714_store_asoc(fuelgauge, temp)) {
+					pr_err("%s: failed to persist battery health\n", __func__);
+					return fuelgauge->info.soh;
+				}
 				pr_info("%s : pre_soh update to %d, write 0x%x\n", __func__, pre_soh, temp);
 			}
 		}
@@ -661,6 +627,13 @@ static int sm5714_fg_verified_write_word(struct i2c_client *client,
 }
 
 
+static int sm5714_voltage_iocv(struct sm5714_fuelgauge_data *fuelgauge)
+{
+	int mv = sm5714_get_vbat(fuelgauge);
+
+	return mv < 0 ? mv : (mv << 8) / 125;
+}
+
 int sm5714_fg_calculate_iocv(struct sm5714_fuelgauge_data *fuelgauge)
 {
 	bool only_lb = false, sign_i_offset = 0; /*valid_cb=false, */
@@ -681,6 +654,9 @@ int sm5714_fg_calculate_iocv(struct sm5714_fuelgauge_data *fuelgauge)
 	ret = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_AUX_STAT);
 	pr_info("%s: iocv_status_read = addr : 0x%x , data : 0x%x\n", __func__, SM5714_FG_REG_AUX_STAT, ret);
 
+	if (ret < 0)
+		return sm5714_voltage_iocv(fuelgauge);
+
 	/* init start */
 	if ((ret & 0x0800) == 0x0000)
 		only_lb = true;
@@ -696,7 +672,7 @@ int sm5714_fg_calculate_iocv(struct sm5714_fuelgauge_data *fuelgauge)
 
 	if (roop_max < 3) {
 		pr_info("%s: Not enough linear buffer(%d)\n", __func__, roop_max);
-		ret = ((sm5714_get_vbat(fuelgauge) << 8) / 125);
+		ret = sm5714_voltage_iocv(fuelgauge);
 		return ret;
 	}
 
@@ -707,6 +683,8 @@ int sm5714_fg_calculate_iocv(struct sm5714_fuelgauge_data *fuelgauge)
 	for (i = roop_start; i < roop_start + roop_max; i++) {
 		v_ret = sm5714_fg_read_sram(fuelgauge, i);
 		i_ret = sm5714_fg_read_sram(fuelgauge, i+0x10);
+		if (v_ret < 0 || i_ret < 0)
+			return sm5714_voltage_iocv(fuelgauge);
 
 		if ((i_ret&0x8000) == 0x8000)
 			i_ret = -(i_ret&0x7FFF);
@@ -833,6 +811,8 @@ int sm5714_fg_calculate_iocv(struct sm5714_fuelgauge_data *fuelgauge)
 		for (i = roop_start; i < roop_start + roop_max; i++) {
 			v_ret = sm5714_fg_read_sram(fuelgauge, i);
 			i_ret = sm5714_fg_read_sram(fuelgauge, i+0x10);
+			if (v_ret < 0 || i_ret < 0)
+				return sm5714_voltage_iocv(fuelgauge);
 
 			if ((i_ret&0x8000) == 0x8000)
 				i_ret = -(i_ret&0x7FFF);
@@ -1131,14 +1111,23 @@ static bool sm5714_fg_reg_init(struct sm5714_fuelgauge_data *fuelgauge, bool is_
 		sm5714_fg_write_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_2, 0);
 	} else {
 		/* auto value change to vsys by jig */
-		if (sm5714_get_facmode()
-			&& !(sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS) & 0x8000)) {
+		bool factory = sm5714_get_facmode();
+		int status = 0;
+
+		if (factory) {
+			status = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
+			if (status < 0)
+				goto lock_failed_init;
+		}
+		if (factory && !(status & 0x8000)) {
 			pr_info("%s: nENQ4 low but factory mode, iocv is vsys read value\n", __func__);
-			value = ((sm5714_get_vbat(fuelgauge)<<8)/125);
+			value = sm5714_voltage_iocv(fuelgauge);
 		} else {
 			pr_info("%s: iocv is buffer value\n", __func__);
 			value = sm5714_fg_calculate_iocv(fuelgauge);
 		}
+		if (value < 0)
+			goto lock_failed_init;
 	}
 	usleep_range(10000, 11000);
 	sm5714_fg_write_sram(fuelgauge, SM5714_FG_ADDR_SRAM_INIT_OCV, value);
@@ -1160,14 +1149,22 @@ static bool sm5714_fg_reg_init(struct sm5714_fuelgauge_data *fuelgauge, bool is_
 	pr_info("%s: RESERVED = 0x%x : 0x%x\n", __func__, SM5714_FG_ADDR_SRAM_USER_RESERV_1, ret);
 
 	return 1;
+
+lock_failed_init:
+	sm5714_write_word(fuelgauge->i2c, SM5714_FG_REG_TABLE_UNLOCK, FG_PARAM_LOCK_CODE);
+	return false;
 }
 
 static int sm5714_abnormal_reset_check(struct sm5714_fuelgauge_data *fuelgauge)
 {
 	int cntl_read;
+	int need = sm5714_fg_check_reg_init_need(fuelgauge);
+
+	if (need < 0)
+		return need;
 
 	/* abnormal case process */
-	if (sm5714_fg_check_reg_init_need(fuelgauge)) {
+	if (need) {
 		cntl_read = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_CTRL);
 		pr_info("%s: SM5714 FG abnormal case!!!! SM5714_FG_REG_CTRL : 0x%x, is_FG_initialised : %d\n", __func__,
 		cntl_read, fuelgauge->info.is_FG_initialised);
@@ -1208,17 +1205,21 @@ int sm5714_call_fg_device_id(void)
 	return sm5714_device_id;
 }
 
-unsigned int sm5714_get_soc(struct sm5714_fuelgauge_data *fuelgauge)
+static int sm5714_get_soc(struct sm5714_fuelgauge_data *fuelgauge)
 {
-	int ret;
-	unsigned int soc;
+	int ret, status;
+	int soc = -ENODATA;
+	/* Keep the original zero reference for the first jump check only. */
+	int reference = fuelgauge->info.batt_soc < 0 ? 0 : fuelgauge->info.batt_soc;
 	int retry_cnt = 2;
 
 	while (retry_cnt-- > 0) {
 		ret = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_SOC);
 		if (ret < 0) {
 			pr_err("%s: Warning!!!! read soc reg fail\n", __func__);
-			soc = 500;
+			/* A failed confirmation also invalidates a suspect jump. */
+			soc = -ENODATA;
+			continue;
 		} else {
 			soc = (ret * 10) >> 8;
 			if (ret > 0x63ff) {
@@ -1233,9 +1234,11 @@ unsigned int sm5714_get_soc(struct sm5714_fuelgauge_data *fuelgauge)
 		}
 
 		/* for preventing soc jumping issue, read soc 1 more time */
-		if (abs(fuelgauge->info.batt_soc - (int)soc) > 50) {
-			if (sm5714_get_facmode()
-				|| (sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS) & 0x8000)) {
+		if (abs(reference - soc) > 50) {
+			if (sm5714_get_facmode())
+				break;
+			status = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
+			if (status >= 0 && (status & 0x8000)) {
 				break;
 			}
 
@@ -1246,13 +1249,22 @@ unsigned int sm5714_get_soc(struct sm5714_fuelgauge_data *fuelgauge)
 		}
 	}
 
-	if (sm5714_get_facmode()
-		&& !(sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS) & 0x8000)) {
+	if (sm5714_get_facmode()) {
+		status = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
+		if (status < 0)
+			return fuelgauge->info.batt_soc;
+		if (status & 0x8000)
+			goto update_soc;
+
+		/* Recover a missing factory seed once, then hold it as usual. */
+		if (fuelgauge->info.batt_soc < 0 && soc >= 0)
+			fuelgauge->info.batt_soc = soc;
 		pr_info("%s: nENQ4 low but factory mode, SOC = %d, return pre_SOC = %d\n", __func__,
 		soc, fuelgauge->info.batt_soc);
 		return fuelgauge->info.batt_soc;
 	}
 
+update_soc:
 	if (sm5714_abnormal_reset_check(fuelgauge) < 0)	{
 		pr_info("%s: FG init ERROR!! pre_SOC returned!!, read_SOC = %d, pre_SOC = %d\n", __func__,
 		soc, fuelgauge->info.batt_soc);
@@ -1269,6 +1281,9 @@ unsigned int sm5714_get_soc(struct sm5714_fuelgauge_data *fuelgauge)
 		pr_info("%s: batt_soc = %d, soc = %d, ret = 0x%x\n", __func__, fuelgauge->info.batt_soc, soc, ret);
 		return 0;
 	}
+
+	if (soc < 0)
+		return fuelgauge->info.batt_soc;
 
 	fuelgauge->info.batt_soc = soc;
 	pr_info("%s: batt_soc = %d, soc = %d, ret = 0x%x\n", __func__, fuelgauge->info.batt_soc, soc, ret);
@@ -1335,6 +1350,8 @@ static int sm5714_fg_set_jig_mode_real_vbat(struct sm5714_fuelgauge_data *fuelga
 	/** meas_mode = 0 is inbat mode with jig **/
 	if (meas_mode == 0)	{
 		stat = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
+		if (stat < 0)
+			return stat;
 		if (stat & 0x8000) {
 			fuelgauge->isjigmoderealvbat = true;
 			pr_info("%s: FG check jig_ON!! and after read real VBAT!!\n", __func__);
@@ -1348,13 +1365,23 @@ static int sm5714_fg_set_jig_mode_real_vbat(struct sm5714_fuelgauge_data *fuelga
 
 void sm5714_fg_reset_capacity_by_jig_connection(struct sm5714_fuelgauge_data *fuelgauge)
 {
-	int ret;
+	int ret, status;
 
 	ret = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_1);
-	ret &= ~JIG_CONNECTED;
-	if (sm5714_get_facmode()
-		| (sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS) & 0x8000))
+	if (ret < 0)
+		return;
+
+	if (sm5714_get_facmode()) {
 		ret |= JIG_CONNECTED;
+	} else {
+		status = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS);
+		if (status < 0)
+			return;
+		if (status & 0x8000)
+			ret |= JIG_CONNECTED;
+		else
+			ret &= ~JIG_CONNECTED;
+	}
 	sm5714_fg_write_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_1, ret);
 
 	pr_info("%s: set JIG_CONNECTED(0x%04x) (Jig Connection or bypass), fg_reset after reboot: %d\n",
@@ -1388,13 +1415,22 @@ static void sm5714_asoc_init(struct sm5714_fuelgauge_data *fuelgauge)
 	int ret, temp;
 
 	ret = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_2);
+	if (ret < 0) {
+		if (!fuelgauge->info.soh)
+			fuelgauge->info.soh = -1;
+		return;
+	}
 	temp = ret;
 	ret = ret & 0x7F;
 	if (ret == 0) {
+		temp = (temp & 0x80) | 100;
+		if (!sm5714_store_asoc(fuelgauge, temp)) {
+			pr_err("%s: failed to initialize battery health\n", __func__);
+			if (!fuelgauge->info.soh)
+				fuelgauge->info.soh = -1;
+			return;
+		}
 		fuelgauge->info.soh = 100;
-		temp = temp & 0x80;
-		temp = temp | fuelgauge->info.soh;
-		sm5714_fg_write_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_2, temp);
 		pr_info("%s : soh reset %d, write 0x%x\n", __func__, fuelgauge->info.soh, temp);
 	} else {
 		fuelgauge->info.soh = ret;
@@ -1500,10 +1536,10 @@ static bool sm5714_fg_init(struct sm5714_fuelgauge_data *fuelgauge, bool is_surg
 	pr_info("%s: q_max_now = 0x%x\n", __func__, fuelgauge->info.q_max_now);
 
 	ret = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_USER_RESERV_1);
-	error_remain = (ret & I2C_ERROR_REMAIN) ? 1 : 0;
+	error_remain = ret >= 0 && (ret & I2C_ERROR_REMAIN);
 	pr_info("%s: reserv_1 = 0x%x\n", __func__, ret);
 
-	if (sm5714_fg_check_reg_init_need(fuelgauge) || error_remain) {
+	if (sm5714_fg_check_reg_init_need(fuelgauge) > 0 || error_remain) {
 		if (sm5714_fg_reg_init(fuelgauge, is_surge))
 			pr_info("%s: boot time kernel init DONE!\n", __func__);
 		else
@@ -1511,12 +1547,12 @@ static bool sm5714_fg_init(struct sm5714_fuelgauge_data *fuelgauge, bool is_surg
 	}
 
 	// factory mode initial SOC make;
-	if (sm5714_get_facmode()
-		&& !(sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS) & 0x8000)) {
+	ret = sm5714_get_facmode() ?
+		sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_SYSTEM_STATUS) : -ENODATA;
+	if (ret >= 0 && !(ret & 0x8000)) {
 		ret = sm5714_fg_read_sram(fuelgauge, SM5714_FG_ADDR_SRAM_SOC);
 		if (ret < 0) {
 			pr_err("%s: Warning!!!! read soc reg fail\n", __func__);
-			fuelgauge->info.batt_soc = 500;
 		} else {
 			fuelgauge->info.batt_soc = (ret * 10) >> 8;
 		}
@@ -1552,9 +1588,14 @@ bool sm5714_fg_fuelalert_init(struct sm5714_fuelgauge_data *fuelgauge,
 void sm5714_fg_fuelalert_set(struct sm5714_fuelgauge_data *fuelgauge,
 				int enable)
 {
-	u16 ret;
+	int ret;
 
 	ret = sm5714_read_word(fuelgauge->i2c, SM5714_FG_REG_STATUS);
+	if (ret < 0) {
+		/* No verified alarm. Accept the next gauge interrupt. */
+		fuelgauge->is_fuel_alerted = false;
+		return;
+	}
 	pr_info("%s: SM5714_FG_REG_STATUS(0x%x)\n",
 		__func__, ret);
 
@@ -1717,6 +1758,8 @@ static void sm5714_fg_calculate_dynamic_scale(
 	}
 
 	raw_soc_val.intval = sm5714_get_soc(fuelgauge);
+	if (raw_soc_val.intval < 0)
+		return;
 
 	if (capacity < 100)
 		fuelgauge->capacity_max_conv = false;  //Force full sequence , need to decrease capacity_max
@@ -1761,6 +1804,8 @@ static void sm5714_fg_calculate_dynamic_scale(
 	}
 
 	raw_soc_val.intval = sm5714_get_soc(fuelgauge);
+	if (raw_soc_val.intval < 0)
+		return;
 	new_max = sm5714_fg_check_capacity_max(
 			raw_soc_val.intval * 100 / (capacity + 1),
 			fuelgauge->pdata->capacity_max,
@@ -1872,12 +1917,15 @@ static void sm5714_reset_bat_id(struct sm5714_fuelgauge_data *fuelgauge)
 
 static void sm5714_fg_bd_log(struct sm5714_fuelgauge_data *fuelgauge)
 {
+	/* Keep the three numeric fields, with -1 for an unknown sample. */
+	int soc = fuelgauge->info.batt_soc;
+
 	memset(fuelgauge->d_buf, 0x0, sizeof(fuelgauge->d_buf));
 
 	snprintf(fuelgauge->d_buf + strlen(fuelgauge->d_buf), sizeof(fuelgauge->d_buf) - strlen(fuelgauge->d_buf),
 		"%d,%d,%d",
 		fuelgauge->info.batt_ocv,
-		fuelgauge->info.batt_soc * 10,
+		soc < 0 ? -1 : soc * 10,
 		fuelgauge->capacity_max);
 }
 
@@ -1905,7 +1953,8 @@ static int sm5714_fg_get_property(struct power_supply *psy,
 	switch ((int)psp) {
 	/* Cell voltage (VCELL, mV) */
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		sm5714_get_vbat(fuelgauge);
+		if (sm5714_get_vbat(fuelgauge) < 0)
+			return -ENODATA;
 		val->intval = fuelgauge->info.batt_voltage;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_AVG:
@@ -1916,7 +1965,8 @@ static int sm5714_fg_get_property(struct power_supply *psy,
 		break;
 	/* Current */
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		sm5714_get_curr(fuelgauge);
+		if (sm5714_get_curr(fuelgauge) < 0)
+			return -ENODATA;
 		if (val->intval == SEC_BATTERY_CURRENT_UA)
 			val->intval = fuelgauge->info.batt_current * 1000;
 		else
@@ -1924,6 +1974,8 @@ static int sm5714_fg_get_property(struct power_supply *psy,
 		break;
 	/* Average Current */
 	case POWER_SUPPLY_PROP_CURRENT_AVG:
+		if (!fuelgauge->current_valid)
+			return -ENODATA;
 		if (val->intval == SEC_BATTERY_CURRENT_UA)
 			val->intval = fuelgauge->info.batt_avgcurrent * 1000;
 		else
@@ -1957,12 +2009,12 @@ static int sm5714_fg_get_property(struct power_supply *psy,
 	/* SOC (%) */
 	case POWER_SUPPLY_PROP_CAPACITY:
 		sm5714_update_all_value(fuelgauge);
-#if !defined(CONFIG_SEC_FACTORY)
-		/* for_debug */
-		sm5714_dump_all(fuelgauge);
-#else
+#if defined(CONFIG_SEC_FACTORY)
 		sm5714_fuel_gauge_abnormal_reg_check(fuelgauge);
 #endif
+		if (fuelgauge->info.batt_soc < 0)
+			return -ENODATA;
+
 		/* SM5714 F/G unit is 0.1%, raw ==> convert the unit to 0.01% */
 		if (val->intval == SEC_FUELGAUGE_CAPACITY_TYPE_RAW) {
 			val->intval = fuelgauge->info.batt_soc * 10;
@@ -3045,6 +3097,8 @@ static int sm5714_fuelgauge_probe(struct platform_device *pdev)
 
 	/* initialize value */
 	fuelgauge->isjigmoderealvbat = false;
+	/* Zero is a valid sample. Reset/reinit must keep an existing sample. */
+	fuelgauge->info.batt_soc = -ENODATA;
 
 	platform_set_drvdata(pdev, fuelgauge);
 

@@ -1,0 +1,29 @@
+datarmnet: retain pending powersave exit across suspend
+
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index c3086d16..9778bfb8 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -1347,13 +1347,15 @@ static int qmi_rmnet_pm_notify_cb(struct notifier_block *notifier,
+ 			return NOTIFY_DONE;
+ 		}
+ 
+-		if (qmi->ps_enabled) {
+-			/* Let the next packet trigger the work again */
+-			clear_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active);
+-		} else if (!rmnet_work_quit && rmnet_work_inited) {
+-			/* Still out of powersave: the work was stopped above.
+-			 * Run it now, it enters powersave if no data moved.
+-			 */
++		/*
++		 * A packet may have queued a powersave exit just before
++		 * PREPARE cancelled the work. Keep that request even when
++		 * the modem is still in powersave. Idle workers clear the
++		 * active bit themselves when entering powersave.
++		 */
++		if (!rmnet_work_quit && rmnet_work_inited &&
++		    (!qmi->ps_enabled ||
++		     test_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active))) {
+ 			set_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active);
+ 			queue_delayed_work(rmnet_ps_wq, &rmnet_work->work,
+ 					   NO_DELAY);

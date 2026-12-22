@@ -1,0 +1,81 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index e1559d8a..75493903 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -103,6 +103,10 @@ static struct ipa_mhi_prime_aggr_info_req_msg_v01 aggr_req = {
+  * under that lock. Never hold this lock while waiting for a reply.
+  */
+ static DEFINE_MUTEX(ipa3_ind_lock);
++/* Order: qmi -> peer -> ind. Only discovery callbacks and submission
++ * share peer. Neither shutdown nor response dispatch takes this lock.
++ */
++static DEFINE_MUTEX(ipa3_peer_lock);
+ static unsigned int ipa3_server_seq, ipa3_connect_seq;
+ static struct sockaddr_qrtr ipa3_ind_peer;
+ static unsigned int ipa3_ind_seq;
+@@ -619,12 +623,14 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
+ 	/* Snapshot after transaction setup. A replacement queued during
+ 	 * INIT preparation must connect before claiming its own INIT.
+ 	 */
++	mutex_lock(&ipa3_peer_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	if (!ipa3_qmi_ctx ||
+ 	    ipa3_qmi_ctx->server_sq.sq_family != AF_QIPCRTR ||
+ 	    (req_desc->msg_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01 &&
+ 	     (workqueues_stopped || ipa3_connect_seq != ipa3_server_seq))) {
+ 		mutex_unlock(&ipa3_ind_lock);
++		mutex_unlock(&ipa3_peer_lock);
+ 		qmi_txn_cancel(&txn);
+ 		mutex_unlock(&ipa3_qmi_lock);
+ 		return -ENOTCONN;
+@@ -638,8 +644,7 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
+ 		req_desc->max_msg_len,
+ 		req_desc->ei_array,
+ 		req);
+-
+-
++	mutex_unlock(&ipa3_peer_lock);
+ 
+ 	if (ret < 0) {
+ 		qmi_txn_cancel(&txn);
+@@ -2223,6 +2228,7 @@ static int ipa3_q6_clnt_svc_event_notify_svc_new(struct qmi_handle *qmi,
+ 	/* QMI dispatches NEW, DEL and reset in receive order. Retire
+ 	 * addresses here, before a later NEW can publish its replacement.
+ 	 */
++	mutex_lock(&ipa3_peer_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	if (ipa3_qmi_ctx && !workqueues_stopped) {
+ 		ipa3_server_seq++;
+@@ -2233,27 +2239,32 @@ static int ipa3_q6_clnt_svc_event_notify_svc_new(struct qmi_handle *qmi,
+ 				   &ipa3_work_svc_arrive, 0);
+ 	}
+ 	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_peer_lock);
+ 	return 0;
+ }
+ 
+ static void ipa3_q6_clnt_svc_event_notify_net_reset(struct qmi_handle *qmi)
+ {
++	mutex_lock(&ipa3_peer_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	if (ipa3_qmi_ctx)
+ 		memset(&ipa3_qmi_ctx->server_sq, 0,
+ 		       sizeof(ipa3_qmi_ctx->server_sq));
+ 	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_peer_lock);
+ }
+ 
+ static void ipa3_q6_clnt_svc_event_notify_svc_exit(struct qmi_handle *qmi,
+ 						   struct qmi_service *svc)
+ {
++	mutex_lock(&ipa3_peer_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	if (ipa3_qmi_ctx && ipa3_qmi_ctx->server_sq.sq_node == svc->node &&
+ 	    ipa3_qmi_ctx->server_sq.sq_port == svc->port)
+ 		memset(&ipa3_qmi_ctx->server_sq, 0,
+ 		       sizeof(ipa3_qmi_ctx->server_sq));
+ 	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_peer_lock);
+ }
+ 
+ static struct qmi_ops server_ops = {

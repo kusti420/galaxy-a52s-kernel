@@ -1,0 +1,41 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index 75493903..d4f645e1 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -542,6 +542,27 @@ send_resp:
+ 		, resp.resp.result);
+ }
+ 
++/* BYE retires one node. A server socket reset retires all clients.
++ * Neither event changes Q6 handshake readiness.
++ */
++static void ipa3_a5_svc_bye(struct qmi_handle *qmi, unsigned int node)
++{
++	mutex_lock(&ipa3_ind_lock);
++	if (ipa3_ind_peer.sq_node == node) {
++		ipa3_ind_seq++;
++		WRITE_ONCE(ipa3_qmi_indication_fin, false);
++	}
++	mutex_unlock(&ipa3_ind_lock);
++}
++
++static void ipa3_a5_svc_net_reset(struct qmi_handle *qmi)
++{
++	mutex_lock(&ipa3_ind_lock);
++	ipa3_ind_seq++;
++	WRITE_ONCE(ipa3_qmi_indication_fin, false);
++	mutex_unlock(&ipa3_ind_lock);
++}
++
+ static void ipa3_a5_svc_disconnect_cb(struct qmi_handle *qmi,
+ 	unsigned int node, unsigned int port)
+ {
+@@ -2268,6 +2289,8 @@ static void ipa3_q6_clnt_svc_event_notify_svc_exit(struct qmi_handle *qmi,
+ }
+ 
+ static struct qmi_ops server_ops = {
++	.bye = ipa3_a5_svc_bye,
++	.net_reset = ipa3_a5_svc_net_reset,
+ 	.del_client = ipa3_a5_svc_disconnect_cb,
+ };
+ 

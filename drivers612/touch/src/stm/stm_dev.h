@@ -525,6 +525,8 @@ struct stm_ts_data {
 
 	u8 touch_opmode;
 	u8 charger_mode;
+	bool charger_pending;
+	struct mutex charger_mutex;
 	u8 scan_mode;
 	u8 game_mode;
 
@@ -747,6 +749,7 @@ int stm_ts_set_aod_rect(struct stm_ts_data *ts);
 void stm_ts_reset(struct stm_ts_data *ts, unsigned int ms);
 void stm_ts_reset_work(struct work_struct *work);
 void stm_ts_read_info_work(struct work_struct *work);
+void stm_ts_queue_print_info_locked(struct stm_ts_data *ts, unsigned int delay_ms);
 void stm_ts_print_info_work(struct work_struct *work);
 int get_nvm_data_by_size(struct stm_ts_data *ts, u8 offset, int length, u8 *nvdata);
 int get_nvm_data(struct stm_ts_data *ts, int type, u8 *nvdata);
@@ -758,7 +761,7 @@ int stm_ts_set_touchable_area(struct stm_ts_data *ts);
 int stm_ts_ear_detect_enable(struct stm_ts_data *ts, u8 enable);
 int stm_ts_pocket_mode_enable(struct stm_ts_data *ts, u8 enable);
 int stm_ts_set_wirelesscharger_mode(struct stm_ts_data *ts);
-int stm_ts_set_wirecharger_mode(struct stm_ts_data *ts);
+void stm_ts_sync_wirecharger(struct stm_ts_data *ts, bool reset);
 void stm_ts_set_cover_type(struct stm_ts_data *ts, bool enable);
 int stm_ts_set_press_property(struct stm_ts_data *ts);
 int stm_ts_get_sysinfo_data(struct stm_ts_data *ts, u8 sysinfo_addr, u8 read_cnt, u8 *data);
@@ -808,7 +811,7 @@ void stm_ts_fw_recheck_work(struct work_struct *work);
 int stm_ts_fw_update_on_hidden_menu(struct stm_ts_data *ts, int update_type);
 int stm_ts_wait_for_echo_event(struct stm_ts_data *ts, u8 *cmd, u8 cmd_cnt, int delay);
 int stm_ts_fw_wait_for_event(struct stm_ts_data *ts, u8 *result, u8 result_cnt);
-void stm_ts_checking_miscal(struct stm_ts_data *ts);
+int stm_ts_checking_miscal(struct stm_ts_data *ts);
 
 void stm_switching_work(struct work_struct *work);
 

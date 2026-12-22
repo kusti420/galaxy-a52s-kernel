@@ -1,0 +1,34 @@
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -3375,6 +3375,13 @@
+ 		icnss_update_shutdown_state_to_fw(priv, data);
+ 
+ 	set_bit(ICNSS_FW_DOWN, &priv->state);
++	/* BEFORE_SHUTDOWN is authoritative even if event allocation
++	 * fails or WLFW has already disappeared. FW_DOWN blocks new
++	 * sends until the next boot. The worker may reset again.
++	 */
++	if (priv->wpss_supported)
++		icnss_send_smp2p(priv, ICNSS_RESET_MSG,
++				 ICNSS_SMP2P_OUT_POWER_SAVE);
+ 	icnss_ignore_fw_timeout(true);
+ 
+ 	if (notif->crashed)
+@@ -3397,8 +3404,15 @@
+ 					 ICNSS_UEVENT_FW_DOWN,
+ 					 &fw_down_data);
+ 	}
+-	icnss_driver_event_post(priv, ICNSS_DRIVER_EVENT_PD_SERVICE_DOWN,
+-				ICNSS_EVENT_SYNC, event_data);
++	ret = icnss_driver_event_post(priv, ICNSS_DRIVER_EVENT_PD_SERVICE_DOWN,
++				      ICNSS_EVENT_SYNC, event_data);
++	/* This handler always returns 0. Only pre-queue allocation can
++	 * return -ENOMEM. An interrupted wait still owns queued data.
++	 */
++	if (ret == -ENOMEM) {
++		kfree(event_data);
++		icnss_pr_err("WPSS service-down event allocation failed\n");
++	}
+ 
+ 	if (notif->crashed)
+ 		mod_timer(&priv->recovery_timer,

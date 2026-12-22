@@ -1,0 +1,112 @@
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -778,7 +778,7 @@
+ 		return 0;
+ }
+ 
+-static int icnss_send_smp2p(struct icnss_priv *priv,
++static int __icnss_send_smp2p(struct icnss_priv *priv,
+ 			    enum icnss_smp2p_msg_id msg_id,
+ 			    enum smp2p_out_entry smp2p_entry)
+ {
+@@ -854,6 +854,52 @@
+ 
+ 		}
+ 	}
++
++	return ret;
++}
++
++/*
++ * The power-save word is a single SMP2P register, not a command queue.
++ * A successful write only rings the doorbell. Keep SSR published until
++ * service-down resets this slot, including on legacy shared PCI EP IPC.
++ * SOC_WAKE has its own slot and waits for a completion outside this lock.
++ */
++static int icnss_send_smp2p(struct icnss_priv *priv,
++			    enum icnss_smp2p_msg_id msg_id,
++			    enum smp2p_out_entry entry)
++{
++	unsigned long flags;
++	int ret;
++
++	if (!priv || entry != ICNSS_SMP2P_OUT_POWER_SAVE)
++		return __icnss_send_smp2p(priv, msg_id, entry);
++
++	if (msg_id == ICNSS_SOC_WAKE_REQ || msg_id == ICNSS_SOC_WAKE_REL)
++		return -EINVAL;
++
++	spin_lock_irqsave(&priv->power_slot_lock, flags);
++	if (priv->power_slot_ssr && msg_id != ICNSS_RESET_MSG) {
++		bool report = !priv->power_slot_reported;
++
++		priv->power_slot_reported = true;
++		spin_unlock_irqrestore(&priv->power_slot_lock, flags);
++		if (report)
++			icnss_pr_info("SSR power slot busy, rejected msg %u\n",
++				      msg_id);
++		return -EBUSY;
++	}
++
++	ret = __icnss_send_smp2p(priv, msg_id, entry);
++	if (!ret && msg_id == ICNSS_TRIGGER_SSR)
++		priv->power_slot_ssr = true;
++	if (msg_id == ICNSS_RESET_MSG) {
++		priv->power_slot_ssr = false;
++		priv->power_slot_reported = false;
++	}
++	spin_unlock_irqrestore(&priv->power_slot_lock, flags);
++
++	if (msg_id == ICNSS_TRIGGER_SSR)
++		icnss_pr_info("SSR power slot write ret %d\n", ret);
+ 
+ 	return ret;
+ }
+@@ -6675,6 +6721,7 @@
+ 	spin_lock_init(&priv->event_lock);
+ 	spin_lock_init(&priv->on_off_lock);
+ 	spin_lock_init(&priv->soc_wake_msg_lock);
++	spin_lock_init(&priv->power_slot_lock);
+ 	mutex_init(&priv->dev_lock);
+ 	mutex_init(&priv->tcdev_lock);
+ 	mutex_init(&priv->wpss_lock);
+@@ -6967,6 +7014,13 @@
+ 
+ 			ret = icnss_send_smp2p(priv, ICNSS_POWER_SAVE_ENTER,
+ 					       ICNSS_SMP2P_OUT_POWER_SAVE);
++			if (ret) {
++				/* The PM core skips resume on a failed suspend. */
++				if (priv->ops->pm_resume && priv->ops->pm_resume(dev))
++					icnss_pr_err("Failed to undo PM suspend\n");
++				priv->stats.pm_suspend_err++;
++				return ret;
++			}
+ 			icnss_pci_set_suspended(priv, 1);
+ 		}
+ 		priv->stats.pm_suspend++;
+@@ -7114,7 +7168,12 @@
+ 
+ 		ret = icnss_send_smp2p(priv, ICNSS_POWER_SAVE_ENTER,
+ 				       ICNSS_SMP2P_OUT_POWER_SAVE);
+-		icnss_pci_set_suspended(priv, 1);
++		if (!ret) {
++			icnss_pci_set_suspended(priv, 1);
++		} else if (priv->ops->runtime_resume &&
++			   priv->ops->runtime_resume(dev)) {
++			icnss_pr_err("Failed to undo runtime suspend\n");
++		}
+ 	}
+ out:
+ 	return ret;
+--- a/icnss2/main.h
++++ b/icnss2/main.h
+@@ -717,6 +717,9 @@
+ 	uint32_t fw_error_fatal_irq;
+ 	uint32_t fw_early_crash_irq;
+ 	struct smp2p_out_info smp2p_info[ICNSS_SMP2P_OUT_MAX];
++	spinlock_t power_slot_lock;
++	bool power_slot_ssr;
++	bool power_slot_reported;
+ 	struct completion unblock_shutdown;
+ 	char function_name[WLFW_FUNCTION_NAME_LEN + 1];
+ 	bool is_ssr;

@@ -781,6 +781,12 @@ void sec_input_coord_event_fill_slot(struct device *dev, int t_id)
 {
 	struct sec_ts_plat_data *pdata = dev->platform_data;
 
+	/* A repeated press on an active slot must not add another finger. */
+	if (pdata->coord[t_id].action == SEC_TS_COORDINATE_ACTION_PRESS &&
+	    (pdata->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_PRESS ||
+	     pdata->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_MOVE))
+		pdata->coord[t_id].action = SEC_TS_COORDINATE_ACTION_MOVE;
+
 	if (pdata->coord[t_id].action == SEC_TS_COORDINATE_ACTION_RELEASE) {
 		if (pdata->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_NONE
 				|| pdata->prev_coord[t_id].action == SEC_TS_COORDINATE_ACTION_RELEASE) {
@@ -1139,40 +1145,74 @@ int sec_input_pinctrl_configure(struct device *dev, bool on)
 }
 EXPORT_SYMBOL(sec_input_pinctrl_configure);
 
+/* The AVDD vote implies IO when present. IO alone may survive a failed
+ * disable or rollback. Keep its ownership private to this device without
+ * changing the exported platform data layout. Rail status can be shared.
+ */
+struct sec_input_rails {
+	struct mutex lock;
+	bool io_owned;
+};
+
+static void sec_input_rails_release(struct device *dev, void *res)
+{
+	struct sec_input_rails *rails = res;
+
+	mutex_destroy(&rails->lock);
+}
+
 int sec_input_power(struct device *dev, bool on)
 {
 	struct sec_ts_plat_data *pdata = dev->platform_data;
-	int ret = 0;
+	struct sec_input_rails *rails;
+	int ret = 0, err;
 
-	if (pdata->power_enabled == on) {
-		input_info(true, dev, "%s: power_enabled %d\n", __func__, pdata->power_enabled);
-		return ret;
+	rails = devres_find(dev, sec_input_rails_release, NULL, NULL);
+	if (!rails) {
+		rails = devres_alloc(sec_input_rails_release, sizeof(*rails), GFP_KERNEL);
+		if (!rails)
+			return -ENOMEM;
+		mutex_init(&rails->lock);
+		rails = devres_get(dev, rails, NULL, NULL);
 	}
 
-	if (on) {
-		if (!pdata->not_support_io_ldo) {
+	mutex_lock(&rails->lock);
+	if (on && !pdata->power_enabled) {
+		if (!pdata->not_support_io_ldo && !rails->io_owned) {
 			ret = regulator_enable(pdata->dvdd);
 			if (ret) {
 				input_err(true, dev, "%s: Failed to enable dvdd: %d\n", __func__, ret);
 				goto out;
 			}
-
+			rails->io_owned = true;
 			sec_delay(1);
 		}
 		ret = regulator_enable(pdata->avdd);
-		if (ret) {
+		if (ret)
 			input_err(true, dev, "%s: Failed to enable avdd: %d\n", __func__, ret);
+		else
+			pdata->power_enabled = true;
+	} else if (!on && pdata->power_enabled) {
+		ret = regulator_disable(pdata->avdd);
+		if (ret) {
+			input_err(true, dev, "%s: Failed to disable avdd: %d\n", __func__, ret);
 			goto out;
 		}
-	} else {
-		regulator_disable(pdata->avdd);
-		if (!pdata->not_support_io_ldo) {
-			sec_delay(4);
-			regulator_disable(pdata->dvdd);
-		}
+		pdata->power_enabled = false;
 	}
 
-	pdata->power_enabled = on;
+	/* Also unwind IO after a failed AVDD enable, preserving its error. */
+	if (!pdata->power_enabled && rails->io_owned) {
+		sec_delay(4);
+		err = regulator_disable(pdata->dvdd);
+		if (err) {
+			input_err(true, dev, "%s: Failed to disable dvdd: %d\n", __func__, err);
+			if (!ret)
+				ret = err;
+		} else {
+			rails->io_owned = false;
+		}
+	}
 
 out:
 	if (!pdata->not_support_io_ldo) {
@@ -1184,6 +1224,7 @@ out:
 				regulator_is_enabled(pdata->avdd) ? "on" : "off");
 	}
 
+	mutex_unlock(&rails->lock);
 	return ret;
 }
 EXPORT_SYMBOL(sec_input_power);

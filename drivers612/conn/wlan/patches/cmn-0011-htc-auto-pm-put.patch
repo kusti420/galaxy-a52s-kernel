@@ -1,0 +1,32 @@
+--- a/htc/htc_send.c
++++ b/htc/htc_send.c
+@@ -1700,7 +1700,7 @@
+ 		/* send what we can */
+ 		status = htc_issue_packets(target, pEndpoint, &sendQueue);
+ 		if (status) {
+-			int i;
++			HTC_PACKET *unsent;
+ 			wlan_rtpm_dbgid rtpm_dbgid;
+ 
+ 			result = HTC_SEND_QUEUE_DROP;
+@@ -1727,13 +1727,18 @@
+ 			rtpm_dbgid =
+ 				htc_send_pkts_rtpm_dbgid_get(
+ 					pEndpoint->service_id);
+-			for (i = HTC_PACKET_QUEUE_DEPTH(&sendQueue); i > 0; i--) {
++			HTC_PACKET_QUEUE_ITERATE_ALLOW_REMOVE(&sendQueue, unsent) {
++				/* extract_htc_pm_packets bypasses the runtime get. */
++				if (pEndpoint->service_id == WMI_CONTROL_SVC &&
++				    unsent->PktInfo.AsTx.Tag == HTC_TX_PACKET_TAG_AUTO_PM)
++					continue;
++
+ 				hif_pm_runtime_put(target->hif_dev,
+ 						   rtpm_dbgid);
+ 				hif_pm_runtime_update_stats(
+ 					target->hif_dev, rtpm_dbgid,
+ 					HIF_PM_HTC_STATS_PUT_HTT_ERROR);
+-			}
++			} HTC_PACKET_QUEUE_ITERATE_END;
+ 
+ 			if (!pEndpoint->async_update) {
+ 				LOCK_HTC_TX(target);

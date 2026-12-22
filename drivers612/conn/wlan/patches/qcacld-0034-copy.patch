@@ -1,0 +1,161 @@
+--- a/core/hdd/src/wlan_hdd_stats.c
++++ b/core/hdd/src/wlan_hdd_stats.c
+@@ -469,6 +469,7 @@
+  *            thread context
+  * @request_id: userspace-assigned link layer stats request id
+  * @request_bitmap: userspace-assigned link layer stats request bitmap
++ * @copy_error: error copying a fragment before completion
+  * @ll_stats_lock: Lock to serially access request_bitmap
+  * @vdev_id: id of vdev handle
+  */
+@@ -476,6 +477,7 @@
+ 	qdf_list_t ll_stats_q;
+ 	uint32_t request_id;
+ 	uint32_t request_bitmap;
++	int copy_error;
+ 	qdf_spinlock_t ll_stats_lock;
+ 	uint8_t vdev_id;
+ };
+@@ -1378,6 +1380,7 @@
+ 	struct hdd_ll_stats_priv *priv = osif_request_priv(request);
+ 	struct hdd_ll_stats *stats = NULL;
+ 	size_t stat_size = 0;
++	int err = -ENOMEM;
+ 
+ 	qdf_spin_lock(&priv->ll_stats_lock);
+ 
+@@ -1391,12 +1394,14 @@
+ 		u64 channel_size = 0, pwr_lvl_size = 0;
+ 		int i;
+ 
+-		if (!results->num_radio)
+-			goto exit;
++		if (!results->num_radio) {
++			err = -EINVAL;
++			goto fail;
++		}
+ 
+ 		stats = qdf_mem_malloc(sizeof(*stats));
+ 		if (!stats)
+-			goto exit;
++			goto fail;
+ 
+ 		stat_size = sizeof(struct wifi_radio_stats) *
+ 			    results->num_radio;
+@@ -1404,7 +1409,7 @@
+ 		stat_result = qdf_mem_malloc(stat_size);
+ 		if (!stat_result) {
+ 			qdf_mem_free(stats);
+-			goto exit;
++			goto fail;
+ 		}
+ 		stats->result = stat_result;
+ 		rs_results = (struct wifi_radio_stats *)results->results;
+@@ -1429,7 +1434,7 @@
+ 					}
+ 					qdf_mem_free(stat_result);
+ 					qdf_mem_free(stats);
+-					goto exit;
++					goto fail;
+ 				}
+ 			      qdf_mem_copy(stat_result->tx_time_per_power_level,
+ 					   rs_results->tx_time_per_power_level,
+@@ -1450,7 +1455,7 @@
+ 					}
+ 					qdf_mem_free(stats->result);
+ 					qdf_mem_free(stats);
+-					goto exit;
++					goto fail;
+ 				}
+ 				qdf_mem_copy(stat_result->channels,
+ 					     rs_results->channels,
+@@ -1466,7 +1471,7 @@
+ 	} else if (results->paramId & WMI_LINK_STATS_IFACE) {
+ 		stats = qdf_mem_malloc(sizeof(*stats));
+ 		if (!stats)
+-			goto exit;
++			goto fail;
+ 
+ 		stats->result_param_id = WMI_LINK_STATS_IFACE;
+ 		stats->stats_nradio_npeer.no_of_peers = results->num_peers;
+@@ -1474,7 +1479,7 @@
+ 					       wifi_interface_stats));
+ 		if (!stats->result) {
+ 			qdf_mem_free(stats);
+-			goto exit;
++			goto fail;
+ 		}
+ 		qdf_mem_copy(stats->result, results->results,
+ 			     sizeof(struct wifi_interface_stats));
+@@ -1489,7 +1494,7 @@
+ 		int i;
+ 		stats = qdf_mem_malloc(sizeof(*stats));
+ 		if (!stats)
+-			goto exit;
++			goto fail;
+ 
+ 		peer_info = (struct wifi_peer_info *)peer_stat->peer_info;
+ 		for (i = 1; i <= peer_stat->num_peers; i++) {
+@@ -1508,7 +1513,7 @@
+ 		stats->result = qdf_mem_malloc(stat_size);
+ 		if (!stats->result) {
+ 			qdf_mem_free(stats);
+-			goto exit;
++			goto fail;
+ 		}
+ 
+ 		qdf_mem_copy(stats->result, results->results, stat_size);
+@@ -1522,20 +1527,24 @@
+ 	if (stats)
+ 		qdf_list_insert_back(&priv->ll_stats_q, &stats->ll_stats_node);
+ 
+-	if (!priv->request_bitmap) {
+-exit:
++	if (priv->request_bitmap) {
+ 		qdf_spin_unlock(&priv->ll_stats_lock);
+-
+-		/* Thread which invokes this function has allocated memory in
+-		 * WMA for radio stats, that memory should be freed from the
+-		 * same thread to avoid any race conditions between two threads
+-		 */
+-		sme_radio_tx_mem_free();
+-		osif_request_complete(request);
+ 		return;
+ 	}
+-
++	goto finish;
++
++fail:
++	priv->copy_error = err;
++	priv->request_bitmap = 0;
++finish:
+ 	qdf_spin_unlock(&priv->ll_stats_lock);
++
++	/* Thread which invokes this function has allocated memory in
++	 * WMA for radio stats, that memory should be freed from the
++	 * same thread to avoid any race conditions between two threads
++	 */
++	sme_radio_tx_mem_free();
++	osif_request_complete(request);
+ }
+ 
+ static void hdd_debugfs_process_ll_stats(struct hdd_adapter *adapter,
+@@ -2110,6 +2119,7 @@
+ 
+ 	priv->request_id = req->reqId;
+ 	priv->request_bitmap = req->paramIdMask;
++	priv->copy_error = 0;
+ 	priv->vdev_id = adapter->vdev_id;
+ 	qdf_spinlock_create(&priv->ll_stats_lock);
+ 	qdf_list_create(&priv->ll_stats_q, HDD_LINK_STATS_MAX);
+@@ -2143,7 +2153,9 @@
+ 		/* Preserve the vendor error ABI and partial-radio cleanup. */
+ 		ret = -ETIMEDOUT;
+ 	} else {
+-		hdd_update_station_stats_cached_timestamp(adapter);
++		ret = priv->copy_error;
++		if (!ret)
++			hdd_update_station_stats_cached_timestamp(adapter);
+ 		adapter->ll_stats_failure_count = 0;
+ 	}
+ 

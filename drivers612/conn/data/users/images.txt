@@ -1,0 +1,24 @@
+CP_ A528BXXS2DWB5 c26980e8f7f0f7bfaf8ce135f688a945571bf7cf12d585b288dee6e4d4b99f7c
+modem 28 c8b0ee9a852202ea3e66c1dbe0a6845cce06cddbc9ae36fda4898e4715ff33f9
+related []
+BL_ A528BXXS2DWB5 83bc6f772dcc986735af9f5fbf333389ec481723f6e89aa45dd9b6db4027bc7b
+yupik_ipa_fws 6 bb8de81a6349ca0da8684df13bbe509a2a63dfe834c3c7beb7e78d2d91e0556b
+related ['::/image/yupik_ipa_fws.b00', '::/image/yupik_ipa_fws.b01', '::/image/yupik_ipa_fws.b02', '::/image/yupik_ipa_fws.b03', '::/image/yupik_ipa_fws.b04', '::/image/yupik_ipa_fws.mdt']
+CP_ A528BXXU5FWK4 250ed6d5025ba35a0464fe12fe5ad74e80f6c95ba25a3c359eda7403ea4f36b8
+modem 28 aba31d6e4ee5af1b46112783e42faa29972f5d0472c56f0474eb384999b12ad8
+related []
+BL_ A528BXXU5FWK4 6a279a8ed66faf6592d6d6e477ac818d13f878a47cf80ed07b014a9f70956fa6
+yupik_ipa_fws 6 15958047b05f7e3a95794fde7fb72b9b1eb1ac9c2f8fa63005e09e9689e4bbaa
+related ['::/image/yupik_ipa_fws.b00', '::/image/yupik_ipa_fws.b01', '::/image/yupik_ipa_fws.b02', '::/image/yupik_ipa_fws.b03', '::/image/yupik_ipa_fws.b04', '::/image/yupik_ipa_fws.mdt']
+CP_ A528BXXSAGYA1 0a67ff7f3f038eff3a02762bd1bace9309a241b4a05ed6b9f1d69aff84d15e80
+modem 28 c7fcf74631355a219bb4976e14d3c965983cfb60748d2a0756077ed37b39caef
+related []
+BL_ A528BXXSAGYA2 3e415154843496111a3cc8af193799564709ea3f38f17291bb9dbbce3b41684f
+yupik_ipa_fws 6 3016a30bcd2ba2c57d96c8d48e4ccfbf76d6e41e727e78c4962dae2a6ed9e852
+related ['::/image/yupik_ipa_fws.b00', '::/image/yupik_ipa_fws.b01', '::/image/yupik_ipa_fws.b02', '::/image/yupik_ipa_fws.b03', '::/image/yupik_ipa_fws.b04', '::/image/yupik_ipa_fws.mdt']
+CP_ A528BXXSBGYI3 079151281cce5265e101f43258f2735d54d88c69e60561e3a510a3fccad12747
+modem 28 55d55b92420438231716646b0669b3addd0bb72d0012cfadc8e37b4c4fcd44dd
+related []
+BL_ A528BXXSBGYI3 fb76210361d917c5b7a7dc5f158e8362088fb09064a9122148ae9577a4efd93a
+yupik_ipa_fws 6 7c003cfd33090253c65267fd1634e5d070972fdad9f2bbf9295563b5c453f5e4
+related ['::/image/yupik_ipa_fws.b00', '::/image/yupik_ipa_fws.b01', '::/image/yupik_ipa_fws.b02', '::/image/yupik_ipa_fws.b03', '::/image/yupik_ipa_fws.b04', '::/image/yupik_ipa_fws.mdt']

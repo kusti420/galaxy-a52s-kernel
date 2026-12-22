@@ -1,0 +1,245 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c b/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+index 99188d9b..da603401 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
+@@ -160,6 +160,17 @@ static int ipa3_rmnet_ll_rx_poll(struct napi_struct *napi_rx, int budget);
+ 
+ struct gsi_chan_xfer_notify g_lan_rx_notify[IPA_LAN_NAPI_MAX_FRAMES];
+ 
++/* The coalescing channel starts first and can poll while the default WAN pipe
++ * is still missing or half built. On from channel start to teardown.
++ */
++static bool ipa3_wan_def_on;
++
++static struct ipa3_sys_context *ipa3_wan_def_sys(int ep_idx)
++{
++	return smp_load_acquire(&ipa3_wan_def_on) ?
++		ipa3_ctx->ep[ep_idx].sys : NULL;
++}
++
+ static void ipa3_collect_default_coal_recycle_stats_wq(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(ipa3_collect_default_coal_recycle_stats_wq_work,
+ 	ipa3_collect_default_coal_recycle_stats_wq);
+@@ -1911,6 +1922,9 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
+ 		goto fail_gen3;
+ 	}
+ 
++	if (sys_in->client == IPA_CLIENT_APPS_WAN_CONS)
++		smp_store_release(&ipa3_wan_def_on, true);
++
+ 	IPADBG("client %d (ep: %d) connected sys=%pK\n", sys_in->client,
+ 			ipa_ep_idx, ep->sys);
+ 
+@@ -2115,6 +2129,16 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
+ 	if(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_CONS && ep->sys)
+ 		tasklet_kill(&ep->sys->tasklet);
+ 
++	/* The channel is stopped, so only a poll that is finishing can still
++	 * use these pipes. The netdev owns NAPI and may open them again.
++	 */
++	if (IPA_CLIENT_IS_WAN_CONS(ep->client)) {
++		WRITE_ONCE(ipa3_wan_def_on, false);
++		if (ep->sys->napi_obj)
++			napi_synchronize(ep->sys->napi_obj);
++		synchronize_net();
++	}
++
+ 	/*
+ 	 * Tear down the default pipe before we reset the channel
+ 	 */
+@@ -2143,11 +2167,6 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
+ 		}
+ 	}
+ 
+-	if (IPA_CLIENT_IS_WAN_CONS(ep->client)) {
+-		napi_disable(ep->sys->napi_obj);
+-		netif_napi_del(ep->sys->napi_obj);
+-	}
+-
+ 	/*
+ 	 * Tear down the default pipe before we reset the channel
+ 	 */
+@@ -5714,8 +5733,9 @@ static void ipa3_rx_napi_chain(struct ipa3_sys_context *sys,
+ 						return;
+ 					}
+ 					wan_def_sys =
+-						ipa3_ctx->ep[ipa_ep_idx].sys;
+-					wan_def_sys->repl_hdlr(wan_def_sys);
++						ipa3_wan_def_sys(ipa_ep_idx);
++					if (wan_def_sys)
++						wan_def_sys->repl_hdlr(wan_def_sys);
+ 					sys->repl_hdlr(sys);
+ 				}
+ 			}
+@@ -7393,7 +7413,7 @@ int ipa3_rx_poll(u32 clnt_hdl, int weight)
+ 
+ 	trace_ipa3_napi_poll_entry(ep->client);
+ 
+-	wan_def_sys = ipa3_ctx->ep[ipa_ep_idx].sys;
++	wan_def_sys = ipa3_wan_def_sys(ipa_ep_idx);
+ 	remain_aggr_weight = weight / ipa3_ctx->ipa_wan_aggr_pkt_cnt;
+ 	if (remain_aggr_weight > IPA_WAN_NAPI_MAX_FRAMES) {
+ 		IPAERR("NAPI weight is higher than expected\n");
+@@ -7436,7 +7456,8 @@ start_poll:
+ 	cnt += weight - remain_aggr_weight * ipa3_ctx->ipa_wan_aggr_pkt_cnt;
+ 	/* call repl_hdlr before napi_reschedule / napi_complete */
+ 	ep->sys->repl_hdlr(ep->sys);
+-	wan_def_sys->repl_hdlr(wan_def_sys);
++	if (wan_def_sys)
++		wan_def_sys->repl_hdlr(wan_def_sys);
+ 	/* Scheduling WAN and COAL collect stats work wueue */
+ 	queue_delayed_work(ipa3_ctx->collect_recycle_stats_wq,
+ 		&ipa3_collect_default_coal_recycle_stats_wq_work, msecs_to_jiffies(10));
+@@ -7444,7 +7465,7 @@ start_poll:
+ 	 * mode, wait for napi-poll and replenish again.
+ 	 */
+ 	if (cnt < weight && ep->sys->len > IPA_DEFAULT_SYS_YELLOW_WM &&
+-		wan_def_sys->len > IPA_DEFAULT_SYS_YELLOW_WM) {
++		(!wan_def_sys || wan_def_sys->len > IPA_DEFAULT_SYS_YELLOW_WM)) {
+ 		napi_complete(ep->sys->napi_obj);
+ 		ret = ipa3_rx_switch_to_intr_mode(ep->sys);
+ #if (KERNEL_VERSION(6, 7, 0) > LINUX_VERSION_CODE)
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index d8e6d8cc..05e681c8 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -1584,6 +1584,10 @@ static int handle3_ingress_format(struct net_device *dev,
+ 		ipa3_rmnet_res.wan_rx_desc_size * IPA_FIFO_ELEMENT_SIZE;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 
+ 	if (atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+ 		IPAWANDBG("In SSR sequence/recovery\n");
+@@ -1715,6 +1719,10 @@ static int handle3_egress_format(struct net_device *dev,
+ 	ipa_wan_ep_cfg->ext_ioctl_v2 = false;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 	if (atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+ 		IPAWANDBG("In SSR sequence/recovery\n");
+ 		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+@@ -1930,6 +1938,10 @@ static int ipa_setup_cons_pipes(struct net_device *dev, bool copy_to_user_needed
+ 	bool rmnet_config;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 
+ 	for (i = 0; i < ingress_ioctl_v2_data.number_of_eps; i++) {
+ 		ingress_param[i].pipe_setup_status = IPA_PIPE_SETUP_FAILURE;
+@@ -2313,6 +2325,10 @@ static int ipa_setup_prod_pipes(struct net_device *dev, bool copy_to_user_needed
+ 	bool rmnet_config;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 
+ 	for (i = 0; i < egress_ioctl_v2_data.number_of_eps; i++) {
+ 		egress_param[i].pipe_setup_status = IPA_PIPE_SETUP_FAILURE;
+@@ -3033,8 +3049,6 @@ static int __ipa_wwan_open(struct net_device *dev)
+ 		}
+ 	}
+ 
+-	if (ipa3_rmnet_res.ipa_napi_enable)
+-		napi_enable(&(wwan_ptr->napi));
+ 	return rc;
+ }
+ 
+@@ -3692,6 +3706,13 @@ static void ipa_stop_polling_stats(void)
+ 	cancel_delayed_work(&ipa_tether_stats_poll_wakequeue_work);
+ }
+ 
++/* Every pipe must be down. free_netdev() removes the NAPI. */
++static void ipa3_wwan_napi_off(void)
++{
++	if (ipa3_rmnet_res.ipa_napi_enable)
++		napi_disable(&(rmnet_ipa3_ctx->wwan_priv->napi));
++}
++
+ /**
+  * ipa3_wwan_probe() - Initialized the module and registers as a
+  * network interface to the network stack
+@@ -3826,8 +3847,15 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 		netif_napi_add(dev, &(rmnet_ipa3_ctx->wwan_priv->napi),
+ 		       ipa3_rmnet_poll, NAPI_WEIGHT);
+ #endif
++	/* On from before the first channel can start until the netdev goes:
++	 * an interrupt that finds NAPI off leaves the pipe in polling mode
++	 * with no poll, and its teardown then waits forever.
++	 */
++	if (ipa3_rmnet_res.ipa_napi_enable)
++		napi_enable(&(rmnet_ipa3_ctx->wwan_priv->napi));
+ 	ret = register_netdev(dev);
+ 	if (ret) {
++		ipa3_wwan_napi_off();
+ 		IPAERR_BOOTUP("unable to register ipa_netdev %d rc=%d\n",
+ 			0, ret);
+ 		goto set_perf_err;
+@@ -3900,8 +3928,7 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	IPAERR_BOOTUP("rmnet_ipa completed initialization\n");
+ 	return 0;
+ config_err:
+-	if (ipa3_rmnet_res.ipa_napi_enable)
+-		netif_napi_del(&(rmnet_ipa3_ctx->wwan_priv->napi));
++	ipa3_wwan_napi_off();
+ 	unregister_netdev(dev);
+ set_perf_err:
+ 
+@@ -3943,13 +3970,21 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 	mutex_unlock(&ipa3_publish_lock);
+ 	if (atomic_read(&rmnet_ipa3_ctx->is_ssr) && IPA_NETDEV())
+ 		netif_device_detach(IPA_NETDEV());
++	/* Final unbind need not be an SSR. Close admission before draining
++	 * the pipes, including cached v2 setup on open. The pipe mutex
++	 * orders already admitted requests before teardown and later ones
++	 * after this store. unregister_netdev may call stop with NAPI off.
++	 */
++	atomic_set(&rmnet_ipa3_ctx->is_initialized, 0);
+ 	ipa_teardown_pipes();
+ 	/* Clean up netdev resources in BEFORE_SHUTDOWN for non remoteproc
+ 	 * targets. */
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
+ 	IPAWANINFO("rmnet_ipa unregister_netdev\n");
+-	if (IPA_NETDEV())
++	if (IPA_NETDEV()) {
++		ipa3_wwan_napi_off();
+ 		unregister_netdev(IPA_NETDEV());
++	}
+ 	ipa3_wwan_deregister_netdev_pm_client();
+ #endif
+ 	cancel_work_sync(&ipa3_tx_wakequeue_work);
+@@ -3973,7 +4008,6 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 	ipa3_cleanup_deregister_intf();
+ 	/* reset dl_csum_offload_enabled */
+ 	rmnet_ipa3_ctx->dl_csum_offload_enabled = false;
+-	atomic_set(&rmnet_ipa3_ctx->is_initialized, 0);
+ 	memset(&egress_ioctl_v2_data, 0, sizeof(struct egress_format_v2));
+ 	memset(&ingress_ioctl_v2_data, 0, sizeof(struct ingress_format_v2));
+ 	memset(egress_param, 0, sizeof(egress_param));
+@@ -4276,6 +4310,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			IPAWANINFO("AFTER_SHUTDOWN w/o BEFORE_SHUTDOWN: keep rmnet_ipa0\n");
+ 		} else if (atomic_read(&rmnet_ipa3_ctx->is_ssr) && IPA_NETDEV()) {
+ 			IPAWANINFO("rmnet_ipa unregister_netdev\n");
++			ipa3_wwan_napi_off();
+ 			unregister_netdev(IPA_NETDEV());
+ 			ipa3_wwan_deregister_netdev_pm_client();
+ 			free_netdev(IPA_NETDEV());
+@@ -7193,6 +7228,7 @@ void ipa3_wwan_cleanup(void)
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
+ 	/* Final teardown has no ensuing SSR AFTER_SHUTDOWN to free the netdev. */
+ 	if (IPA_NETDEV()) {
++		ipa3_wwan_napi_off();
+ 		unregister_netdev(IPA_NETDEV());
+ 		ipa3_wwan_deregister_netdev_pm_client();
+ 		free_netdev(IPA_NETDEV());

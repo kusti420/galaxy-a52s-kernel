@@ -32,7 +32,7 @@ hardware.** See `STATUS.md` for what is unverified.
 | Path | What |
 |---|---|
 | `port.sh` | Regenerates `orig/` + `src/` from the phone's read-only 5.4 tree, applies `patches/*.patch`, builds, fills `stage/` and `pack-fingerprint.tgz` |
-| `patches/0001-et7xx-fingerprint-6.12.patch` | The complete change record (4 files, +117 / -32 lines). `mkpatch.sh` regenerates it from `diff orig src` |
+| `patches/0001-et7xx-fingerprint-6.12.patch` | The change record. `mkpatch.sh` regenerates it from `diff orig src` |
 | `Kbuild` | Copied into `src/`; the 5.4 Makefile + the a52sxq config switches as `-D` |
 | `build.sh` | Compile check only (`src/` must exist); fails on any warning/error; log `build.log` |
 | `orig/` | Untouched 5.4 sources (+ Kconfig/Makefile for reference) |
@@ -46,6 +46,7 @@ hardware.** See `STATUS.md` for what is unverified.
 
 ## Build
 
+    ../touch/check-input-ports.sh  # verify regeneration in a temporary directory
     ./port.sh            # regenerate src/ from $ANDROID_TREE/kernel/samsung/sm7325/drivers/fingerprint, build, stage, pack
     ./build.sh           # rebuild src/ only
     ./dt-check.sh        # DT overlay check (BASE=<dtb> to test another base)
@@ -62,7 +63,7 @@ modpost clean; checked separately that every undefined symbol of both modules is
 fops/attr/pm/timer/work callbacks have their exact prototypes); `bsp612/tools/initrefs.py` finds
 no data references into `.init`.
 
-## Changes against 5.4 (all in the patch, each marked `a52sxq 6.12:` in the code)
+## Changes against 5.4
 
 API (required by 6.12):
 1. `class_create(THIS_MODULE, name)` -> `class_create(name)` (6.4), version-guarded as in
@@ -117,8 +118,9 @@ Kept unchanged:
   DISABLE_SPI_CLOCK, SET_SENSOR_TYPE 8, then the same power/clock pair around every TZ session.
 - `/sys/class/fingerprint/fingerprint/` = `/sys/devices/virtual/fingerprint/fingerprint/`
   (genfs label `sysfs_fingerprint` matches): `bfs_values`, `type_check`, `vendor` (EGISTEC),
-  `name` (ET713), `adm` (1), `position`, `rb`, all 0444. The rc files also chown `hbm`,
-  `intcnt`, `resetcnt`, `cbgecnt`, `wuhbtest`: those do not exist on 5.4 either (other sensors).
+  `name` (ET713), `adm` (1), `position`, `rb`, all 0444. The `resetcnt` attribute counts sensor resets
+  and accepts `c` to clear the count, as on Samsung 5.4. The rc files also chown `hbm`,
+  `intcnt`, `cbgecnt`, and `wuhbtest` for other sensors.
 - wakeup source `et7xx_wake_lock` (held between SET_SPI_CLOCK and DISABLE_SPI_CLOCK).
 
 Changed: two modules instead of built-in code (`fingerprint_sysfs`, `fingerprint`); DT property

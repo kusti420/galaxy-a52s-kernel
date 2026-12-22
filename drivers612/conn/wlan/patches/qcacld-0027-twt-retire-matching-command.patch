@@ -1,0 +1,133 @@
+--- a/components/umac/twt/core/src/wlan_twt_main.c
++++ b/components/umac/twt/core/src/wlan_twt_main.c
+@@ -79,11 +79,12 @@
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
+-QDF_STATUS
+-wlan_twt_set_command_in_progress(struct wlan_objmgr_psoc *psoc,
+-				 struct qdf_mac_addr *peer_mac,
+-				 uint8_t dialog_id,
+-				 enum wlan_twt_commands cmd)
++static QDF_STATUS
++wlan_twt_update_command(struct wlan_objmgr_psoc *psoc,
++			struct qdf_mac_addr *peer_mac,
++			uint8_t dialog_id,
++			enum wlan_twt_commands cmd,
++			enum wlan_twt_commands expected)
+ {
+ 	struct wlan_objmgr_peer *peer;
+ 	struct twt_peer_priv_obj *peer_priv;
+@@ -109,7 +110,10 @@
+ 	for (i = 0; i < peer_priv->num_twt_sessions; i++) {
+ 		if (peer_priv->session_info[i].dialog_id == dialog_id ||
+ 			dialog_id == TWT_ALL_SESSIONS_DIALOG_ID) {
+-			peer_priv->session_info[i].active_cmd = cmd;
++			/* A teardown may supersede pause, resume or nudge. */
++			if (expected == WLAN_TWT_ANY ||
++			    peer_priv->session_info[i].active_cmd == expected)
++				peer_priv->session_info[i].active_cmd = cmd;
+ 			if (dialog_id != TWT_ALL_SESSIONS_DIALOG_ID)
+ 				break;
+ 		}
+@@ -119,6 +123,16 @@
+ 	wlan_objmgr_peer_release_ref(peer, WLAN_TWT_ID);
+ 
+ 	return QDF_STATUS_SUCCESS;
++}
++
++QDF_STATUS
++wlan_twt_set_command_in_progress(struct wlan_objmgr_psoc *psoc,
++				 struct qdf_mac_addr *peer_mac,
++				 uint8_t dialog_id,
++				 enum wlan_twt_commands cmd)
++{
++	return wlan_twt_update_command(psoc, peer_mac, dialog_id, cmd,
++				       WLAN_TWT_ANY);
+ }
+ 
+ QDF_STATUS
+@@ -1544,14 +1558,33 @@
+ 	QDF_STATUS qdf_status;
+ 
+ 	twt_debug("TWT ack status: %d", event->status);
+-	/* If the ack status is other than 0 (SUCCESS) then its a error.
+-	 * that means there won't be following TWT add/del/pause/resume/nudge
+-	 * event, hence clear the command in progress to NONE
+-	 */
++	/* A failed command has no completion. Retire only that command. */
+ 	if (event->status) {
+-		qdf_status = wlan_twt_set_command_in_progress(psoc,
+-					 &event->peer_macaddr,
+-					 event->dialog_id, WLAN_TWT_NONE);
++		enum wlan_twt_commands expected;
++
++		switch (event->twt_cmd_ack) {
++		case HOST_TWT_ADD_DIALOG_CMDID:
++			expected = WLAN_TWT_SETUP;
++			break;
++		case HOST_TWT_DEL_DIALOG_CMDID:
++			expected = WLAN_TWT_TERMINATE;
++			break;
++		case HOST_TWT_PAUSE_DIALOG_CMDID:
++			expected = WLAN_TWT_SUSPEND;
++			break;
++		case HOST_TWT_RESUME_DIALOG_CMDID:
++			expected = WLAN_TWT_RESUME;
++			break;
++		case HOST_TWT_NUDGE_DIALOG_CMDID:
++			expected = WLAN_TWT_NUDGE;
++			break;
++		default:
++			return QDF_STATUS_E_INVAL;
++		}
++
++		qdf_status = wlan_twt_update_command(psoc, &event->peer_macaddr,
++						     event->dialog_id,
++						     WLAN_TWT_NONE, expected);
+ 		if (QDF_IS_STATUS_ERROR(qdf_status))
+ 			return qdf_status;
+ 	}
+@@ -1985,9 +2018,10 @@
+ 					   event->dialog_id,
+ 					   WLAN_TWT_SETUP_STATE_SUSPEND);
+ 
+-		qdf_status = wlan_twt_set_command_in_progress(psoc,
+-					&event->peer_macaddr,
+-					event->dialog_id, WLAN_TWT_NONE);
++		qdf_status = wlan_twt_update_command(psoc, &event->peer_macaddr,
++						     event->dialog_id,
++						     WLAN_TWT_NONE,
++						     WLAN_TWT_SUSPEND);
+ 		break;
+ 	default:
+ 		twt_debug("TWT Pause is not supported on %s",
+@@ -2034,10 +2068,10 @@
+ 					   event->dialog_id,
+ 					   WLAN_TWT_SETUP_STATE_ACTIVE);
+ 
+-		qdf_status = wlan_twt_set_command_in_progress(psoc,
+-						&event->peer_macaddr,
+-						event->dialog_id,
+-						WLAN_TWT_NONE);
++		qdf_status = wlan_twt_update_command(psoc, &event->peer_macaddr,
++						     event->dialog_id,
++						     WLAN_TWT_NONE,
++						     WLAN_TWT_RESUME);
+ 		break;
+ 	default:
+ 		twt_debug("TWT Resume is not supported on %s",
+@@ -2097,9 +2131,10 @@
+ 		}
+ 
+ 		mlme_twt_osif_nudge_complete_ind(psoc, event);
+-		qdf_status = wlan_twt_set_command_in_progress(psoc,
+-					&event->peer_macaddr,
+-					event->dialog_id, WLAN_TWT_NONE);
++		qdf_status = wlan_twt_update_command(psoc, &event->peer_macaddr,
++						     event->dialog_id,
++						     WLAN_TWT_NONE,
++						     WLAN_TWT_NUDGE);
+ 		break;
+ 	default:
+ 		twt_debug("TWT nudge is not supported on %s",

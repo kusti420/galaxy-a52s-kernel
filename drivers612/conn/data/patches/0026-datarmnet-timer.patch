@@ -1,0 +1,34 @@
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index ecab660f..49bb2861 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -277,6 +277,14 @@ static void qmi_rmnet_watchdog_fn(struct timer_list *t)
+ 
+ 	spin_lock_bh(&bearer->qos->qos_lock);
+ 
++	/* A previous expiration may have waited on qos_lock across
++	 * cancellation and rearm. Leave the new timer's state intact.
++	 */
++	if (timer_pending(t)) {
++		spin_unlock_bh(&bearer->qos->qos_lock);
++		return;
++	}
++
+ 	if (bearer->watchdog_quit || bearer->tx_off || bearer->rat_switch)
+ 		goto done;
+ 
+diff --git a/core/rmnet_ll_qmap.c b/core/rmnet_ll_qmap.c
+index 7b6e1f5e..bcd80d83 100644
+--- a/core/rmnet_ll_qmap.c
++++ b/core/rmnet_ll_qmap.c
+@@ -514,6 +514,10 @@ void rmnet_ll_guard_fn(struct timer_list *t)
+ 
+ 	spin_lock_bh(&bearer->qos->qos_lock);
+ 
++	/* Completion may already have armed the next request or retry. */
++	if (timer_pending(t))
++		goto out;
++
+ 	if (bearer->ch_switch.timer_quit ||
+ 	    bearer->ch_switch.state == CH_SWITCH_NONE)
+ 		goto out;

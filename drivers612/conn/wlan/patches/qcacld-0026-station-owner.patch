@@ -1,0 +1,116 @@
+--- a/components/cp_stats/dispatcher/inc/wlan_cp_stats_mc_ucfg_api.h
++++ b/components/cp_stats/dispatcher/inc/wlan_cp_stats_mc_ucfg_api.h
+@@ -196,6 +196,10 @@
+ bool ucfg_mc_cp_stats_is_req_pending(struct wlan_objmgr_psoc *psoc,
+ 				     enum stats_req_type type);
+ 
++/* Clear only the pending station request matching this snapshot. */
++bool ucfg_mc_cp_stats_take_station(struct wlan_objmgr_psoc *psoc,
++				   const struct request_info *owner);
++
+ #ifdef FEATURE_CLUB_LL_STATS_AND_GET_STATION
+ QDF_STATUS
+ ucfg_mc_cp_stats_claim_ll_station(struct wlan_objmgr_psoc *psoc,
+--- a/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_ucfg_api.c
++++ b/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_ucfg_api.c
+@@ -746,7 +746,11 @@
+ 		return status;
+ 	}
+ 
+-	return tgt_send_mc_cp_stats_req(wlan_vdev_get_psoc(vdev), type, info);
++	status = tgt_send_mc_cp_stats_req(wlan_vdev_get_psoc(vdev), type, info);
++	if (QDF_IS_STATUS_ERROR(status) && type == TYPE_STATION_STATS)
++		ucfg_mc_cp_stats_take_station(wlan_vdev_get_psoc(vdev), info);
++
++	return status;
+ }
+ 
+ #ifdef WLAN_FEATURE_BIG_DATA_STATS
+@@ -874,16 +878,23 @@
+ 	return status;
+ }
+ 
+-/* A normal station request may have replaced our optional cache request. */
+ void ucfg_mc_cp_stats_release_ll_station(struct wlan_objmgr_psoc *psoc,
+ 					 const struct request_info *owner)
++{
++	ucfg_mc_cp_stats_take_station(psoc, owner);
++}
++#endif
++
++bool ucfg_mc_cp_stats_take_station(struct wlan_objmgr_psoc *psoc,
++				   const struct request_info *owner)
+ {
+ 	struct psoc_cp_stats *priv = wlan_cp_stats_get_psoc_stats_obj(psoc);
+ 	struct psoc_mc_cp_stats *stats;
+ 	struct request_info *slot;
++	bool taken = false;
+ 
+ 	if (!priv)
+-		return;
++		return false;
+ 
+ 	wlan_cp_stats_psoc_obj_lock(priv);
+ 	stats = priv->obj_stats;
+@@ -893,10 +904,12 @@
+ 	    slot->u.get_station_stats_cb == owner->u.get_station_stats_cb) {
+ 		stats->pending.type_map &= ~(1U << TYPE_STATION_STATS);
+ 		qdf_mem_zero(slot, sizeof(*slot));
++		taken = true;
+ 	}
+ 	wlan_cp_stats_psoc_obj_unlock(priv);
+-}
+-#endif
++
++	return taken;
++}
+ 
+ QDF_STATUS ucfg_mc_cp_stats_set_pending_req(struct wlan_objmgr_psoc *psoc,
+ 					    enum stats_req_type type,
+--- a/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_tgt_api.c
++++ b/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_tgt_api.c
+@@ -1071,7 +1071,6 @@
+ {
+ 	QDF_STATUS status;
+ 	struct request_info last_req = {0};
+-	bool pending = false;
+ 
+ 	status = ucfg_mc_cp_stats_get_pending_req(psoc,
+ 						  TYPE_STATION_STATS,
+@@ -1091,14 +1090,10 @@
+ 	 * PEER stats are the last stats sent for get_station statistics.
+ 	 * reset type_map bit for station stats .
+ 	 */
+-	if (tgt_mc_cp_stats_is_last_event(ev, TYPE_STATION_STATS)) {
+-		ucfg_mc_cp_stats_reset_pending_req(psoc, TYPE_STATION_STATS,
+-						   &last_req,
+-						   &pending);
+-		if (pending && last_req.u.get_station_stats_cb)
+-			tgt_mc_cp_stats_prepare_n_send_raw_station_stats(
+-							psoc, &last_req);
+-	}
++	if (tgt_mc_cp_stats_is_last_event(ev, TYPE_STATION_STATS) &&
++	    ucfg_mc_cp_stats_take_station(psoc, &last_req) &&
++	    last_req.u.get_station_stats_cb)
++		tgt_mc_cp_stats_prepare_n_send_raw_station_stats(psoc, &last_req);
+ }
+ 
+ static void tgt_mc_cp_send_lost_link_stats(struct wlan_objmgr_psoc *psoc,
+--- a/os_if/cp_stats/src/wlan_cfg80211_mc_cp_stats.c
++++ b/os_if/cp_stats/src/wlan_cfg80211_mc_cp_stats.c
+@@ -1039,6 +1039,7 @@
+ 
+ 	*errno = osif_request_wait_for_response(request);
+ 	if (*errno) {
++		ucfg_mc_cp_stats_take_station(wlan_vdev_get_psoc(vdev), &info);
+ 		osif_err("wait failed or timed out ret: %d", *errno);
+ 		goto get_station_stats_fail;
+ 	}
+@@ -1464,6 +1465,7 @@
+ 
+ 	*errno = osif_request_wait_for_response(request);
+ 	if (*errno) {
++		ucfg_mc_cp_stats_take_station(wlan_vdev_get_psoc(vdev), &info);
+ 		osif_err("wait failed or timed out ret: %d", *errno);
+ 		goto get_peer_stats_fail;
+ 	}

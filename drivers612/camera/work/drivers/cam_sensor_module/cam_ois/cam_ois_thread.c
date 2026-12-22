@@ -79,7 +79,7 @@ static int cam_ois_thread_func(void *data)
 	CAM_INFO(CAM_OIS, "E");
 
 	o_ctrl = (struct cam_ois_ctrl_t *)data;
-	o_ctrl->is_thread_started = true;
+	WRITE_ONCE(o_ctrl->is_thread_started, true);
 
 	while (true) {
 		wait_event_freezable(
@@ -87,7 +87,7 @@ static int cam_ois_thread_func(void *data)
 				(!list_empty(&(o_ctrl->list_head_thread.list)))
 				|| kthread_should_stop());
 
-		if (!o_ctrl->is_thread_started) {
+		if (kthread_should_stop() || !READ_ONCE(o_ctrl->is_thread_started)) {
 			CAM_INFO(CAM_OIS, "Thread is stopped");
 			break;
 		}
@@ -177,7 +177,7 @@ static int cam_ois_thread_func(void *data)
  */
 int cam_ois_thread_create(struct cam_ois_ctrl_t *o_ctrl)
 {
-	int retries = 30;
+	int retries = 32;
 
 	CAM_INFO(CAM_OIS, "E");
 
@@ -193,18 +193,24 @@ int cam_ois_thread_create(struct cam_ois_ctrl_t *o_ctrl)
 
 	INIT_LIST_HEAD(&o_ctrl->list_head_thread.list);
 	spin_lock_init(&(o_ctrl->thread_spinlock));
-	o_ctrl->is_thread_started = false;
+	WRITE_ONCE(o_ctrl->is_thread_started, false);
 	o_ctrl->ois_thread = kthread_run(cam_ois_thread_func, (void *)o_ctrl, "CAM_OIS");
-	if (IS_ERR(o_ctrl->ois_thread))
-		return -EINVAL;
+	if (IS_ERR(o_ctrl->ois_thread)) {
+		int rc = PTR_ERR(o_ctrl->ois_thread);
 
-	while (o_ctrl->is_thread_started == false) {
+		o_ctrl->ois_thread = NULL;
+		return rc;
+	}
+
+	while (!READ_ONCE(o_ctrl->is_thread_started)) {
 		usleep_range(2000, 3000);
-		if (retries < 0) {
+		if (--retries == 0 && !READ_ONCE(o_ctrl->is_thread_started)) {
 			CAM_ERR(CAM_OIS, "Fail to start thread");
-			break;
+			kthread_stop(o_ctrl->ois_thread);
+			o_ctrl->ois_thread = NULL;
+			WRITE_ONCE(o_ctrl->is_thread_started, false);
+			return -ETIMEDOUT;
 		}
-		retries--;
 	}
 
 	CAM_INFO(CAM_OIS, "X");
@@ -234,7 +240,7 @@ int cam_ois_thread_destroy(struct cam_ois_ctrl_t *o_ctrl)
 		return 0;
 	}
 
-	o_ctrl->is_thread_started = false;
+	WRITE_ONCE(o_ctrl->is_thread_started, false);
 	if (o_ctrl->ois_thread) {
 		spin_lock_irqsave(&(o_ctrl->thread_spinlock), flags);
 		list_for_each_entry_safe(msg_list, msg_next,

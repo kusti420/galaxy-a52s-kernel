@@ -1,0 +1,16 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
+index 77200913..9bc2de05 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
+@@ -565,6 +565,11 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
+ 		}
+ 		spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 		skb_queue_head(&rmnet_ctl_ipa3_ctx->tx_queue, skb);
++		/* Hand the queued packet to the worker. Later senders
++		 * append to a nonempty queue without scheduling it.
++		 */
++		queue_delayed_work(rmnet_ctl_ipa3_ctx->wq,
++				   &rmnet_ctl_wakeup_work, 0);
+ 		ret = 0;
+ 		goto out;
+ 	}

@@ -1,0 +1,24 @@
+diff --git a/core/dfc_qmi.c b/core/dfc_qmi.c
+index 513af88c..a15f935e 100644
+--- a/core/dfc_qmi.c
++++ b/core/dfc_qmi.c
+@@ -956,6 +956,19 @@ static int dfc_all_bearer_flow_ctl(struct net_device *dev,
+ 	struct rmnet_bearer_map *bearer;
+ 
+ 	list_for_each_entry(bearer, &qos->bearer_head, list) {
++		/* A wildcard update supersedes the prior credit window just
++		 * like a directed indication. Keep link and RAT stops local.
++		 */
++		if (DFC_IS_RAT_SWITCH(ancillary))
++			bearer->rat_switch = !fc_info->num_bytes;
++		else if (bearer->rat_switch)
++			continue;
++
++		if (bearer->tx_off && fc_info->num_bytes)
++			continue;
++
++		qmi_rmnet_watchdog_remove(bearer);
++		bearer->bytes_in_flight = 0;
+ 		bearer->grant_size = fc_info->num_bytes;
+ 		bearer->grant_thresh =
+ 			qmi_rmnet_grant_per(bearer->grant_size);

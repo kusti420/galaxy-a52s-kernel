@@ -1,0 +1,349 @@
+diff --git a/core/dfc_qmi.c b/core/dfc_qmi.c
+index 99a6dfcb..b633ea69 100644
+--- a/core/dfc_qmi.c
++++ b/core/dfc_qmi.c
+@@ -924,22 +924,20 @@ int dfc_bearer_flow_ctl(struct net_device *dev,
+ 			struct rmnet_bearer_map *bearer,
+ 			struct qos_info *qos)
+ {
+-	bool enable;
+-
+-	enable = bearer->grant_size ? true : false;
++	bool enable = !!bearer->grant_size;
++	int i;
+ 
+-	/* Do not flow disable tcp ack q in tcp bidir
+-	 * ACK queue opened first to drain ACKs faster
+-	 * Although since tcp ancillary is true most of the time,
+-	 * this shouldn't really make a difference
+-	 * If there is non zero grant but tcp ancillary is false,
+-	 * send out ACKs anyway
++	/* A bearer can cover multiple flow queues during migration.
++	 * Wake ACKs first and keep them available for bidirectional TCP.
+ 	 */
+-	if (bearer->ack_mq_idx != INVALID_MQ)
+-		qmi_rmnet_flow_control(dev, bearer->ack_mq_idx,
+-				       enable || bearer->tcp_bidir);
+-
+-	qmi_rmnet_flow_control(dev, bearer->mq_idx, enable);
++	for (i = 0; i < MAX_MQ_NUM; i++) {
++		if (qos->mq[i].bearer != bearer)
++			continue;
++		if (bearer->ack_mq_idx != INVALID_MQ)
++			qmi_rmnet_flow_control(dev, i + ACK_MQ_OFFSET,
++					       enable || bearer->tcp_bidir);
++		qmi_rmnet_flow_control(dev, i, enable);
++	}
+ 
+ 	if (!enable && bearer->ack_req)
+ 		dfc_send_ack(dev, bearer->bearer_id,
+@@ -1019,6 +1017,7 @@ static int dfc_update_fc_map(struct net_device *dev, struct qos_info *qos,
+ 	int rc = 0;
+ 	bool action = false;
+ 	u32 adjusted_grant;
++	int i;
+ 
+ 	itm = qmi_rmnet_get_bearer_map(qos, fc_info->bearer_id);
+ 
+@@ -1044,8 +1043,10 @@ static int dfc_update_fc_map(struct net_device *dev, struct qos_info *qos,
+ 		    itm->ch_switch.current_ch != RMNET_CH_LL) {
+ 			itm->ch_switch.current_ch = RMNET_CH_LL;
+ 			itm->ch_switch.auto_switched = true;
+-			if (itm->mq_idx < MAX_MQ_NUM)
+-				qos->mq[itm->mq_idx].is_ll_ch = RMNET_CH_LL;
++			for (i = 0; i < MAX_MQ_NUM; i++) {
++				if (qos->mq[i].bearer == itm)
++					qos->mq[i].is_ll_ch = RMNET_CH_LL;
++			}
+ 		}
+ 
+ 		/* Adjuste grant for query */
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index 49bb2861..1368e066 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -386,33 +386,64 @@ static struct rmnet_bearer_map *__qmi_rmnet_bearer_get(
+ 	return bearer;
+ }
+ 
+-static void __qmi_rmnet_bearer_put(struct net_device *dev,
+-				   struct qos_info *qos_info,
+-				   struct rmnet_bearer_map *bearer,
+-				   bool reset)
++/* Under qos_lock each queue belongs to one bearer. A queue remains
++ * active until its last flow leaves, even when the bearer survives.
++ */
++static bool __qmi_rmnet_shared_mq(struct qos_info *qos,
++				  struct rmnet_flow_map *itm)
+ {
+-	struct mq_map *mq;
+-	int i, j;
++	struct rmnet_flow_map *other;
+ 
+-	if (bearer && --bearer->flow_ref == 0) {
+-		for (i = 0; i < MAX_MQ_NUM; i++) {
+-			mq = &qos_info->mq[i];
+-			if (mq->bearer != bearer)
+-				continue;
++	list_for_each_entry(other, &qos->flow_head, list) {
++		if (other != itm && other->bearer == itm->bearer &&
++		    other->mq_idx == itm->mq_idx)
++			return true;
++	}
++	return false;
++}
+ 
+-			mq->bearer = NULL;
+-			mq->is_ll_ch = false;
+-			mq->drop_on_remove = reset;
+-			smp_mb();
++static void __qmi_rmnet_unbind_mq(struct net_device *dev, struct qos_info *qos,
++				   struct rmnet_flow_map *itm, bool reset)
++{
++	struct rmnet_bearer_map *bearer = itm->bearer;
++	struct mq_map *mq = &qos->mq[itm->mq_idx];
++	int i;
+ 
+-			qmi_rmnet_flow_control(dev, i, 1);
+-			if (dfc_mode == DFC_MODE_SA) {
+-				j = i + ACK_MQ_OFFSET;
+-				qmi_rmnet_flow_control(dev, j, 1);
+-			}
+-		}
++	if (mq->bearer != bearer || __qmi_rmnet_shared_mq(qos, itm))
++		return;
++
++	mq->bearer = NULL;
++	mq->is_ll_ch = false;
++	mq->drop_on_remove = reset;
++	smp_mb();
++	qmi_rmnet_flow_control(dev, itm->mq_idx, 1);
++	if (dfc_mode == DFC_MODE_SA)
++		qmi_rmnet_flow_control(dev, itm->mq_idx + ACK_MQ_OFFSET, 1);
++
++	if (bearer->mq_idx != itm->mq_idx)
++		return;
++
++	bearer->mq_idx = INVALID_MQ;
++	bearer->ack_mq_idx = INVALID_MQ;
++	for (i = 0; i < MAX_MQ_NUM; i++) {
++		if (qos->mq[i].bearer != bearer)
++			continue;
++		bearer->mq_idx = i;
++		if (dfc_mode == DFC_MODE_SA)
++			bearer->ack_mq_idx = i + ACK_MQ_OFFSET;
++		break;
++	}
++}
++
++static void __qmi_rmnet_bearer_put(struct net_device *dev,
++				   struct qos_info *qos_info,
++				   struct rmnet_flow_map *itm,
++				   bool reset)
++{
++	struct rmnet_bearer_map *bearer = itm->bearer;
+ 
+-		/* Remove from bearer map */
++	__qmi_rmnet_unbind_mq(dev, qos_info, itm, reset);
++	if (--bearer->flow_ref == 0) {
+ 		list_del(&bearer->list);
+ 		qos_info->removed_bearer = bearer;
+ 	}
+@@ -421,38 +452,44 @@ static void __qmi_rmnet_bearer_put(struct net_device *dev,
+ static void __qmi_rmnet_update_mq(struct net_device *dev,
+ 				  struct qos_info *qos_info,
+ 				  struct rmnet_bearer_map *bearer,
+-				  struct rmnet_flow_map *itm)
++				  struct rmnet_flow_map *itm, bool activate)
+ {
+-	struct mq_map *mq;
++	struct mq_map *mq = &qos_info->mq[itm->mq_idx];
++	bool enable;
+ 
+-	/* In SA mode default mq is not associated with any bearer */
+ 	if (dfc_mode == DFC_MODE_SA && itm->mq_idx == DEFAULT_MQ_NUM)
+ 		return;
+ 
+-	mq = &qos_info->mq[itm->mq_idx];
+-	if (!mq->bearer) {
+-		mq->bearer = bearer;
+-		mq->is_ll_ch = bearer->ch_switch.current_ch;
+-		mq->drop_on_remove = false;
+-		smp_mb();
++	if (mq->bearer)
++		return;
+ 
+-		if (dfc_mode == DFC_MODE_SA) {
+-			bearer->mq_idx = itm->mq_idx;
+-			bearer->ack_mq_idx = itm->mq_idx + ACK_MQ_OFFSET;
+-		} else {
+-			bearer->mq_idx = itm->mq_idx;
+-		}
++	mq->bearer = bearer;
++	mq->is_ll_ch = bearer->ch_switch.current_ch;
++	mq->drop_on_remove = false;
++	smp_mb();
+ 
+-		/* Always enable flow for the newly associated bearer */
+-		if (!bearer->grant_size) {
+-			bearer->grant_size = DEFAULT_GRANT;
+-			bearer->grant_thresh =
+-				qmi_rmnet_grant_per(DEFAULT_GRANT);
+-		}
+-		qmi_rmnet_flow_control(dev, itm->mq_idx, 1);
+-		if (dfc_mode == DFC_MODE_SA)
+-			qmi_rmnet_flow_control(dev, bearer->ack_mq_idx, 1);
++	bearer->mq_idx = itm->mq_idx;
++	/* Preserve the current grant and timers on a queue move. */
++	if (activate && !bearer->grant_size) {
++		bearer->grant_size = DEFAULT_GRANT;
++		bearer->grant_thresh = qmi_rmnet_grant_per(DEFAULT_GRANT);
+ 	}
++	enable = !!bearer->grant_size;
++	if (dfc_mode == DFC_MODE_SA) {
++		bearer->ack_mq_idx = itm->mq_idx + ACK_MQ_OFFSET;
++		qmi_rmnet_flow_control(dev, bearer->ack_mq_idx,
++				       enable || bearer->tcp_bidir);
++	}
++	qmi_rmnet_flow_control(dev, itm->mq_idx, enable);
++}
++
++static int __qmi_rmnet_move_flow(struct net_device *dev, struct qos_info *qos,
++				 struct rmnet_flow_map *itm, u32 idx)
++{
++	__qmi_rmnet_unbind_mq(dev, qos, itm, true);
++	itm->mq_idx = idx;
++	__qmi_rmnet_update_mq(dev, qos, itm->bearer, itm, false);
++	return 0;
+ }
+ 
+ static int __qmi_rmnet_rebind_flow(struct net_device *dev,
+@@ -467,11 +504,11 @@ static int __qmi_rmnet_rebind_flow(struct net_device *dev,
+ 	if (!bearer)
+ 		return -ENOMEM;
+ 
+-	__qmi_rmnet_bearer_put(dev, qos_info, itm->bearer, false);
++	__qmi_rmnet_bearer_put(dev, qos_info, itm, false);
+ 	qmi_rmnet_update_flow_map(itm, new_map);
+ 	itm->bearer = bearer;
+ 
+-	__qmi_rmnet_update_mq(dev, qos_info, bearer, itm);
++	__qmi_rmnet_update_mq(dev, qos_info, bearer, itm, bearer->flow_ref == 1);
+ 
+ 	return 0;
+ }
+@@ -482,7 +519,6 @@ static int qmi_rmnet_add_flow(struct net_device *dev, struct tcmsg *tcm,
+ 	struct qos_info *qos_info = (struct qos_info *)rmnet_get_qos_pt(dev);
+ 	struct rmnet_flow_map new_map, *itm;
+ 	struct rmnet_bearer_map *bearer;
+-	struct tcmsg tmp_tcm;
+ 	int rc = 0;
+ 
+ 	if (!qos_info || !tcm || tcm->tcm_handle >= MAX_MQ_NUM)
+@@ -502,24 +538,28 @@ static int qmi_rmnet_add_flow(struct net_device *dev, struct tcmsg *tcm,
+ 	trace_dfc_flow_info(dev->name, new_map.bearer_id, new_map.flow_id,
+ 			    new_map.ip_type, new_map.mq_idx, 1);
+ 
+-again:
+ 	spin_lock_bh(&qos_info->qos_lock);
+ 
+ 	itm = qmi_rmnet_get_flow_map(qos_info, new_map.flow_id,
+ 				     new_map.ip_type);
++	/* A rebind may reuse its old queue only if it owns it alone. */
++	bearer = qos_info->mq[new_map.mq_idx].bearer;
++	if (bearer && bearer->bearer_id != new_map.bearer_id &&
++	    (!itm || itm->bearer != bearer || itm->mq_idx != new_map.mq_idx ||
++	     __qmi_rmnet_shared_mq(qos_info, itm))) {
++		rc = -EBUSY;
++		goto done;
++	}
++
+ 	if (itm) {
+ 		if (itm->bearer_id != new_map.bearer_id) {
+ 			rc = __qmi_rmnet_rebind_flow(
+ 				dev, qos_info, itm, &new_map);
+ 			goto done;
+ 		} else if (itm->mq_idx != new_map.mq_idx) {
+-			tmp_tcm.tcm__pad1 = itm->bearer_id;
+-			tmp_tcm.tcm_parent = itm->flow_id;
+-			tmp_tcm.tcm_ifindex = itm->ip_type;
+-			tmp_tcm.tcm_handle = itm->mq_idx;
+-			spin_unlock_bh(&qos_info->qos_lock);
+-			qmi_rmnet_del_flow(dev, &tmp_tcm, qmi);
+-			goto again;
++			rc = __qmi_rmnet_move_flow(dev, qos_info, itm,
++						   new_map.mq_idx);
++			goto done;
+ 		} else {
+ 			goto done;
+ 		}
+@@ -545,7 +585,7 @@ again:
+ 	itm->bearer = bearer;
+ 	list_add(&itm->list, &qos_info->flow_head);
+ 
+-	__qmi_rmnet_update_mq(dev, qos_info, bearer, itm);
++	__qmi_rmnet_update_mq(dev, qos_info, bearer, itm, bearer->flow_ref == 1);
+ 
+ done:
+ 	spin_unlock_bh(&qos_info->qos_lock);
+@@ -584,7 +624,7 @@ qmi_rmnet_del_flow(struct net_device *dev, struct tcmsg *tcm,
+ 				    new_map.flow_id, new_map.ip_type,
+ 				    itm->mq_idx, 0);
+ 
+-		__qmi_rmnet_bearer_put(dev, qos_info, itm->bearer, true);
++		__qmi_rmnet_bearer_put(dev, qos_info, itm, true);
+ 
+ 		/* Remove from flow map */
+ 		list_del(&itm->list);
+@@ -792,13 +832,13 @@ int qmi_rmnet_change_link(struct net_device *dev, void *port, void *tcm_pt,
+ 		    !qmi_rmnet_has_dfc_client(qmi))
+ 			return rc;
+ 
+-		qmi_rmnet_add_flow(dev, tcm, qmi);
++		rc = qmi_rmnet_add_flow(dev, tcm, qmi);
+ 		break;
+ 	case NLMSG_FLOW_DEACTIVATE:
+ 		if (!qmi || !DFC_SUPPORTED_MODE(dfc_mode))
+ 			return rc;
+ 
+-		qmi_rmnet_del_flow(dev, tcm, qmi);
++		rc = qmi_rmnet_del_flow(dev, tcm, qmi);
+ 		break;
+ 	case NLMSG_CLIENT_SETUP:
+ 		dfc_mode = FLAG_TO_MODE(tcm->tcm_ifindex);
+@@ -1118,8 +1158,8 @@ static int qmi_rmnet_get_queue_sa(struct qos_info *qos, struct sk_buff *skb)
+ 		goto done;
+ 
+ 	/* Put the packet in the assigned mq except TCP ack */
+-	if (likely(itm->bearer) && qmi_rmnet_is_tcp_ack(skb))
+-		txq = itm->bearer->ack_mq_idx;
++	if (itm->mq_idx != DEFAULT_MQ_NUM && qmi_rmnet_is_tcp_ack(skb))
++		txq = itm->mq_idx + ACK_MQ_OFFSET;
+ 	else
+ 		txq = itm->mq_idx;
+ 
+diff --git a/core/rmnet_ll_qmap.c b/core/rmnet_ll_qmap.c
+index bcd80d83..f3bbb6c9 100644
+--- a/core/rmnet_ll_qmap.c
++++ b/core/rmnet_ll_qmap.c
+@@ -181,6 +181,7 @@ static void ll_qmap_maybe_set_ch(struct qos_info *qos,
+ 				 struct rmnet_bearer_map *bearer, u8 status)
+ {
+ 	u8 ch;
++	int i;
+ 
+ 	if (status == SWITCH_STATUS_DEFAULT)
+ 		ch = RMNET_CH_DEFAULT;
+@@ -190,8 +191,10 @@ static void ll_qmap_maybe_set_ch(struct qos_info *qos,
+ 		return;
+ 
+ 	bearer->ch_switch.current_ch = ch;
+-	if (bearer->mq_idx < MAX_MQ_NUM)
+-		qos->mq[bearer->mq_idx].is_ll_ch = ch;
++	for (i = 0; i < MAX_MQ_NUM; i++) {
++		if (qos->mq[i].bearer == bearer)
++			qos->mq[i].is_ll_ch = ch;
++	}
+ }
+ 
+ static void ll_switch_complete(struct rmnet_bearer_map *bearer, u8 status)

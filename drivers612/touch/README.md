@@ -8,8 +8,9 @@ the phone.
 | Path | What |
 |---|---|
 | `src/` | The ported sources + `Kbuild`. Builds 8 modules (below). |
-| `orig/` | Untouched copy of the same files from the phone's 5.4 kernel (`drivers/input/sec_input` and `stm/`). `diff -ru orig src` is the complete change record. |
-| `port-5.4-to-6.12.patch` | That diff, sources only (8 files, 547 lines). Regenerate after any source change. |
+| `orig/` | Untouched copy of the same files from the phone's 5.4 kernel (`drivers/input/sec_input` and `stm/`). |
+| `port-5.4-to-6.12.patch` | Changes to the files in `orig/`. Keep `src/Kbuild` and `src/include/` separately. |
+| `check-input-ports.sh` | Reapply touch and fingerprint patches in a temporary directory and compare the results with both source trees. Run after any source change. |
 | `build.sh` | Compile check against `bsp612/out/lahaina` (read-only). `VBUS=1 ./build.sh` also hooks the charger notifier of `drivers612/power`. |
 | `a52sxq-touch.dtsi` | Touch node, pins, rail, `ss_touch`, hall alternative; keys check in a comment. Applies on `bsp612/out/dist/dtb/yupik.dtb` (tested with `fdtoverlay`; the merged node equals the phone's value for value). |
 | `touch-test.sh` | First on-device test for the busybox ramdisk. |

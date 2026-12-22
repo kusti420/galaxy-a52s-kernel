@@ -14,6 +14,9 @@
  */
 #include <linux/init.h>
 #include <linux/module.h>
+#include <linux/mount.h>
+#include <linux/namei.h>
+#include <linux/security.h>
 #include "adsp.h"
 #ifdef CONFIG_SEC_VIB_NOTIFIER
 #include <linux/vibrator/sec_vibrator_notifier.h>
@@ -54,14 +57,8 @@ struct accel_motor_data *pdata_motor;
 #endif
 
 struct accel_data {
-	struct work_struct work_accel;
-	struct workqueue_struct *accel_wq;
-	struct adsp_data *dev_data;
-	bool is_complete_cal;
 	bool lpf_onoff;
 	bool st_complete;
-	int32_t raw_data[ACCEL_RAW_DATA_CNT];
-	int32_t avg_data[ACCEL_RAW_DATA_CNT];
 };
 
 static struct accel_data *pdata;
@@ -82,6 +79,49 @@ static ssize_t sensor_type_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
 	return snprintf(buf, PAGE_SIZE, "%s\n", "ADSP");
+}
+
+/* Only the exclusive creator may discard an incomplete first write.
+ * Resolve the name under the parent lock, never unlink a replacement.
+ */
+static int discard_new_accel_cal(struct file *file)
+{
+	const char *name = strrchr(ACCEL_FACTORY_CAL_PATH, '/') + 1;
+	struct path parent;
+	struct dentry *entry;
+	struct inode *dir;
+	int ret;
+
+	ret = kern_path("/efs/FactoryApp", LOOKUP_DIRECTORY, &parent);
+	if (ret)
+		return ret;
+	ret = -ESTALE;
+	if (parent.mnt != file->f_path.mnt)
+		goto put;
+	ret = mnt_want_write(parent.mnt);
+	if (ret)
+		goto put;
+	dir = d_inode(parent.dentry);
+	inode_lock_nested(dir, I_MUTEX_PARENT);
+	entry = lookup_one_len(name, parent.dentry, strlen(name));
+	if (IS_ERR(entry)) {
+		ret = PTR_ERR(entry);
+	} else {
+		ret = -ESTALE;
+		if (entry == file->f_path.dentry &&
+		    atomic_read(&file_inode(file)->i_writecount) == 1 &&
+		    i_size_read(file_inode(file)) < ACCEL_RAW_DATA_CNT * sizeof(int32_t)) {
+			ret = security_path_unlink(&parent, entry);
+			if (!ret)
+				ret = vfs_unlink(file_mnt_idmap(file), dir, entry, NULL);
+		}
+		dput(entry);
+	}
+	inode_unlock(dir);
+	mnt_drop_write(parent.mnt);
+put:
+	path_put(&parent);
+	return ret;
 }
 
 int get_accel_cal_data(int32_t *cal_data)
@@ -121,16 +161,21 @@ int get_accel_cal_data(int32_t *cal_data)
 
 int set_accel_cal_data(int32_t *cal_data, bool first_booting)
 {
+	/* Factory init and sysfs reset use different outer locks. */
+	static DEFINE_MUTEX(cal_write_lock);
 	struct file *factory_cal_filp = NULL;
 	mm_segment_t old_fs;
 	int flag, ret = 0;
 	umode_t mode = 0;
+	int32_t saved[ACCEL_RAW_DATA_CNT];
+	bool have_saved = false;
 
+	mutex_lock(&cal_write_lock);
 	old_fs = get_fs();
 	set_fs(KERNEL_DS);
 
 	if (first_booting) {
-		flag = O_TRUNC | O_RDWR | O_CREAT;
+		flag = O_EXCL | O_RDWR | O_CREAT;
 		mode = 0600;
 	} else {
 		flag = O_RDWR;
@@ -140,23 +185,61 @@ int set_accel_cal_data(int32_t *cal_data, bool first_booting)
 	factory_cal_filp = filp_open(ACCEL_FACTORY_CAL_PATH, flag, mode);
 
 	if (IS_ERR(factory_cal_filp)) {
-		set_fs(old_fs);
 		ret = PTR_ERR(factory_cal_filp);
 		pr_err("[FACTORY] %s: open fail accel_factory_cal:%d\n",
 			__func__, ret);
-		return ret;
+		goto out;
 	}
 
-	ret = vfs_write(factory_cal_filp, (char *)cal_data,
-		ACCEL_RAW_DATA_CNT * sizeof(int32_t), &factory_cal_filp->f_pos);
+	/* A short write can replace just one axis of a valid record. */
+	if (!first_booting) {
+		ret = vfs_read(factory_cal_filp, (char *)saved, sizeof(saved),
+			       &factory_cal_filp->f_pos);
+		if (ret < 0)
+			goto close;
+		have_saved = ret == sizeof(saved);
+		/* Permit explicit reset to repair a genuinely truncated file. */
+		if (!have_saved && i_size_read(file_inode(factory_cal_filp)) >= sizeof(saved)) {
+			ret = -EIO;
+			goto close;
+		}
+		factory_cal_filp->f_pos = 0;
+	}
+
+	ret = vfs_write(factory_cal_filp, (char *)cal_data, sizeof(saved),
+			&factory_cal_filp->f_pos);
+	if (first_booting && ret != sizeof(saved)) {
+		int err = discard_new_accel_cal(factory_cal_filp);
+
+		if (err)
+			pr_err("[FACTORY] %s: incomplete calibration cleanup failed:%d\n",
+			       __func__, err);
+	}
+	if (ret <= 0) {
+		if (!ret)
+			ret = -EIO;
+		goto close;
+	}
+	if (ret == sizeof(saved))
+		ret = adsp_unicast(cal_data, sizeof(saved), MSG_ACCEL, 0,
+				   MSG_TYPE_SET_CAL_DATA);
+	else
+		ret = -EIO;
+
+	if (ret < 0 && have_saved) {
+		factory_cal_filp->f_pos = 0;
+		if (vfs_write(factory_cal_filp, (char *)saved, sizeof(saved),
+			      &factory_cal_filp->f_pos) != sizeof(saved))
+			pr_err("[FACTORY] %s: calibration rollback failed\n", __func__);
+	}
+close:
 	if (ret < 0)
-		pr_err("[FACTORY] %s: fd write %d\n", __func__, ret);
-
+		pr_err("[FACTORY] %s: calibration I/O returned %d\n", __func__, ret);
 	filp_close(factory_cal_filp, current->files);
+out:
 	set_fs(old_fs);
+	mutex_unlock(&cal_write_lock);
 
-	adsp_unicast(pdata->avg_data, sizeof(pdata->avg_data),
-		MSG_ACCEL, 0, MSG_TYPE_SET_CAL_DATA);
 	return ret;
 }
 
@@ -165,7 +248,7 @@ static ssize_t accel_calibration_show(struct device *dev,
 {
 	int32_t cal_data[ACCEL_RAW_DATA_CNT] = {0, };
 
-	if (get_accel_cal_data(cal_data) > 0) {
+	if (get_accel_cal_data(cal_data) == sizeof(cal_data)) {
 		pr_info("[FACTORY] %s:  %d, %d, %d\n", __func__,
 			cal_data[0], cal_data[1], cal_data[2]);
 		if (cal_data[0] == 0 && cal_data[1] == 0 && cal_data[2] == 0)
@@ -184,65 +267,59 @@ static ssize_t accel_calibration_store(struct device *dev,
 	struct device_attribute *attr, const char *buf, size_t size)
 {
 	struct adsp_data *data = dev_get_drvdata(dev);
+	int32_t previous[ACCEL_RAW_DATA_CNT];
+	int32_t avg[ACCEL_RAW_DATA_CNT] = {0, };
+	int32_t raw[ACCEL_RAW_DATA_CNT];
+	bool reset = sysfs_streq(buf, "0");
+	int i, axis, ret;
 
-	pdata->dev_data = data;
-	if (sysfs_streq(buf, "0")) {
-		mutex_lock(&data->accel_factory_mutex);
-		memset(pdata->avg_data, 0, sizeof(pdata->avg_data));
-		set_accel_cal_data(pdata->avg_data, false);
-		mutex_unlock(&data->accel_factory_mutex);
-	} else {
-		pdata->is_complete_cal = false;
-		queue_work(pdata->accel_wq, &pdata->work_accel);
-		while (pdata->is_complete_cal == false) {
-			pr_info("[FACTORY] %s: In factory cal\n", __func__);
-			msleep(20);
-		}
-		mutex_lock(&data->accel_factory_mutex);
-		set_accel_cal_data(pdata->avg_data, false);
-		mutex_unlock(&data->accel_factory_mutex);
+	/* Serialize the entire bias change, including commit or restoration. */
+	mutex_lock(&data->accel_factory_mutex);
+	if (reset)
+		goto commit;
+
+	ret = get_accel_cal_data(previous);
+	if (ret != sizeof(previous)) {
+		if (ret >= 0)
+			ret = -EIO;
+		goto out;
 	}
 
-	return size;
-}
-
-static void accel_work_func(struct work_struct *work)
-{
-	struct accel_data *data = container_of((struct work_struct *)work,
-		struct accel_data, work_accel);
-	int i;
-
-	mutex_lock(&data->dev_data->accel_factory_mutex);
-	memset(pdata->avg_data, 0, sizeof(pdata->avg_data));
-	adsp_unicast(pdata->avg_data, sizeof(pdata->avg_data),
-		MSG_ACCEL, 0, MSG_TYPE_SET_CAL_DATA);
+	ret = adsp_unicast(avg, sizeof(avg), MSG_ACCEL, 0, MSG_TYPE_SET_CAL_DATA);
+	if (ret)
+		goto out;
 	msleep(30); /* for init of bias */
 	for (i = 0; i < ACCEL_FACTORY_CAL_CNT; i++) {
 		msleep(20);
-		get_accel_raw_data(pdata->raw_data);
-		pdata->avg_data[0] += pdata->raw_data[0];
-		pdata->avg_data[1] += pdata->raw_data[1];
-		pdata->avg_data[2] += pdata->raw_data[2];
-		pr_info("[FACTORY] %s:  %d, %d, %d\n", __func__,
-			pdata->raw_data[0], pdata->raw_data[1],
-			pdata->raw_data[2]);
+		if (get_accel_raw_data(raw)) {
+			ret = -ETIMEDOUT;
+			goto restore;
+		}
+		for (axis = 0; axis < ACCEL_RAW_DATA_CNT; axis++)
+			avg[axis] += raw[axis];
 	}
 
-	for (i = 0; i < ACCEL_RAW_DATA_CNT; i++) {
-		pdata->avg_data[i] /= ACCEL_FACTORY_CAL_CNT;
-		pr_info("[FACTORY] %s: avg : %d\n",
-			__func__, pdata->avg_data[i]);
-	}
+	for (axis = 0; axis < ACCEL_RAW_DATA_CNT; axis++)
+		avg[axis] /= ACCEL_FACTORY_CAL_CNT;
 
-	if (pdata->avg_data[2] > 0)
-		pdata->avg_data[2] -= MAX_ACCEL_1G;
-	else if (pdata->avg_data[2] < 0)
-		pdata->avg_data[2] += MAX_ACCEL_1G;
+	if (avg[2] > 0)
+		avg[2] -= MAX_ACCEL_1G;
+	else if (avg[2] < 0)
+		avg[2] += MAX_ACCEL_1G;
 
-	mutex_unlock(&data->dev_data->accel_factory_mutex);
-	pdata->is_complete_cal = true;
-
-	return;
+commit:
+	ret = set_accel_cal_data(avg, false);
+	if (ret >= 0 || reset)
+		goto out;
+restore:
+	if (adsp_unicast(previous, sizeof(previous), MSG_ACCEL, 0,
+			 MSG_TYPE_SET_CAL_DATA))
+		pr_err("[FACTORY] %s: failed to restore bias\n", __func__);
+out:
+	mutex_unlock(&data->accel_factory_mutex);
+	if (ret < 0)
+		return ret;
+	return size;
 }
 
 static ssize_t accel_selftest_show(struct device *dev,
@@ -657,6 +734,12 @@ void accel_factory_init_work(void)
 		pr_info("[FACTORY] %s : already exist\n", __func__);
 		ret = vfs_read(cal_filp, (char *)zero_data,
 			ACCEL_RAW_DATA_CNT * sizeof(int32_t), &cal_filp->f_pos);
+		if (ret >= 0 && ret != sizeof(zero_data)) {
+			pr_err("[FACTORY] %s: incomplete calibration %d\n", __func__, ret);
+			filp_close(cal_filp, current->files);
+			set_fs(old_fs);
+			return;
+		}
 		if (ret < 0) {
 			pr_err("[FACTORY] %s: fd read fail:%d\n", __func__, ret);
 			zero_data[0] = zero_data[1] = zero_data[2] = 0;
@@ -732,42 +815,53 @@ static void a52_motor_unbind(void)
 
 static int __init lsm6dso_accel_factory_init(void)
 {
-	adsp_factory_register(MSG_ACCEL, acc_attrs);
+	int ret = -ENOMEM;
+
+	pdata = kzalloc(sizeof(*pdata), GFP_KERNEL);
+	if (!pdata)
+		return -ENOMEM;
+	pdata->lpf_onoff = true;
+	pdata->st_complete = true;
+
 #ifdef CONFIG_SEC_VIB_NOTIFIER
 	pdata_motor = kzalloc(sizeof(*pdata_motor), GFP_KERNEL);
+	if (!pdata_motor)
+		goto free_accel;
 
-	if (pdata_motor == NULL)
-		return -ENOMEM;
-
-	pdata_motor->motor_nb.notifier_call = ssc_motor_notify,
-	pdata_motor->motor_nb.priority = 1,
-	/* a52sxq 6.12: registered by a52_motor_bind_work once sec_vibrator.ko is there (below) */
-
+	pdata_motor->motor_nb.notifier_call = ssc_motor_notify;
+	pdata_motor->motor_nb.priority = 1;
 	hrtimer_init(&pdata_motor->motor_stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	pdata_motor->motor_stop_timer.function = motor_stop_timer_func;
 	pdata_motor->slpi_motor_wq =
 		create_singlethread_workqueue("slpi_motor_wq");
-
-	if (pdata_motor->slpi_motor_wq == NULL) {
-		pr_err("[FACTORY]: %s - could not create motor wq\n", __func__);
-		kfree(pdata_motor);
-		return -ENOMEM;
-	}
+	if (!pdata_motor->slpi_motor_wq)
+		goto free_motor;
 
 	INIT_WORK(&pdata_motor->work_slpi_motor, slpi_motor_work_func);
-
 	atomic_set(&pdata_motor->motor_state, MOTOR_OFF);
+#endif
+
+	/* Sysfs callbacks can run as soon as the attributes are published. */
+	ret = adsp_factory_register(MSG_ACCEL, acc_attrs);
+	if (ret)
+		goto registration_failed;
+#ifdef CONFIG_SEC_VIB_NOTIFIER
 	schedule_delayed_work(&a52_motor_bind_work, msecs_to_jiffies(A52_MOTOR_BIND_MS));
 #endif
-	pdata = kzalloc(sizeof(*pdata), GFP_KERNEL);
-	pdata->accel_wq = create_singlethread_workqueue("accel_wq");
-	INIT_WORK(&pdata->work_accel, accel_work_func);
-
-	pdata->lpf_onoff = true;
-	pdata->st_complete = true;
 	pr_info("[FACTORY] %s\n", __func__);
-
 	return 0;
+
+registration_failed:
+#ifdef CONFIG_SEC_VIB_NOTIFIER
+	destroy_workqueue(pdata_motor->slpi_motor_wq);
+free_motor:
+	kfree(pdata_motor);
+	pdata_motor = NULL;
+free_accel:
+#endif
+	kfree(pdata);
+	pdata = NULL;
+	return ret;
 }
 
 static void __exit lsm6dso_accel_factory_exit(void)

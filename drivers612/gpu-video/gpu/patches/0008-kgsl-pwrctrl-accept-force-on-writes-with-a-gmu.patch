@@ -1,7 +1,7 @@
-diff --git a/drivers612/gpu-video/gpu/src/kgsl_pwrctrl.c b/drivers612/gpu-video/gpu/src/kgsl_pwrctrl.c
+diff --git a/kgsl_pwrctrl.c b/kgsl_pwrctrl.c
 index 3d68a35..3b50ced 100644
---- a/drivers612/gpu-video/gpu/src/kgsl_pwrctrl.c
-+++ b/drivers612/gpu-video/gpu/src/kgsl_pwrctrl.c
+--- a/kgsl_pwrctrl.c
++++ b/kgsl_pwrctrl.c
 @@ -745,13 +745,18 @@ static ssize_t __force_on_store(struct device *dev,
  	struct kgsl_device *device = dev_get_drvdata(dev);
  	int ret;

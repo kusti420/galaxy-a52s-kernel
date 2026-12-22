@@ -1,0 +1,18 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index bbaea054..0885489f 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -665,7 +665,12 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
+ 		mutex_lock(&ipa3_ind_tx_lock);
+ 	mutex_lock(&ipa3_peer_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+-	if (!ipa3_qmi_ctx || (filter && !ipa3_qmi_indication_fin) ||
++	/* Stop closes INIT and filter admission, including zero-rule
++	 * cleanup. Do not block unrelated Q6 teardown traffic or wait
++	 * for an admitted send under the shutdown lock.
++	 */
++	if (!ipa3_qmi_ctx ||
++	    (filter && (workqueues_stopped || !ipa3_qmi_indication_fin)) ||
+ 	    ipa3_qmi_ctx->server_sq.sq_family != AF_QIPCRTR ||
+ 	    (req_desc->msg_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01 &&
+ 	     (workqueues_stopped || ipa3_connect_seq != ipa3_server_seq))) {

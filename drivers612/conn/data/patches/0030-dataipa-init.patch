@@ -1,0 +1,102 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index 8e9fa6d7..e5c31f58 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -46,6 +46,10 @@ static bool workqueues_stopped;
+ static bool ipa3_modem_init_cmplt;
+ static bool first_time_handshake;
+ static bool send_qmi_init_q6;
++/* Only the single-threaded Q6 client worker sets this. Service init
++ * rearms it after the previous generation has drained.
++ */
++static bool ipa3_init_unconfirmed;
+ static bool nat_move_qmi_disabled;
+ struct mutex ipa3_qmi_lock;
+ struct ipa_msg_desc {
+@@ -534,7 +538,8 @@ static int ipa3_check_qmi_response(int rc,
+ 		return rc;
+ 	}
+ 	if (result != IPA_QMI_RESULT_SUCCESS_V01 &&
+-	    ipa3_rmnet_ctx.ipa_rmnet_ssr) {
++	    (ipa3_rmnet_ctx.ipa_rmnet_ssr ||
++	     req_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01)) {
+ 		IPAWANERR(
+ 		"Got bad response %d from request id %d (error %d)\n",
+ 		req_id, result, error);
+@@ -584,6 +589,8 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
+ 		return ret;
+ 	}
+ 
++	if (req_desc->msg_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01)
++		ipa3_init_unconfirmed = true;
+ 	ret = qmi_txn_wait(&txn, msecs_to_jiffies(timeout_ms));
+ 	mutex_unlock(&ipa3_qmi_lock);
+ 	return ret;
+@@ -779,6 +786,8 @@ static int ipa3_qmi_init_modem_send_sync_msg(void)
+ 	resp_desc.msg_id = QMI_IPA_INIT_MODEM_DRIVER_RESP_V01;
+ 	resp_desc.ei_array = ipa3_init_modem_driver_resp_msg_data_v01_ei;
+ 
++	/* A missing mandatory result TLV must not look like success. */
++	resp.resp.result = IPA_QMI_RESULT_FAILURE_V01;
+ 	pr_info("Sending QMI_IPA_INIT_MODEM_DRIVER_REQ_V01\n");
+ 	if (unlikely(!ipa_q6_clnt))
+ 		return -ETIMEDOUT;
+@@ -2084,7 +2093,7 @@ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ 		return;
+ 	}
+ 
+-	if (!send_qmi_init_q6)
++	if (!send_qmi_init_q6 || ipa3_init_unconfirmed)
+ 		return;
+ 
+ 	IPAWANDBG("Q6 QMI service available now\n");
+@@ -2099,32 +2108,17 @@ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ 	IPAWANDBG("send ipa3_qmi_init_modem_send_sync_msg to modem\n");
+ 	rc = ipa3_qmi_init_modem_send_sync_msg();
+ 	IPAWANDBG("send ipa3_qmi_init_modem_send_sync_msg to modem rc:%d\n", rc);
+-	if ((rc == -ENETRESET) || (rc == -ENODEV) || (rc == -ECONNRESET) ||
+-		(rc == -EIO) ||  ((rc != 0) && (atomic_read(&ipa3_ctx->is_ssr)))) {
+-		IPAWANERR(
+-		"ipa3_qmi_init_modem_send_sync_msg failed due to SSR!\n");
+-		/* Cleanup when ipa3_wwan_remove is called */
+-		mutex_lock(&ipa3_qmi_lock);
+-		if (ipa_q6_clnt != NULL) {
+-			qmi_handle_release(ipa_q6_clnt);
+-			vfree(ipa_q6_clnt);
+-			ipa_q6_clnt = NULL;
+-		}
+-		mutex_unlock(&ipa3_qmi_lock);
+-		IPAWANERR("Exit from service arrive fun\n");
+-		return;
+-	}
+-
+-	if (rc != 0) {
+-		IPAWANERR("ipa3_qmi_init_modem_send_sync_msg failed\n");
+-		/*
+-		 * Hardware not responding.
+-		 * This is a very unexpected scenario
+-		 * which requires a kernel panic in
+-		 * order to force dumps for QMI/Q6 side analysis.
++	if (rc) {
++		/* A timeout can follow successful delivery. A duplicate
++		 * NEW_SERVER alone does not make replay safe. Keep lookup
++		 * and queue ownership with service_exit, including on SSR.
+ 		 */
+-		BUG();
++		IPAWANERR("Q6 INIT failed rc=%d ssr=%d submitted=%d\n",
++			   rc, atomic_read(&ipa3_ctx->is_ssr),
++			   ipa3_init_unconfirmed);
++		return;
+ 	}
++	ipa3_init_unconfirmed = false;
+ 	ipa3_qmi_modem_init_fin = true;
+ 
+ 	/* got modem_init_cmplt_req already, load uc-related register */
+@@ -2488,6 +2482,7 @@ static DECLARE_WORK(ipa3_qmi_service_init_work, ipa3_qmi_service_init_worker);
+ int ipa3_qmi_service_init(uint32_t wan_platform_type)
+ {
+ 	ipa_wan_platform = wan_platform_type;
++	ipa3_init_unconfirmed = false;
+ 	ipa3_qmi_modem_init_fin = false;
+ 	ipa3_qmi_indication_fin = false;
+ 	ipa3_modem_init_cmplt = false;

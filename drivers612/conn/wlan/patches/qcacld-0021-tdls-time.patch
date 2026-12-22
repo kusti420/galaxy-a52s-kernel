@@ -1,0 +1,21 @@
+--- a/core/wma/src/wma_data.c
++++ b/core/wma/src/wma_data.c
+@@ -2444,5 +2444,5 @@
+ 		struct ieee80211_frame *wh =
+ 			(struct ieee80211_frame *)qdf_nbuf_data(skb);
+-		unsigned long curr_timestamp = qdf_mc_timer_get_system_ticks();
++		unsigned long curr_timestamp = qdf_system_ticks();
+ 
+ 		/*
+@@ -2458,7 +2458,8 @@
+ 				 * fw then allow Tx of this data frame
+ 				 */
+-				if (curr_timestamp >=
+-				    wma_handle->last_umac_data_ota_timestamp +
+-				    200) {
++				/* Subtract native ticks before converting the timeout. */
++				if (curr_timestamp -
++				    wma_handle->last_umac_data_ota_timestamp >=
++				    qdf_system_msecs_to_ticks(2000)) {
+ 					wma_err("No Tx Ack for last data frame for more than 2 secs, allow Tx of current data frame");
+ 				} else {

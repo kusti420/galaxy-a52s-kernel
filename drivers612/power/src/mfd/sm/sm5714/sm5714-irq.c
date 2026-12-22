@@ -252,7 +252,9 @@ static irqreturn_t sm5714_irq_thread(int irq, void *data)
 		sm5714->irq_masks_cur[FG_INT] |= (1 << 7);
 		sm5714_write_word(sm5714->fuelgauge, sm5714_mask_reg[FG_INT], sm5714->irq_masks_cur[FG_INT]);
 
-		irq_reg[FG_INT] = (u8)(sm5714_read_word(sm5714->fuelgauge, SM5714_FG_REG_INTFG) & 0x00FF);
+		ret = sm5714_read_word(sm5714->fuelgauge, SM5714_FG_REG_INTFG);
+		if (ret >= 0)
+			irq_reg[FG_INT] = ret & 0xff;
 
 		/* FG_INT Un-Lock */
 		sm5714->irq_masks_cur[FG_INT] &= ~(1 << 7);

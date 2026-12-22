@@ -1,0 +1,131 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa.c b/drivers/platform/msm/ipa/ipa_v3/ipa.c
+index 864967e1..8ba4fe7a 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa.c
+@@ -9715,6 +9715,54 @@ static struct notifier_block qcom_va_md_ipa_notif_blk = {
+ 	.notifier_call = qcom_va_md_ipa_notif_handler,
+ 	.priority = INT_MAX,
+ };
++
++static bool ipa3_va_md_registered;
++
++/* Publish only after the last fallible step of the main bus probe. */
++static void ipa3_va_md_register(void)
++{
++	int ret;
++
++	if (ipa3_va_md_registered)
++		return;
++
++	ret = qcom_va_md_register("ipa_mini", &qcom_va_md_ipa_notif_blk);
++	if (ret)
++		IPAERR_BOOTUP("ipa mini registration failed = %d\n", ret);
++	else
++		ipa3_va_md_registered = true;
++}
++
++static void ipa3_va_md_free_entries(void)
++{
++	struct ipa_minidump_data *item, *next;
++
++	/* A failed re-probe must not tear down a published dump list. */
++	if (ipa3_va_md_registered)
++		return;
++
++	list_for_each_entry_safe(item, next, &ipa3_ctx->minidump_list_head, entry) {
++		list_del(&item->entry);
++		kfree(item);
++	}
++}
++
++static void __exit ipa3_va_md_exit(void)
++{
++	int ret;
++
++	if (ipa3_va_md_registered) {
++		ret = qcom_va_md_unregister("ipa_mini", &qcom_va_md_ipa_notif_blk);
++		if (ret)
++			pr_err("ipa mini unregister failed = %d\n", ret);
++		ipa3_va_md_registered = false;
++	}
++	ipa3_va_md_free_entries();
++}
++#else
++static inline void ipa3_va_md_register(void) {}
++static inline void ipa3_va_md_free_entries(void) {}
++static inline void ipa3_va_md_exit(void) {}
+ #endif
+ 
+ static u32 get_ipa_gen_rx_cmn_page_pool_size(u32 rx_cmn_page_pool_size)
+@@ -10145,8 +10193,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
+ 		}
+ 	}
+ 
+-	INIT_LIST_HEAD(&ipa3_ctx->minidump_list_head);
+-
+ 	/*
+ 	 * Setup access for register collection/dump on crash
+ 	 */
+@@ -10479,15 +10525,6 @@ static int ipa3_pre_init(const struct ipa3_plat_drv_res *resource_p,
+ 	ipa3_ctx->is_modem_up = false;
+ 	ipa3_ctx->mhi_ctrl_state = IPA_MHI_CTRL_NOT_SETUP;
+ 
+-#if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
+-	result = qcom_va_md_register("ipa_mini", &qcom_va_md_ipa_notif_blk);
+-
+-	if(result)
+-		IPAERR_BOOTUP("ipa mini qcom_va_md_register failed = %d\n", result);
+-	else
+-		IPADBG_BOOTUP("ipa mini qcom_va_md_register success\n");
+-#endif
+-
+ 	result = ipa_opt_log_init();
+ 	if (result) {
+ 		IPADBG("Error: OPT LOG init failed\n");
+@@ -10554,6 +10591,7 @@ fail_create_recycle_stats_wq:
+ fail_create_transport_wq:
+ 	destroy_workqueue(ipa3_ctx->power_mgmt_wq);
+ fail_gsi_map:
++	ipa3_va_md_free_entries();
+ 	if (ipa3_ctx->reg_collection_base)
+ 		iounmap(ipa3_ctx->reg_collection_base);
+ 	iounmap(ipa3_ctx->mmio);
+@@ -12763,10 +12801,8 @@ skip_repeat_pre_init:
+ 		return result;
+ 	}
+ 
+-	if (result && result != -EPROBE_DEFER)
+-		IPAERR_BOOTUP("ipa: ipa_plat_drv_probe failed\n");
+-
+-	return result;
++	ipa3_va_md_register();
++	return 0;
+ }
+ 
+ /**
+@@ -13345,7 +13381,8 @@ int ipa3_pci_drv_probe(struct pci_dev *pci_dev, const struct pci_device_id *ent)
+ 		return result;
+ 	}
+ 
+-	return result;
++	ipa3_va_md_register();
++	return 0;
+ }
+ 
+ /*
+@@ -13394,6 +13431,7 @@ static int __init ipa_module_init(void)
+ 		return -ENOMEM;
+ 	mutex_init(&ipa3_ctx->lock);
+ 	INIT_LIST_HEAD(&ipa3_ctx->ipa_ready_cb_list);
++	INIT_LIST_HEAD(&ipa3_ctx->minidump_list_head);
+ 
+ 	if (running_emulation) {
+ 		ret = pci_register_driver(&ipa_pci_driver);
+@@ -13460,6 +13498,7 @@ static void __exit ipa_module_exit(void)
+ 
+ 	ipa3_wwan_cleanup();
+ 	ipa3_drain_ready();
++	ipa3_va_md_exit();
+ 	/* A final post-init in the loader may have registered it again. */
+ 	ipa3_unregister_panic_hdlr();
+ #ifdef CONFIG_IPA_RTP

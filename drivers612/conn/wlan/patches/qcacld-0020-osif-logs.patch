@@ -1,0 +1,515 @@
+--- a/components/nan/dispatcher/src/nan_ucfg_api.c
++++ b/components/nan/dispatcher/src/nan_ucfg_api.c
+@@ -584,6 +584,11 @@
+ 		nan_debug("Wait for NDP END indication");
+ 		err = osif_request_wait_for_response(request);
+-		if (err)
+-			nan_debug("NAN request timed out: %d", err);
++		if (err) {
++			if (err == -ETIMEDOUT) {
++				nan_debug("NAN request timed out: %d", err);
++			} else {
++				nan_debug("Response wait failed: %d", err);
++			}
++		}
+ 		osif_request_put(request);
+ 		psoc_obj->ndp_request_ctx = NULL;
+@@ -908,6 +913,10 @@
+ 		err = osif_request_wait_for_response(request);
+ 		if (err) {
+-			nan_debug("NAN request: %u timed out: %d",
+-				  req_type, err);
++			if (err == -ETIMEDOUT) {
++				nan_debug("NAN request: %u timed out: %d",
++					  req_type, err);
++			} else {
++				nan_debug("Response wait failed: %d", err);
++			}
+ 
+ 			if (req_type == NAN_ENABLE_REQ) {
+@@ -1034,5 +1043,9 @@
+ 	err = osif_request_wait_for_response(request);
+ 	if (err) {
+-		nan_err("Disabling NDP's timed out waiting for confirmation");
++		if (err == -ETIMEDOUT) {
++			nan_err("Disabling NDP's timed out waiting for confirmation");
++		} else {
++			nan_err("Response wait failed: %d", err);
++		}
+ 		status = QDF_STATUS_E_TIMEOUT;
+ 		goto cleanup;
+--- a/components/p2p/core/src/wlan_p2p_off_chan_tx.c
++++ b/components/p2p/core/src/wlan_p2p_off_chan_tx.c
+@@ -2889,6 +2889,10 @@
+ 		err = osif_request_wait_for_response(request);
+ 		if (err) {
+-			p2p_err("random_mac:timeout for set mac fitler %d",
+-				err);
++			if (err == -ETIMEDOUT) {
++				p2p_err("random_mac:timeout for set mac fitler %d",
++					err);
++			} else {
++				p2p_err("Response wait failed: %d", err);
++			}
+ 		} else {
+ 			priv = osif_request_priv(request);
+--- a/core/hdd/src/wlan_hdd_apf.c
++++ b/core/hdd/src/wlan_hdd_apf.c
+@@ -188,5 +188,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("Target response timed out");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("Target response timed out");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -9426,5 +9426,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("SME timed out while retrieving latency level");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("SME timed out while retrieving latency level");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		status = qdf_status_from_os_return(ret);
+ 		goto err;
+@@ -16465,5 +16469,9 @@
+ 	err = osif_request_wait_for_response(request);
+ 	if (err) {
+-		hdd_err("SME timedout while retrieving NUD stats");
++		if (err == -ETIMEDOUT) {
++			hdd_err("SME timedout while retrieving NUD stats");
++		} else {
++			hdd_err("Response wait failed: %d", err);
++		}
+ 		err = -ETIMEDOUT;
+ 		goto exit;
+@@ -17277,5 +17285,9 @@
+ 		retval = osif_request_wait_for_response(request);
+ 		if (retval) {
+-			hdd_err("Target response timed out");
++			if (retval == -ETIMEDOUT) {
++				hdd_err("Target response timed out");
++			} else {
++				hdd_err("Response wait failed: %d", retval);
++			}
+ 		} else {
+ 			priv = osif_request_priv(request);
+--- a/core/hdd/src/wlan_hdd_debugfs_coex.c
++++ b/core/hdd/src/wlan_hdd_debugfs_coex.c
+@@ -167,5 +167,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		qdf_debugfs_printf(file, "Timedout while retrieving MWS coex state");
++		if (rc == -ETIMEDOUT) {
++			qdf_debugfs_printf(file, "Timedout while retrieving MWS coex state");
++		} else {
++			qdf_debugfs_printf(file, "MWS coex wait failed: %d", rc);
++		}
+ 		rc = -ETIMEDOUT;
+ 		goto exit;
+@@ -264,5 +268,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		qdf_debugfs_printf(file, "Timedout while retrieving MWS coex dpwb state");
++		if (rc == -ETIMEDOUT) {
++			qdf_debugfs_printf(file, "Timedout while retrieving MWS coex dpwb state");
++		} else {
++			qdf_debugfs_printf(file, "MWS coex wait failed: %d", rc);
++		}
+ 		rc = -ETIMEDOUT;
+ 		goto exit;
+@@ -364,5 +372,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		qdf_debugfs_printf(file, "Timedout while retrieving MWS coex tdm state");
++		if (rc == -ETIMEDOUT) {
++			qdf_debugfs_printf(file, "Timedout while retrieving MWS coex tdm state");
++		} else {
++			qdf_debugfs_printf(file, "MWS coex wait failed: %d", rc);
++		}
+ 		rc = -ETIMEDOUT;
+ 		goto exit;
+@@ -451,5 +463,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		qdf_debugfs_printf(file, "Timedout while retrieving MWS coex idrx state");
++		if (rc == -ETIMEDOUT) {
++			qdf_debugfs_printf(file, "Timedout while retrieving MWS coex idrx state");
++		} else {
++			qdf_debugfs_printf(file, "MWS coex wait failed: %d", rc);
++		}
+ 		rc = -ETIMEDOUT;
+ 		goto exit;
+@@ -555,5 +571,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		qdf_debugfs_printf(file, "Timedout while retrieving MWS coex antenna sharing state");
++		if (rc == -ETIMEDOUT) {
++			qdf_debugfs_printf(file, "Timedout while retrieving MWS coex antenna sharing state");
++		} else {
++			qdf_debugfs_printf(file, "MWS coex wait failed: %d", rc);
++		}
+ 		rc = -ETIMEDOUT;
+ 		goto exit;
+--- a/core/hdd/src/wlan_hdd_debugfs_roam.c
++++ b/core/hdd/src/wlan_hdd_debugfs_roam.c
+@@ -148,5 +148,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("roam scan stats response time out");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("roam scan stats response time out");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+--- a/core/hdd/src/wlan_hdd_disa.c
++++ b/core/hdd/src/wlan_hdd_disa.c
+@@ -396,5 +396,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("Target response timed out");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("Target response timed out");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+--- a/core/hdd/src/wlan_hdd_fips.c
++++ b/core/hdd/src/wlan_hdd_fips.c
+@@ -227,5 +227,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("Target response timed out");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("Target response timed out");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+--- a/core/hdd/src/wlan_hdd_fw_state.c
++++ b/core/hdd/src/wlan_hdd_fw_state.c
+@@ -165,5 +165,9 @@
+ 		retval = osif_request_wait_for_response(request);
+ 		if (retval) {
+-			hdd_err("Target response timed out");
++			if (retval == -ETIMEDOUT) {
++				hdd_err("Target response timed out");
++			} else {
++				hdd_err("Response wait failed: %d", retval);
++			}
+ 			state = false;
+ 		} else {
+--- a/core/hdd/src/wlan_hdd_hw_capability.c
++++ b/core/hdd/src/wlan_hdd_hw_capability.c
+@@ -179,5 +179,9 @@
+ 		ret = osif_request_wait_for_response(request);
+ 		if (ret) {
+-			hdd_err("SME timed out while retrieving isolation");
++			if (ret == -ETIMEDOUT) {
++				hdd_err("SME timed out while retrieving isolation");
++			} else {
++				hdd_err("Response wait failed: %d", ret);
++			}
+ 			ret = -ETIMEDOUT;
+ 		} else {
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -241,5 +241,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("SME timed out while retrieving tsm statistics");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("SME timed out while retrieving tsm statistics");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+@@ -2236,5 +2240,9 @@
+ 		ret = osif_request_wait_for_response(request);
+ 		if (ret) {
+-			hdd_err("SME timed out while retrieving link status");
++			if (ret == -ETIMEDOUT) {
++				hdd_err("SME timed out while retrieving link status");
++			} else {
++				hdd_err("Response wait failed: %d", ret);
++			}
+ 			/* return a cached value */
+ 		} else {
+@@ -3350,5 +3358,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("SME timed out while retrieving raom channels");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("SME timed out while retrieving raom channels");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+@@ -5866,5 +5878,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("send set antenna mode timed out");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("send set antenna mode timed out");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto request_put;
+ 	}
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -5463,5 +5463,9 @@
+ 		ret = osif_request_wait_for_response(request);
+ 		if (ret) {
+-			hdd_err("Set MAC address response timed out");
++			if (ret == -ETIMEDOUT) {
++				hdd_err("Set MAC address response timed out");
++			} else {
++				hdd_err("Response wait failed: %d", ret);
++			}
+ 		} else {
+ 			fw_resp_status = (uint32_t *)osif_request_priv(request);
+--- a/core/hdd/src/wlan_hdd_ocb.c
++++ b/core/hdd/src/wlan_hdd_ocb.c
+@@ -408,5 +408,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		hdd_err("Operation timed out");
++		if (rc == -ETIMEDOUT) {
++			hdd_err("Operation timed out");
++		} else {
++			hdd_err("Response wait failed: %d", rc);
++		}
+ 		goto end;
+ 	}
+@@ -1493,5 +1497,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		hdd_err("Operation timed out");
++		if (rc == -ETIMEDOUT) {
++			hdd_err("Operation timed out");
++		} else {
++			hdd_err("Response wait failed: %d", rc);
++		}
+ 		goto end;
+ 	}
+@@ -1766,5 +1774,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		hdd_err("Operation timed out");
++		if (rc == -ETIMEDOUT) {
++			hdd_err("Operation timed out");
++		} else {
++			hdd_err("Response wait failed: %d", rc);
++		}
+ 		goto end;
+ 	}
+@@ -2074,5 +2086,9 @@
+ 	rc = osif_request_wait_for_response(request);
+ 	if (rc) {
+-		hdd_err("Operation timed out");
++		if (rc == -ETIMEDOUT) {
++			hdd_err("Operation timed out");
++		} else {
++			hdd_err("Response wait failed: %d", rc);
++		}
+ 		goto end;
+ 	}
+--- a/core/hdd/src/wlan_hdd_power.c
++++ b/core/hdd/src/wlan_hdd_power.c
+@@ -3177,5 +3177,9 @@
+ 		ret = osif_request_wait_for_response(request);
+ 		if (ret) {
+-			hdd_err("SME timed out while retrieving ANI level");
++			if (ret == -ETIMEDOUT) {
++				hdd_err("SME timed out while retrieving ANI level");
++			} else {
++				hdd_err("Response wait failed: %d", ret);
++			}
+ 			status = QDF_STATUS_E_TIMEOUT;
+ 			goto complete;
+--- a/core/hdd/src/wlan_hdd_sar_limits.c
++++ b/core/hdd/src/wlan_hdd_sar_limits.c
+@@ -294,5 +294,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("Target response timed out");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("Target response timed out");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+--- a/core/hdd/src/wlan_hdd_stats.c
++++ b/core/hdd/src/wlan_hdd_stats.c
+@@ -6636,5 +6636,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("SME timed out while retrieving RCPI");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("SME timed out while retrieving RCPI");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		status = -EINVAL;
+ 		goto out;
+@@ -6833,5 +6837,9 @@
+ 		ret = osif_request_wait_for_response(request);
+ 		if (ret) {
+-			hdd_err("SME timed out while retrieving SNR");
++			if (ret == -ETIMEDOUT) {
++				hdd_err("SME timed out while retrieving SNR");
++			} else {
++				hdd_err("Response wait failed: %d", ret);
++			}
+ 			/* we'll now returned a cached value below */
+ 		} else {
+@@ -6923,5 +6931,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("SME timed out while retrieving link speed");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("SME timed out while retrieving link speed");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		goto cleanup;
+ 	}
+@@ -7110,5 +7122,9 @@
+ 		ret = osif_request_wait_for_response(request);
+ 		if (ret) {
+-			hdd_err("SME timed out while retrieving temperature");
++			if (ret == -ETIMEDOUT) {
++				hdd_err("SME timed out while retrieving temperature");
++			} else {
++				hdd_err("Response wait failed: %d", ret);
++			}
+ 		} else {
+ 			/* update the adapter with the fresh results */
+--- a/core/hdd/src/wlan_hdd_sysfs.c
++++ b/core/hdd/src/wlan_hdd_sysfs.c
+@@ -287,5 +287,9 @@
+ 	ret_cnt = osif_request_wait_for_response(request);
+ 	if (ret_cnt) {
+-		hdd_err("Target response timed out Power stats");
++		if (ret_cnt == -ETIMEDOUT) {
++			hdd_err("Target response timed out Power stats");
++		} else {
++			hdd_err("Response wait failed: %zd", ret_cnt);
++		}
+ 		sme_reset_power_debug_stats_cb(hdd_ctx->mac_handle);
+ 		ret_cnt = -ETIMEDOUT;
+@@ -441,5 +445,9 @@
+ 	ret_val = osif_request_wait_for_response(request);
+ 	if (ret_val) {
+-		hdd_err("Target response timed out Power stats");
++		if (ret_val == -ETIMEDOUT) {
++			hdd_err("Target response timed out Power stats");
++		} else {
++			hdd_err("Response wait failed: %d", ret_val);
++		}
+ 		ret_val = -ETIMEDOUT;
+ 		goto cleanup;
+--- a/core/hdd/src/wlan_hdd_thermal.c
++++ b/core/hdd/src/wlan_hdd_thermal.c
+@@ -367,5 +367,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("Timed out while retrieving thermal stats");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("Timed out while retrieving thermal stats");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		ret = -EAGAIN;
+ 		goto completed;
+--- a/core/hdd/src/wlan_hdd_twt.c
++++ b/core/hdd/src/wlan_hdd_twt.c
+@@ -1868,5 +1868,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		hdd_err("TWT setup response timed out");
++		if (ret == -ETIMEDOUT) {
++			hdd_err("TWT setup response timed out");
++		} else {
++			hdd_err("Response wait failed: %d", ret);
++		}
+ 		return QDF_STATUS_E_FAILURE;
+ 	}
+--- a/core/hdd/src/wlan_hdd_wext.c
++++ b/core/hdd/src/wlan_hdd_wext.c
+@@ -3079,5 +3079,9 @@
+ 	errno = osif_request_wait_for_response(request);
+ 	if (errno) {
+-		hdd_err("Timeout happened, can't complete the req");
++		if (errno == -ETIMEDOUT) {
++			hdd_err("Timeout happened, can't complete the req");
++		} else {
++			hdd_err("Response wait failed: %d", errno);
++		}
+ 		goto cleanup;
+ 	}
+--- a/os_if/coap/src/wlan_cfg80211_coap.c
++++ b/os_if/coap/src/wlan_cfg80211_coap.c
+@@ -538,5 +538,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		coap_err("Target response timed out");
++		if (ret == -ETIMEDOUT) {
++			coap_err("Target response timed out");
++		} else {
++			coap_err("Response wait failed: %d", ret);
++		}
+ 		status = qdf_status_from_os_return(ret);
+ 		goto out;
+@@ -603,5 +607,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		coap_err("Target response timed out");
++		if (ret == -ETIMEDOUT) {
++			coap_err("Target response timed out");
++		} else {
++			coap_err("Response wait failed: %d", ret);
++		}
+ 		status = qdf_status_from_os_return(ret);
+ 		goto out;
+--- a/os_if/fw_offload/src/os_if_fwol.c
++++ b/os_if/fw_offload/src/os_if_fwol.c
+@@ -116,5 +116,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		osif_err("Operation timed out");
++		if (ret == -ETIMEDOUT) {
++			osif_err("Operation timed out");
++		} else {
++			osif_err("Response wait failed: %d", ret);
++		}
+ 		goto end;
+ 	}
+--- a/os_if/twt/src/osif_twt_ext_req.c
++++ b/os_if/twt/src/osif_twt_ext_req.c
+@@ -448,5 +448,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		osif_err("TWT ack response timed out");
++		if (ret == -ETIMEDOUT) {
++			osif_err("TWT ack response timed out");
++		} else {
++			osif_err("Response wait failed: %d", ret);
++		}
+ 		return QDF_STATUS_E_TIMEOUT;
+ 	}

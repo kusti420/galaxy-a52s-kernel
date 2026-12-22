@@ -824,7 +824,9 @@ static void sm5714_role_swap_check(struct work_struct *wk)
 #if defined(CONFIG_DUAL_ROLE_USB_INTF)
 	usbpd_data->try_state_change = 0;
 #elif defined(CONFIG_TYPEC)
-	usbpd_data->typec_try_state_change = 0;
+	/* A later PR/DR request may already own the completion. */
+	cmpxchg(&usbpd_data->typec_try_state_change, TRY_ROLE_SWAP_TYPE,
+		TRY_ROLE_SWAP_NONE);
 #endif
 	if (!usbpd_data->is_attached) {
 		pr_err("%s: reverse failed, set mode to DRP\n", __func__);
@@ -1237,6 +1239,64 @@ static int sm5714_dual_role_set_prop(struct dual_role_phy_instance *dual_role,
 		return -EINVAL;
 }
 #elif defined(CONFIG_TYPEC)
+/*
+ * The Type-C core serializes sysfs requests with port_type_lock. Arm the
+ * request under the IRQ mutex, then drop it so detach can wake the waiter.
+ * The same partner address can be reused before the waiter runs again.
+ */
+static int sm5714_swap_role(struct sm5714_phydrv_data *pdic, int swap, int role)
+{
+	unsigned int seq = READ_ONCE(pdic->typec_detach_seq);
+	bool dr = swap == TRY_ROLE_SWAP_DR;
+	int *active = dr ? &pdic->typec_data_role : &pdic->typec_power_role;
+	unsigned long done;
+	int old_role, ret = 0;
+
+	mutex_lock(&pdic->_mutex);
+	if (!pdic->is_attached || IS_ERR_OR_NULL(pdic->partner) ||
+	    seq != pdic->typec_detach_seq) {
+		ret = -ENOTCONN;
+		goto out;
+	}
+	if ((dr && role != TYPEC_DEVICE && role != TYPEC_HOST) ||
+	    (!dr && role != TYPEC_SINK && role != TYPEC_SOURCE)) {
+		ret = -EIO;
+		goto out;
+	}
+	old_role = READ_ONCE(*active);
+	if (old_role == role ||
+	    (dr && old_role != TYPEC_DEVICE && old_role != TYPEC_HOST) ||
+	    (!dr && old_role != TYPEC_SINK && old_role != TYPEC_SOURCE)) {
+		ret = -EPERM;
+		goto out;
+	}
+
+	reinit_completion(&pdic->typec_reverse_completion);
+	WRITE_ONCE(pdic->typec_try_state_change, swap);
+	if (dr)
+		sm5714_data_role_change(pdic, role == TYPEC_HOST ?
+					TYPE_C_ATTACH_DFP : TYPE_C_ATTACH_UFP);
+	else
+		sm5714_power_role_change(pdic, role == TYPEC_SOURCE ?
+					 TYPE_C_ATTACH_SRC : TYPE_C_ATTACH_SNK);
+	mutex_unlock(&pdic->_mutex);
+
+	done = wait_for_completion_timeout(&pdic->typec_reverse_completion,
+					   msecs_to_jiffies(TRY_ROLE_SWAP_WAIT_MS));
+	mutex_lock(&pdic->_mutex);
+	WRITE_ONCE(pdic->typec_try_state_change, TRY_ROLE_SWAP_NONE);
+	if (seq != pdic->typec_detach_seq || !pdic->is_attached ||
+	    IS_ERR_OR_NULL(pdic->partner))
+		ret = -ENOTCONN;
+	else if (!done)
+		ret = -ETIMEDOUT;
+	else if (READ_ONCE(*active) != role)
+		ret = -EPROTO;
+out:
+	mutex_unlock(&pdic->_mutex);
+	return ret;
+}
+
 #if !defined(CONFIG_SUPPORT_USB_TYPEC_OPS)
 static int sm5714_dr_set(const struct typec_capability *cap,
 	enum typec_data_role role)
@@ -1261,32 +1321,7 @@ static int sm5714_dr_set(struct typec_port *port,
 		__func__, usbpd_data->typec_power_role,
 		usbpd_data->typec_data_role, role);
 
-	if (usbpd_data->typec_data_role != TYPEC_DEVICE
-		&& usbpd_data->typec_data_role != TYPEC_HOST)
-		return -EPERM;
-	else if (usbpd_data->typec_data_role == role)
-		return -EPERM;
-
-	reinit_completion(&usbpd_data->typec_reverse_completion);
-	if (role == TYPEC_DEVICE) {
-		pr_info("%s : try reversing, from DFP to UFP\n", __func__);
-		usbpd_data->typec_try_state_change = TRY_ROLE_SWAP_DR;
-		sm5714_data_role_change(usbpd_data, TYPE_C_ATTACH_UFP);
-	} else if (role == TYPEC_HOST) {
-		pr_info("%s : try reversing, from UFP to DFP\n", __func__);
-		usbpd_data->typec_try_state_change = TRY_ROLE_SWAP_DR;
-		sm5714_data_role_change(usbpd_data, TYPE_C_ATTACH_DFP);
-	} else {
-		pr_info("%s : invalid typec_role\n", __func__);
-		return -EIO;
-	}
-	if (!wait_for_completion_timeout(&usbpd_data->typec_reverse_completion,
-				msecs_to_jiffies(TRY_ROLE_SWAP_WAIT_MS))) {
-		usbpd_data->typec_try_state_change = TRY_ROLE_SWAP_NONE;
-		return -ETIMEDOUT;
-	}
-
-	return 0;
+	return sm5714_swap_role(usbpd_data, TRY_ROLE_SWAP_DR, role);
 }
 
 #if !defined(CONFIG_SUPPORT_USB_TYPEC_OPS)
@@ -1300,7 +1335,7 @@ static int sm5714_pr_set(struct typec_port *port, enum typec_role role)
 	struct sm5714_phydrv_data *usbpd_data =
 		container_of(cap, struct sm5714_phydrv_data, typec_cap);
 #else
-		struct sm5714_phydrv_data *usbpd_data = typec_get_drvdata(port);
+	struct sm5714_phydrv_data *usbpd_data = typec_get_drvdata(port);
 #endif
 #if defined(CONFIG_USB_HW_PARAM)
 	struct otg_notify *o_notify = get_otg_notify();
@@ -1312,33 +1347,7 @@ static int sm5714_pr_set(struct typec_port *port, enum typec_role role)
 		__func__, usbpd_data->typec_power_role,
 		usbpd_data->typec_data_role, role);
 
-	if (usbpd_data->typec_power_role != TYPEC_SINK
-	    && usbpd_data->typec_power_role != TYPEC_SOURCE)
-		return -EPERM;
-	else if (usbpd_data->typec_power_role == role)
-		return -EPERM;
-
-	reinit_completion(&usbpd_data->typec_reverse_completion);
-	if (role == TYPEC_SINK) {
-		pr_info("%s : try reversing, from Source to Sink\n", __func__);
-		usbpd_data->typec_try_state_change = TRY_ROLE_SWAP_PR;
-		sm5714_power_role_change(usbpd_data, TYPE_C_ATTACH_SNK);
-	} else if (role == TYPEC_SOURCE) {
-		pr_info("%s : try reversing, from Sink to Source\n", __func__);
-		usbpd_data->typec_try_state_change = TRY_ROLE_SWAP_PR;
-		sm5714_power_role_change(usbpd_data, TYPE_C_ATTACH_SRC);
-	} else {
-		pr_info("%s : invalid typec_role\n", __func__);
-		return -EIO;
-	}
-	if (!wait_for_completion_timeout(&usbpd_data->typec_reverse_completion,
-				msecs_to_jiffies(TRY_ROLE_SWAP_WAIT_MS))) {
-		usbpd_data->typec_try_state_change = TRY_ROLE_SWAP_NONE;
-		if (usbpd_data->typec_power_role != role)
-			return -ETIMEDOUT;
-	}
-
-	return 0;
+	return sm5714_swap_role(usbpd_data, TRY_ROLE_SWAP_PR, role);
 }
 
 #if !defined(CONFIG_SUPPORT_USB_TYPEC_OPS)
@@ -3599,6 +3608,7 @@ static void sm5714_usbpd_notify_detach(void *data)
 			__func__, pdic_data->pd_support);
 		if (!IS_ERR(pdic_data->partner))
 			typec_unregister_partner(pdic_data->partner);
+		WRITE_ONCE(pdic_data->typec_detach_seq, pdic_data->typec_detach_seq + 1);
 		pdic_data->partner = NULL;
 		pdic_data->typec_power_role = TYPEC_SINK;
 		pdic_data->typec_data_role = TYPEC_DEVICE;
@@ -4322,7 +4332,7 @@ static int sm5714_usbpd_probe(struct i2c_client *i2c,
 			sm5714_vbus_dischg_work);
 	INIT_DELAYED_WORK(&pdic_data->otg_det_work,
 			sm5714_otg_det_work);
-	INIT_DELAYED_WORK(&pdic_data->debug_work, sm5714_usbpd_debug_reg_log);
+	INIT_DEFERRABLE_WORK(&pdic_data->debug_work, sm5714_usbpd_debug_reg_log);
 	schedule_delayed_work(&pdic_data->debug_work, msecs_to_jiffies(10000));
 
 #if IS_ENABLED(CONFIG_PDIC_NOTIFIER)

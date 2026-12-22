@@ -33,7 +33,7 @@ platform() {
     KBUILD_EXTRA_SYMBOLS=$SOCSYM \
     SOCINCLUDE="-I$SOC/include -I$SOC/include/uapi -I$SOC/arch/arm64/include" \
     KCFLAGS="-I$SOC/include -I$PWD/inc -I$PWD/cnss_utils -I$PWD/cnss2 -I$PWD/icnss2 -I$PWD/cnss_prealloc" \
-    -j$J modules > $HERE/out-platform.log 2>&1; echo "platform rc=$?"
+    -j$J modules > $HERE/out-platform.log 2>&1 || { local rc=$?; echo "platform rc=$rc" >&2; return "$rc"; }
   grep -E " error:|ERROR|undefined" $HERE/out-platform.log | sort -u | head -20
   find . -name '*.ko'
 }
@@ -47,17 +47,41 @@ qcacld() {
     CONFIG_QCA_CLD_WLAN=m DYNAMIC_SINGLE_CHIP=qca6750 CONFIG_WLAN_SAMSUNG_FEATURE=y CONFIG_QCA_WIFI_ISOC=0 CONFIG_QCA_WIFI_2_0=1 QCA_WIFI_FTM_NL80211=y \
     KBUILD_EXTRA_SYMBOLS=$WK/wlan-extra.symvers \
     KCFLAGS="-I$SOC/include -I$WK/platform/inc -I$WK/inc-net -include $PWD/configs/kbuild_defines.h -include $PWD/configs/config_to_feature.h -include $PWD/configs/grep_defines_lahaina.h -Wno-macro-redefined -DWLAN_OPEN_SOURCE -Wno-error=missing-prototypes -Wno-error=unused-variable -Wno-error=unused-but-set-variable" \
-    -j$J modules > $HERE/out-qcacld.log 2>&1; echo "qcacld rc=$?"
+    -j$J modules > $HERE/out-qcacld.log 2>&1 || { local rc=$?; echo "qcacld rc=$rc" >&2; return "$rc"; }
   grep -E " error:|ERROR:|undefined" $HERE/out-qcacld.log | sort -u | head -30
   ls -la wlan.ko 2>&1
 }
 
-check() {  # every undefined symbol of our .ko must be exported by GKI, soc-repo or a sibling
-  cat $O/Module.symvers $SOCSYM $WK/platform/Module.symvers $WK/qcacld-3.0/Module.symvers 2>/dev/null | awk '{print $2}' | sort -u > $WK/.exports
-  for ko in $(find $WK/platform $WK/qcacld-3.0 -name '*.ko'); do
-    miss=$($LLVM/llvm-nm -u $ko | awk '{print $2}' | sort -u | comm -23 - $WK/.exports | tr '\n' ' ')
-    echo "$(basename $ko): unresolved: ${miss:-none}"
-    $LLVM/llvm-readelf -p .modinfo $ko 2>/dev/null | grep -E "depends=|vermagic=" | sed 's/^/    /'
+check() (  # every strong import must be exported by GKI, soc-repo or a sibling
+  set -o pipefail
+  local table ko miss info list
+  local -a modules
+  local tables=("$O/Module.symvers" "$SOCSYM" "$WK/platform/Module.symvers"
+                "$WK/qcacld-3.0/Module.symvers")
+  for table in "${tables[@]}"; do
+    [[ -s "$table" ]] || { echo "missing or empty $table" >&2; return 1; }
   done
-}
-case "${1:-all}" in prepare) prepare;; platform) platform;; qcacld) qcacld;; check) check;; all) platform; qcacld; check;; esac
+  export LC_ALL=C
+  awk '{ print $2 }' "${tables[@]}" | sort -u > "$WK/.exports" || return 1
+  for ko in "$WK"/platform/cnss_utils/{cnss_utils,wlan_firmware_service}.ko \
+            "$WK"/platform/{icnss2/icnss2,cnss_genl/cnss_nl,cnss_prealloc/cnss_prealloc}.ko \
+            "$WK/qcacld-3.0/wlan.ko"; do
+    [[ -s "$ko" ]] || { echo "missing module $ko" >&2; return 1; }
+  done
+  # Include optional platform modules as well as the required A52s set.
+  list=$(mktemp "$WK/.module-list.XXXXXX") || return 1
+  trap 'rm -f "$list"' EXIT
+  find "$WK/platform" "$WK/qcacld-3.0" -name '*.ko' -print0 > "$list" || return 1
+  mapfile -d '' -t modules < "$list" || return 1
+  (( ${#modules[@]} >= 6 )) || return 1
+  for ko in "${modules[@]}"; do
+    miss=$("$LLVM/llvm-nm" -u "$ko" | awk '$1 == "U" {print $2}' |
+           sort -u | comm -23 - "$WK/.exports") || return 1
+    echo "$(basename "$ko"): unresolved: ${miss:-none}"
+    [[ -z "$miss" ]] || return 1
+    info=$("$LLVM/llvm-readelf" -p .modinfo "$ko") || return 1
+    [[ $info == *vermagic=* ]] || { echo "missing vermagic in $ko" >&2; return 1; }
+    printf '%s\n' "$info" | grep -E 'depends=|vermagic=' || return 1
+  done
+)
+case "${1:-all}" in prepare) prepare;; platform) platform;; qcacld) qcacld;; check) check;; all) platform && qcacld && check;; esac

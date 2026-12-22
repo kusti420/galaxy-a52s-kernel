@@ -1,0 +1,238 @@
+a52sxq: use IPA 4.11 WLAN1 pipes for tether accounting
+
+The WDI3 transport flag does not imply a WLAN2 endpoint pair on
+4.11. Select the same valid clients during setup and readback.
+Free the scratch counters on early endpoint errors as well.
+Count physical pipe pairs once even when test clients alias USB.
+
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c b/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
+index 736dea6e..3448f76a 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
+@@ -70,7 +70,7 @@ int ipa_hw_stats_init(void)
+ 			&reg_idx);
+ 		teth_stats_init->prod_mask[reg_idx] |= mask;
+ 
+-		if (ipa3_ctx->ipa_wdi3_over_gsi) {
++		if (ipa3_teth_use_wlan2()) {
+ 			mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 				IPA_CLIENT_WLAN2_PROD,
+ 				&reg_idx);
+@@ -103,7 +103,7 @@ int ipa_hw_stats_init(void)
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -143,7 +143,7 @@ int ipa_hw_stats_init(void)
+ 			&reg_idx);
+ 		teth_stats_init->prod_mask[reg_idx] |= mask;
+ 
+-		if (ipa3_ctx->ipa_wdi3_over_gsi) {
++		if (ipa3_teth_use_wlan2()) {
+ 			mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 				IPA_CLIENT_WLAN2_PROD,
+ 				&reg_idx);
+@@ -188,7 +188,7 @@ int ipa_hw_stats_init(void)
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -235,7 +235,7 @@ int ipa_hw_stats_init(void)
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -282,7 +282,7 @@ int ipa_hw_stats_init(void)
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -1083,7 +1083,7 @@ destroy_init_pyld:
+ 
+ int ipa_get_teth_stats(void)
+ {
+-	int i, j;
++	int i, prod_idx, cons_idx, num_pipes;
+ 	int prod_reg, cons_reg;
+ 	int ret;
+ 	struct ipahal_stats_get_offset_tethering get_offset;
+@@ -1196,19 +1196,10 @@ int ipa_get_teth_stats(void)
+ 	 * the stats were read from hardware with clear_after_read meaning
+ 	 * hardware stats are 0 now
+ 	 */
+-	for (i = 0; i < IPA_CLIENT_MAX; i++) {
+-		for (j = 0; j < IPA_CLIENT_MAX; j++) {
+-			int prod_idx = ipa_get_ep_mapping(i);
+-			int cons_idx = ipa_get_ep_mapping(j);
+-
+-			if (prod_idx == -1 ||
+-				prod_idx >= ipa3_get_max_num_pipes())
+-				continue;
+-
+-			if (cons_idx == -1 ||
+-				cons_idx >= ipa3_get_max_num_pipes())
+-				continue;
+-
++	/* Multiple clients can share one physical pipe. Count each pair once. */
++	num_pipes = ipa3_get_max_num_pipes();
++	for (prod_idx = 0; prod_idx < num_pipes; prod_idx++) {
++		for (cons_idx = 0; cons_idx < num_pipes; cons_idx++) {
+ 			prod_reg = ipahal_get_ep_reg_idx(prod_idx);
+ 			cons_reg = ipahal_get_ep_reg_idx(cons_idx);
+ 
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_i.h b/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
+index 17600212..ffe4b106 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
+@@ -2964,6 +2964,16 @@ struct coal_packet_status_info {
+ extern struct ipa3_context *ipa3_ctx;
+ extern bool ipa_net_initialized;
+ 
++/*
++ * On IPA 4.11 the WDI3 pipes are registered as WLAN1 (3 and 18).
++ * Use the same clients for programming and reading tether counters.
++ */
++static inline bool ipa3_teth_use_wlan2(void)
++{
++	return ipa3_ctx->ipa_wdi3_over_gsi &&
++		ipa3_ctx->ipa_hw_type != IPA_HW_v4_11;
++}
++
+ /* public APIs */
+ /* Generic GSI channels functions */
+ int ipa3_request_gsi_channel(struct ipa_request_gsi_channel_params *params,
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index f94f605b..ad213917 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -20,6 +20,7 @@
+ #include <linux/of_device.h>
+ #include <linux/string.h>
+ #include <linux/skbuff.h>
++#include <linux/slab.h>
+ #include <linux/version.h>
+ #include <linux/workqueue.h>
+ #include <linux/debugfs.h>
+@@ -5006,7 +5007,6 @@ static int rmnet_ipa3_query_tethering_stats_hw(
+ {
+ 
+ 	int rc = 0, index = 0, i = 0;
+-	struct ipa_quota_stats_all *con_stats;
+ 	enum ipa_client_type wlan_client;
+ 	int ep_idx, wlan_ep_idx, usb_ep_idx, max_wigig_clnts;
+ 
+@@ -5021,7 +5021,8 @@ static int rmnet_ipa3_query_tethering_stats_hw(
+ 
+ 	/* query DL stats */
+ 	IPAWANDBG("reset the pipe stats? (%d)\n", reset);
+-	con_stats = kzalloc(sizeof(*con_stats), GFP_KERNEL);
++	struct ipa_quota_stats_all *con_stats __free(kfree) =
++		kzalloc(sizeof(*con_stats), GFP_KERNEL);
+ 	if (!con_stats) {
+ 		IPAWANERR("no memory\n");
+ 		return -ENOMEM;
+@@ -5032,7 +5033,6 @@ static int rmnet_ipa3_query_tethering_stats_hw(
+ 			con_stats, reset);
+ 		if (rc) {
+ 			IPAERR("MHI_PRIME_TETH_PROD query failed %d,\n", rc);
+-			kfree(con_stats);
+ 			return rc;
+ 		}
+ 	} else {
+@@ -5040,12 +5040,11 @@ static int rmnet_ipa3_query_tethering_stats_hw(
+ 			con_stats, reset);
+ 		if (rc) {
+ 			IPAERR("IPA_CLIENT_Q6_WAN_PROD query failed %d,\n", rc);
+-			kfree(con_stats);
+ 			return rc;
+ 		}
+ 	}
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		wlan_client = IPA_CLIENT_WLAN2_CONS;
+ 	else
+ 		wlan_client = IPA_CLIENT_WLAN1_CONS;
+@@ -5140,11 +5139,10 @@ static int rmnet_ipa3_query_tethering_stats_hw(
+ 				con_stats, reset);
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_Q6_DL_NLO_DATA_PROD query failed %d,\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		wlan_client = IPA_CLIENT_WLAN2_CONS;
+ 	else
+ 		wlan_client = IPA_CLIENT_WLAN1_CONS;
+@@ -5231,11 +5229,10 @@ static int rmnet_ipa3_query_tethering_stats_hw(
+ 				con_stats, reset);
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_Q6_DL_NLO_DATA_PROD query failed %d,\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		wlan_client = IPA_CLIENT_WLAN2_CONS;
+ 	else
+ 		wlan_client = IPA_CLIENT_WLAN1_CONS;
+@@ -5319,7 +5316,6 @@ skip_nlo_stats:
+ 	rc = ipa_query_teth_stats(IPA_CLIENT_USB_PROD, con_stats, reset);
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_USB_PROD query failed %d\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+@@ -5377,7 +5373,7 @@ skip_nlo_stats:
+ 	/* query WLAN UL stats */
+ 	memset(con_stats, 0, sizeof(struct ipa_quota_stats_all));
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		rc = ipa_query_teth_stats(IPA_CLIENT_WLAN2_PROD,
+ 			con_stats, reset);
+ 	else
+@@ -5386,7 +5382,6 @@ skip_nlo_stats:
+ 
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_WLAN_PROD query failed %d\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+@@ -5448,7 +5443,6 @@ skip_nlo_stats:
+ 									reset);
+ 		if (rc) {
+ 			IPAERR("IPA_CLIENT_WIGIG_PROD query failed %d\n", rc);
+-			kfree(con_stats);
+ 			return rc;
+ 		}
+ 
+@@ -5506,7 +5500,6 @@ skip_nlo_stats:
+ 		(unsigned long) data->ipv6_tx_packets,
+ 		(unsigned long) data->ipv4_tx_bytes,
+ 		(unsigned long) data->ipv6_tx_bytes);
+-	kfree(con_stats);
+ 	return rc;
+ }
+ 

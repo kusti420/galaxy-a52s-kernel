@@ -1,0 +1,97 @@
+--- a/core/mac/src/pe/lim/lim_process_auth_frame.c
++++ b/core/mac/src/pe/lim/lim_process_auth_frame.c
+@@ -179,7 +179,6 @@
+ 		auth_node->fTimerStarted = 0;
+ 		auth_node->seq_num = ((mac_hdr->seqControl.seqNumHi << 4) |
+ 						(mac_hdr->seqControl.seqNumLo));
+-		auth_node->timestamp = qdf_mc_timer_get_system_ticks();
+ 		lim_add_pre_auth_node(mac_ctx, auth_node);
+ 
+ 		pe_debug("Alloc new data: %pK id: %d peer ",
+@@ -288,7 +287,6 @@
+ 	auth_node->fTimerStarted = 0;
+ 	auth_node->seq_num = ((mac_hdr->seqControl.seqNumHi << 4) |
+ 				(mac_hdr->seqControl.seqNumLo));
+-	auth_node->timestamp = qdf_mc_timer_get_system_ticks();
+ 
+ 	/* Check for MLO IE in Auth request in case of MLO connection */
+ 	if (wlan_vdev_mlme_is_mlo_ap(pe_session->vdev) &&
+@@ -343,7 +341,6 @@
+ 		     mac_hdr->sa, sizeof(tSirMacAddr));
+ 	auth_node->mlmState = mlm_state;
+ 	auth_node->authType = eSIR_AUTH_TYPE_SAE;
+-	auth_node->timestamp = qdf_mc_timer_get_system_ticks();
+ 	auth_node->seq_num = ((mac_hdr->seqControl.seqNumHi << 4) |
+ 			      (mac_hdr->seqControl.seqNumLo));
+ 	auth_node->assoc_req.present = false;
+@@ -900,7 +897,6 @@
+ 		auth_node->seq_num =
+ 			((mac_hdr->seqControl.seqNumHi << 4) |
+ 			 (mac_hdr->seqControl.seqNumLo));
+-		auth_node->timestamp = qdf_mc_timer_get_system_ticks();
+ 		lim_add_pre_auth_node(mac_ctx, auth_node);
+ 		lim_restore_from_auth_state(mac_ctx, eSIR_SME_SUCCESS,
+ 				rx_auth_frm_body->authStatusCode, pe_session);
+@@ -1255,7 +1251,6 @@
+ 		auth_node->authType = mac_ctx->lim.gpLimMlmAuthReq->authType;
+ 		auth_node->seq_num = ((mac_hdr->seqControl.seqNumHi << 4) |
+ 					(mac_hdr->seqControl.seqNumLo));
+-		auth_node->timestamp = qdf_mc_timer_get_system_ticks();
+ 		lim_add_pre_auth_node(mac_ctx, auth_node);
+ 		lim_restore_from_auth_state(mac_ctx, eSIR_SME_SUCCESS,
+ 				rx_auth_frm_body->authStatusCode, pe_session);
+--- a/core/mac/src/pe/lim/lim_assoc_utils.c
++++ b/core/mac/src/pe/lim/lim_assoc_utils.c
+@@ -695,7 +695,6 @@
+ 			auth_node->fTimerStarted = 0;
+ 			auth_node->mlmState = eLIM_MLM_AUTHENTICATED_STATE;
+ 			auth_node->authType = (tAniAuthType) auth_type;
+-			auth_node->timestamp = qdf_mc_timer_get_system_ticks();
+ 			lim_add_pre_auth_node(mac_ctx, auth_node);
+ 		}
+ 	}
+--- a/core/mac/src/pe/lim/lim_security_utils.c
++++ b/core/mac/src/pe/lim/lim_security_utils.c
+@@ -41,10 +41,7 @@
+ #include <lim_assoc_utils.h>
+ 
+ #define LIM_SEED_LENGTH 16
+-/*
+- * preauth node timeout value in interval of 10msec
+- */
+-#define LIM_OPENAUTH_TIMEOUT 500
++#define LIM_OPENAUTH_TIMEOUT_MS 5000
+ 
+ /**
+  * lim_is_auth_algo_supported()
+@@ -221,6 +218,8 @@
+ {
+ 	struct tLimPreAuthNode    *prev_node, *temp_node, *found_node;
+ 	uint8_t auth_node_freed = false;
++	qdf_time_t now = qdf_system_ticks();
++	qdf_time_t timeout = qdf_system_msecs_to_ticks(LIM_OPENAUTH_TIMEOUT_MS);
+ 
+ 	temp_node = prev_node = mac_ctx->lim.pLimPreAuthList;
+ 
+@@ -230,9 +229,7 @@
+ 	while (temp_node) {
+ 		if (temp_node->mlmState == eLIM_MLM_AUTHENTICATED_STATE &&
+ 		    temp_node->authType == eSIR_OPEN_SYSTEM &&
+-		    (qdf_mc_timer_get_system_ticks() >
+-		    (LIM_OPENAUTH_TIMEOUT + temp_node->timestamp) ||
+-		    qdf_mc_timer_get_system_ticks() < temp_node->timestamp)) {
++		    qdf_system_time_after(now, temp_node->timestamp + timeout)) {
+ 			/* Found node to be deleted */
+ 			auth_node_freed = true;
+ 			found_node = temp_node;
+@@ -278,6 +275,10 @@
+ 
+ void lim_add_pre_auth_node(struct mac_context *mac, struct tLimPreAuthNode *pAuthNode)
+ {
++	/* Stamp at insertion in native ticks. The 10 ms clock wraps at
++	 * 2^32 milliseconds and can evict a fresh peer as stale.
++	 */
++	pAuthNode->timestamp = qdf_system_ticks();
+ 	mac->lim.gLimNumPreAuthContexts++;
+ 
+ 	pAuthNode->next = mac->lim.pLimPreAuthList;

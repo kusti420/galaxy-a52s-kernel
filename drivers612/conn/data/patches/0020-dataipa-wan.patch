@@ -1,0 +1,32 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 70992f66..84510dfc 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -3215,6 +3215,8 @@ send:
+ 		       dev->name, ret);
+ 		dev_kfree_skb_any(skb);
+ 		dev->stats.tx_dropped++;
++		if (!atomic_read(&wwan_ptr->outstanding_pkts))
++			ipa_pm_deferred_deactivate(rmnet_ipa3_ctx->q6_pm_hdl);
+ 		spin_unlock_irqrestore(&wwan_ptr->lock, flags);
+ 		return NETDEV_TX_OK;
+ 	}
+@@ -3240,7 +3242,8 @@ send:
+ 				dev->name);
+ 			dev_kfree_skb_any(skb);
+ 			dev->stats.tx_dropped++;
+-			return NETDEV_TX_OK;
++			ret = NETDEV_TX_OK;
++			goto out;
+ 		}
+ 		ret = NETDEV_TX_BUSY;
+ 		goto out;
+@@ -3651,6 +3654,8 @@ static void ipa3_wwan_deregister_netdev_pm_client(void)
+ {
+ 	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->pm_hdl);
+ 	ipa_pm_deregister(rmnet_ipa3_ctx->pm_hdl);
++	/* EMB survives SSR, but the outgoing netdev's TX votes do not. */
++	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_pm_hdl);
+ }
+ 
+ /**

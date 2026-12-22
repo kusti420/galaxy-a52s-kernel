@@ -1,0 +1,24 @@
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -5452,8 +5452,19 @@
+ 	struct icnss_priv *priv = dev_get_drvdata(dev);
+ 
+ 	if (test_bit(ICNSS_PD_RESTART, &priv->state) ||
+-	    !test_bit(ICNSS_MODE_ON, &priv->state))
+-		return 0;
++	    !test_bit(ICNSS_MODE_ON, &priv->state)) {
++		unsigned long flags;
++		bool busy;
++
++		/* Early crash can precede service-down and the slot reset. */
++		if (!priv->legacy_ipc_transport)
++			return 0;
++
++		spin_lock_irqsave(&priv->power_slot_lock, flags);
++		busy = priv->power_slot_ssr;
++		spin_unlock_irqrestore(&priv->power_slot_lock, flags);
++		return busy ? -EBUSY : 0;
++	}
+ 
+ 	return icnss_send_smp2p(priv, ICNSS_PCI_EP_POWER_SAVE_EXIT,
+ 				priv->legacy_ipc_transport ?

@@ -1,0 +1,50 @@
+--- a/rndis_host.c
++++ b/rndis_host.c
+@@ -3,6 +3,7 @@
+  * Host Side support for RNDIS Networking Links
+  * Copyright (C) 2005 by David Brownell
+  */
++#include <trace/hooks/cdc_ether.h>
+ #include <linux/module.h>
+ #include <linux/netdevice.h>
+ #include <linux/etherdevice.h>
+@@ -684,7 +685,38 @@
+ 	.disable_hub_initiated_lpm = 1,
+ };
+ 
+-module_usb_driver(rndis_driver);
++/* Let the GKI CDC parser recognize RNDIS while this driver is present. */
++static void rndis_enable_parser(void *unused, bool *enabled)
++{
++	*enabled = true;
++}
++
++static void rndis_remove_parser(void)
++{
++	unregister_trace_android_vh_is_rndis_enabled(rndis_enable_parser, NULL);
++	tracepoint_synchronize_unregister();
++}
++
++static int __init rndis_host_init(void)
++{
++	int ret;
++
++	ret = register_trace_android_vh_is_rndis_enabled(rndis_enable_parser, NULL);
++	if (ret)
++		return ret;
++	ret = usb_register(&rndis_driver);
++	if (ret)
++		rndis_remove_parser();
++	return ret;
++}
++module_init(rndis_host_init);
++
++static void __exit rndis_host_exit(void)
++{
++	usb_deregister(&rndis_driver);
++	rndis_remove_parser();
++}
++module_exit(rndis_host_exit);
+ 
+ MODULE_AUTHOR("David Brownell");
+ MODULE_DESCRIPTION("USB Host side RNDIS driver");

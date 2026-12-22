@@ -12,6 +12,8 @@ cp "$K"/*.c "$K"/*.h "$D/src/"
 grep -q '^static const char \*default_compressor = CONFIG_ZRAM_DEF_COMP;$' "$D/src/zram_drv.c"
 sed -i 's/^static const char \*default_compressor = CONFIG_ZRAM_DEF_COMP;$/static const char *default_compressor = "lz4"; \/* a52sxq: CONFIG_ZRAM_DEF_COMP_LZ4 *\//' "$D/src/zram_drv.c"
 grep -q 'default_compressor = "lz4"' "$D/src/zram_drv.c"
+# RAM Plus fixes from the 6.12 kernel loop (zram fc6adc6b), applied in name order
+for p in "$D"/patches/*.patch; do [ -e "$p" ] && patch -s -p1 --fuzz=0 -d "$D/src" < "$p"; done
 cat > "$D/src/Kbuild" <<'KB'
 obj-m := zram.o
 zram-y := zcomp.o zram_drv.o backend_lzorle.o backend_lzo.o backend_lz4.o backend_zstd.o zram_ioctl.o

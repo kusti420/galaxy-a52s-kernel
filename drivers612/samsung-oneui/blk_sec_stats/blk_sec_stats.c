@@ -202,7 +202,8 @@ static ssize_t diskios_show(struct kobject *kobj, struct kobj_attribute *attr, c
 	new.sectors[STAT_READ] = part_stat_read(hd, sectors[STAT_READ]);
 	new.sectors[STAT_WRITE] = part_stat_read(hd, sectors[STAT_WRITE]);
 	new.sectors[STAT_DISCARD] = part_stat_read(hd, sectors[STAT_DISCARD]);
-	new.iot = jiffies_to_msecs(part_stat_read(hd, io_ticks)) / 1000;
+	/* Cumulative busy time outlives the 32-bit millisecond range. */
+	new.iot = part_stat_read(hd, io_ticks) / HZ;
 
 	ktime_get_boottime_ts64(&new.uptime);
 	hours = (new.uptime.tv_sec - old.uptime.tv_sec) / 60;

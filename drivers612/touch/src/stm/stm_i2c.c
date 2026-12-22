@@ -157,13 +157,16 @@ int stm_ts_write_to_sponge(struct stm_ts_data *ts, u8 *data, int length)
 	address[1] = data[1];
 	address[2] = data[0];
 	ret = ts->stm_ts_write(ts, address, 3, &data[2], length - 2);
-	if (ret < 0)
+	if (ret < 0) {
 		input_err(true, &ts->client->dev, "%s: Failed to write offset\n", __func__);
+		goto out;
+	}
 
 	address[0] = STM_TS_CMD_SPONGE_NOTIFY_CMD;
 	ret = ts->stm_ts_write(ts, address, 3, NULL, 0);
 	if (ret < 0)
 		input_err(true, &ts->client->dev, "%s: Failed to send notify\n", __func__);
+out:
 	mutex_unlock(&ts->sponge_mutex);
 
 	return ret;

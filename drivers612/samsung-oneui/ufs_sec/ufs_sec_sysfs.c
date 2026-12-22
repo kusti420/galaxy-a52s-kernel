@@ -41,8 +41,11 @@
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/workqueue.h>
+#include <linux/unaligned.h>
+#include <scsi/scsi_cmnd.h>
 #include <scsi/scsi_device.h>
 #include <scsi/scsi_host.h>
+#include <trace/hooks/ufshcd.h>
 #include <ufs/ufs.h>
 #include <ufs/ufshcd.h>
 
@@ -277,11 +280,36 @@ static ssize_t man_id_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(man_id);
 
-/* 5.4 counts bytes in ufs-qcom's completion path; 6.12 ufs-qcom has no such counter. */
+/* Samsung 5.4 ufs_qcom_qos accounts READ/WRITE(10) when issued. */
+static atomic64_t transferred_bytes = ATOMIC64_INIT(0);
+static bool transfer_hook_active;
+
+static bool ufs_sec_is_board_host(struct ufs_hba *hba)
+{
+	struct ufs_hba *known_host = READ_ONCE(ufs_vdi.hba);
+
+	/* Include requests before descriptor discovery finishes. */
+	return known_host ? hba == known_host : !strcmp(dev_name(hba->dev), UFS_SEC_HOST_DEV);
+}
+
+static void ufs_sec_account_transfer(void *unused, struct ufs_hba *hba,
+				     struct ufshcd_lrb *lrbp)
+{
+	struct scsi_cmnd *cmd = lrbp->cmd;
+
+	if (!cmd || (cmd->cmnd[0] != READ_10 && cmd->cmnd[0] != WRITE_10))
+		return;
+	if (!ufs_sec_is_board_host(hba))
+		return;
+	atomic64_add((u64)get_unaligned_be16(&cmd->cmnd[7]) << 12, &transferred_bytes);
+}
+
 static ssize_t transferred_cnt_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return sprintf(buf, "%llu\n", 0ULL);
+	if (!transfer_hook_active)
+		return -ENODATA;
+	return sysfs_emit(buf, "%llu\n", (u64)atomic64_read(&transferred_bytes));
 }
 static DEVICE_ATTR_RO(transferred_cnt);
 
@@ -355,23 +383,157 @@ static ssize_t SEC_UFS_##name##_show(struct device *dev,			\
 static DEVICE_ATTR(name, 0444, SEC_UFS_##name##_show, NULL)
 
 #define Z	0u
-#define ZL	0ul
 
 SEC_UFS_DATA_ATTR(SEC_UFS_op_cnt, "\"HWRESET\":\"%u\",\"LINKFAIL\":\"%u\",\"H8ENTERFAIL\":\"%u\""
 		",\"H8EXITFAIL\":\"%u\"\n", Z, Z, Z, Z);
 
-SEC_UFS_DATA_ATTR(SEC_UFS_uic_cmd_cnt, "\"TESTMODE\":\"%u\",\"DME_GET\":\"%u\",\"DME_SET\":\"%u\""
+static bool irq_hook_active, uic_wait_hook_active;
+static DEFINE_SPINLOCK(irq_counts_lock);
+static struct ufs_sec_irq_counts {
+	u8 fatal[5];
+	u8 layer[6];
+	u8 command[13];
+	u32 command_total;
+	u32 fatal_total;
+	u32 layer_total;
+} irq_counts;
+
+static void ufs_sec_count_bits(u8 *bins, u32 *total, const u32 *masks,
+			       size_t n, u32 errors)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		if (!(errors & masks[i]))
+			continue;
+		if (bins[i] < U8_MAX)
+			bins[i]++;
+		if (*total < U32_MAX)
+			(*total)++;
+	}
+}
+
+/* Called with irq_counts_lock held. Unknown nonzero opcodes count in
+ * the Samsung total even though the detailed ABI has no bin for them.
+ */
+static void ufs_sec_count_uic_command(u32 opcode)
+{
+	static const u8 opcodes[] = {
+		UIC_CMD_DME_TEST_MODE, UIC_CMD_DME_GET, UIC_CMD_DME_SET,
+		UIC_CMD_DME_PEER_GET, UIC_CMD_DME_PEER_SET, UIC_CMD_DME_POWERON,
+		UIC_CMD_DME_POWEROFF, UIC_CMD_DME_ENABLE, UIC_CMD_DME_RESET,
+		UIC_CMD_DME_END_PT_RST, UIC_CMD_DME_LINK_STARTUP,
+		UIC_CMD_DME_HIBER_ENTER, UIC_CMD_DME_HIBER_EXIT
+	};
+	size_t i;
+
+	opcode &= COMMAND_OPCODE_MASK;
+	if (!opcode)
+		return;
+	if (irq_counts.command_total < U32_MAX)
+		irq_counts.command_total++;
+	for (i = 0; i < ARRAY_SIZE(opcodes); i++) {
+		if (opcode == opcodes[i]) {
+			if (irq_counts.command[i] < U8_MAX)
+				irq_counts.command[i]++;
+			break;
+		}
+	}
+}
+
+static void ufs_sec_account_uic_result(void *unused, struct ufs_hba *hba,
+				       struct uic_command *cmd, int result)
+{
+	unsigned long flags;
+
+	if (!result || !ufs_sec_is_board_host(hba))
+		return;
+	spin_lock_irqsave(&irq_counts_lock, flags);
+	ufs_sec_count_uic_command(cmd->command);
+	spin_unlock_irqrestore(&irq_counts_lock, flags);
+}
+
+static void ufs_sec_account_irq(void *unused, struct ufs_hba *hba, bool queue_eh)
+{
+	static const u32 fatal[] = { DEVICE_FATAL_ERROR, CONTROLLER_FATAL_ERROR,
+		SYSTEM_BUS_FATAL_ERROR, CRYPTO_ENGINE_FATAL_ERROR, UIC_LINK_LOST };
+	/* Decoded UFSHCD_UIC_* flags in the 6.12 ufshcd.c private enum, in
+	 * Samsung field order: DL PA_INIT, NAC, TC replay, NL, TL, DME.
+	 * Samsung does not count the generic PA line-reset indication.
+	 */
+	static const u32 layer[] = { BIT(0), BIT(1), BIT(2), BIT(3), BIT(4), BIT(5) };
+	unsigned long flags;
+
+	if (!(hba->errors & (INT_FATAL_ERRORS | UIC_ERROR)) || !ufs_sec_is_board_host(hba))
+		return;
+
+	spin_lock_irqsave(&irq_counts_lock, flags);
+	ufs_sec_count_bits(irq_counts.fatal, &irq_counts.fatal_total,
+			   fatal, ARRAY_SIZE(fatal), hba->errors);
+	if (hba->errors & UIC_ERROR)
+		ufs_sec_count_bits(irq_counts.layer, &irq_counts.layer_total,
+				   layer, ARRAY_SIZE(layer), hba->uic_error);
+	/* The core holds host_lock here, so the active command is stable. */
+	if ((hba->errors & UIC_ERROR) && (hba->uic_error & GENMASK(5, 0)) &&
+	    hba->active_uic_cmd)
+		ufs_sec_count_uic_command(hba->active_uic_cmd->command);
+	spin_unlock_irqrestore(&irq_counts_lock, flags);
+}
+
+static struct ufs_sec_irq_counts ufs_sec_irq_snapshot(void)
+{
+	struct ufs_sec_irq_counts snapshot;
+	unsigned long flags;
+
+	spin_lock_irqsave(&irq_counts_lock, flags);
+	snapshot = irq_counts;
+	spin_unlock_irqrestore(&irq_counts_lock, flags);
+	return snapshot;
+}
+
+static ssize_t SEC_UFS_uic_cmd_cnt_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	struct ufs_sec_irq_counts c = ufs_sec_irq_snapshot();
+
+	if (!irq_hook_active || !uic_wait_hook_active)
+		return -ENODATA;
+	return sysfs_emit(buf, "\"TESTMODE\":\"%u\",\"DME_GET\":\"%u\",\"DME_SET\":\"%u\""
 		",\"DME_PGET\":\"%u\",\"DME_PSET\":\"%u\",\"PWRON\":\"%u\",\"PWROFF\":\"%u\""
 		",\"DME_EN\":\"%u\",\"DME_RST\":\"%u\",\"EPRST\":\"%u\",\"LINKSTARTUP\":\"%u\""
 		",\"H8ENTER\":\"%u\",\"H8EXIT\":\"%u\"\n",
-		Z, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z);
+			  c.command[0], c.command[1], c.command[2], c.command[3],
+			  c.command[4], c.command[5], c.command[6], c.command[7],
+			  c.command[8], c.command[9], c.command[10], c.command[11],
+			  c.command[12]);
+}
+static DEVICE_ATTR_RO(SEC_UFS_uic_cmd_cnt);
 
-SEC_UFS_DATA_ATTR(SEC_UFS_uic_err_cnt, "\"PAERR\":\"%u\",\"DLPAINITERROR\":\"%u\",\"DLNAC\":\"%u\""
-		",\"DLTCREPLAY\":\"%u\",\"NLERR\":\"%u\",\"TLERR\":\"%u\",\"DMEERR\":\"%u\"\n",
-		Z, Z, Z, Z, Z, Z, Z);
+static ssize_t SEC_UFS_uic_err_cnt_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	struct ufs_sec_irq_counts c = ufs_sec_irq_snapshot();
 
-SEC_UFS_DATA_ATTR(SEC_UFS_fatal_cnt, "\"DFE\":\"%u\",\"CFE\":\"%u\",\"SBFE\":\"%u\""
-		",\"CEFE\":\"%u\",\"LLE\":\"%u\"\n", Z, Z, Z, Z, Z);
+	if (!irq_hook_active)
+		return -ENODATA;
+	return sysfs_emit(buf, "\"PAERR\":\"0\",\"DLPAINITERROR\":\"%u\",\"DLNAC\":\"%u\","
+			  "\"DLTCREPLAY\":\"%u\",\"NLERR\":\"%u\",\"TLERR\":\"%u\",\"DMEERR\":\"%u\"\n",
+			  c.layer[0], c.layer[1], c.layer[2], c.layer[3], c.layer[4], c.layer[5]);
+}
+static DEVICE_ATTR_RO(SEC_UFS_uic_err_cnt);
+
+static ssize_t SEC_UFS_fatal_cnt_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct ufs_sec_irq_counts c = ufs_sec_irq_snapshot();
+
+	if (!irq_hook_active)
+		return -ENODATA;
+	return sysfs_emit(buf, "\"DFE\":\"%u\",\"CFE\":\"%u\",\"SBFE\":\"%u\","
+			  "\"CEFE\":\"%u\",\"LLE\":\"%u\"\n",
+			  c.fatal[0], c.fatal[1], c.fatal[2], c.fatal[3], c.fatal[4]);
+}
+static DEVICE_ATTR_RO(SEC_UFS_fatal_cnt);
 
 SEC_UFS_DATA_ATTR(SEC_UFS_utp_cnt, "\"UTMRQTASK\":\"%u\",\"UTMRATASK\":\"%u\",\"UTRR\":\"%u\""
 		",\"UTRW\":\"%u\",\"UTRSYNCCACHE\":\"%u\",\"UTRUNMAP\":\"%u\",\"UTRETC\":\"%u\"\n",
@@ -381,17 +543,136 @@ SEC_UFS_DATA_ATTR(SEC_UFS_query_cnt, "\"NOPERR\":\"%u\",\"R_DESC\":\"%u\",\"W_DE
 		",\"R_ATTR\":\"%u\",\"W_ATTR\":\"%u\",\"R_FLAG\":\"%u\",\"S_FLAG\":\"%u\""
 		",\"C_FLAG\":\"%u\",\"T_FLAG\":\"%u\"\n", Z, Z, Z, Z, Z, Z, Z, Z, Z);
 
-SEC_UFS_DATA_ATTR(SEC_UFS_err_sum, "\"OPERR\":\"%u\",\"UICCMD\":\"%u\",\"UICERR\":\"%u\""
-		",\"FATALERR\":\"%u\",\"UTPERR\":\"%u\",\"QUERYERR\":\"%u\"\n",
-		Z, Z, Z, Z, Z, Z);
+static ssize_t SEC_UFS_err_sum_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct ufs_sec_irq_counts c = ufs_sec_irq_snapshot();
 
-SEC_UFS_DATA_ATTR(sense_err_count, "\"MEDIUM\":\"%u\",\"HWERR\":\"%u\"\n", Z, Z);
+	if (!irq_hook_active || !uic_wait_hook_active)
+		return -ENODATA;
+	return sysfs_emit(buf, "\"OPERR\":\"0\",\"UICCMD\":\"%u\",\"UICERR\":\"%u\","
+			  "\"FATALERR\":\"%u\",\"UTPERR\":\"0\",\"QUERYERR\":\"0\"\n",
+			  c.command_total, c.layer_total, c.fatal_total);
+}
+static DEVICE_ATTR_RO(SEC_UFS_err_sum);
 
-SEC_UFS_DATA_ATTR(sense_err_logging, "\"LBA0\":\"%lx\",\"LBA1\":\"%lx\",\"LBA2\":\"%lx\""
-		",\"LBA3\":\"%lx\",\"LBA4\":\"%lx\",\"LBA5\":\"%lx\""
-		",\"LBA6\":\"%lx\",\"LBA7\":\"%lx\",\"LBA8\":\"%lx\",\"LBA9\":\"%lx\""
-		",\"REGIONMAP\":\"%016llx\"\n",
-		ZL, ZL, ZL, ZL, ZL, ZL, ZL, ZL, ZL, ZL, 0ULL);
+static atomic_t medium_errors = ATOMIC_INIT(0);
+static atomic_t hardware_errors = ATOMIC_INIT(0);
+static bool sense_hook_active;
+
+/* Samsung sense_err_logging ABI: ten distinct LUN 0 command addresses. */
+#define UFS_SEC_REGION_BLOCKS	64000 /* 250 MiB at 4096 bytes per block */
+static DEFINE_SPINLOCK(sense_log_lock);
+static struct ufs_sec_sense_log {
+	u64 lba[10];
+	u64 regions;
+	unsigned int used;
+} sense_log;
+
+static void ufs_sec_log_medium_error(struct scsi_cmnd *cmd)
+{
+	u64 lun = cmd->device->lun, lba = 0;
+	unsigned int region, i;
+	unsigned long flags;
+
+	if (lun == 0) {
+		switch (cmd->cmnd[0]) {
+		case READ_6:
+		case WRITE_6:
+			lba = get_unaligned_be24(cmd->cmnd + 1) & 0x1fffff;
+			break;
+		case READ_10:
+		case WRITE_10:
+		case READ_12:
+		case WRITE_12:
+			lba = get_unaligned_be32(cmd->cmnd + 2);
+			break;
+		case READ_16:
+		case WRITE_16:
+			lba = get_unaligned_be64(cmd->cmnd + 2);
+			break;
+		default:
+			return;
+		}
+		region = min_t(u64, lba / UFS_SEC_REGION_BLOCKS, 52);
+	} else if (lun < 64) {
+		region = 64 - lun;
+	} else {
+		return;
+	}
+
+	spin_lock_irqsave(&sense_log_lock, flags);
+	sense_log.regions |= BIT_ULL(region);
+	if (!lun && sense_log.used < ARRAY_SIZE(sense_log.lba)) {
+		for (i = 0; i < sense_log.used; i++)
+			if (sense_log.lba[i] == lba)
+				break;
+		if (i == sense_log.used)
+			sense_log.lba[sense_log.used++] = lba;
+	}
+	spin_unlock_irqrestore(&sense_log_lock, flags);
+}
+
+static void ufs_sec_account_sense(void *unused, struct ufs_hba *hba,
+				  struct ufshcd_lrb *lrbp, struct cq_entry *cqe, int result)
+{
+	const struct utp_upiu_rsp *rsp = lrbp->ucd_rsp_ptr;
+	struct scsi_sense_hdr hdr;
+	unsigned int seglen, len;
+
+	if (result != SAM_STAT_CHECK_CONDITION || !ufs_sec_is_board_host(hba))
+		return;
+
+	/* UPIU data segment starts with the two-byte sense data length. */
+	seglen = be16_to_cpu(rsp->header.data_segment_length);
+	if (seglen <= sizeof(rsp->sr.sense_data_len))
+		return;
+	len = min_t(unsigned int, be16_to_cpu(rsp->sr.sense_data_len),
+		    seglen - sizeof(rsp->sr.sense_data_len));
+	len = min_t(unsigned int, len, sizeof(rsp->sr.sense_data));
+	if (!len || (rsp->sr.sense_data[0] & 0x7f) > 0x73)
+		return;
+	if (len < ((rsp->sr.sense_data[0] & 0x7f) >= 0x72 ? 2 : 3))
+		return;
+	if (!scsi_normalize_sense(rsp->sr.sense_data, len, &hdr))
+		return;
+	if (hdr.sense_key == MEDIUM_ERROR) {
+		atomic_inc(&medium_errors);
+		ufs_sec_log_medium_error(lrbp->cmd);
+	} else if (hdr.sense_key == HARDWARE_ERROR) {
+		atomic_inc(&hardware_errors);
+	}
+}
+
+static ssize_t sense_err_count_show(struct device *dev, struct device_attribute *attr,
+				    char *buf)
+{
+	if (!sense_hook_active)
+		return -ENODATA;
+	return sysfs_emit(buf, "\"MEDIUM\":\"%u\",\"HWERR\":\"%u\"\n",
+			  (u32)atomic_read(&medium_errors), (u32)atomic_read(&hardware_errors));
+}
+static DEVICE_ATTR_RO(sense_err_count);
+
+
+static ssize_t sense_err_logging_show(struct device *dev, struct device_attribute *attr,
+				      char *buf)
+{
+	struct ufs_sec_sense_log snapshot;
+	unsigned long flags;
+	unsigned int i;
+	int n = 0;
+
+	if (!sense_hook_active)
+		return -ENODATA;
+	spin_lock_irqsave(&sense_log_lock, flags);
+	snapshot = sense_log;
+	spin_unlock_irqrestore(&sense_log_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(snapshot.lba); i++)
+		n += sysfs_emit_at(buf, n, "\"LBA%u\":\"%llx\",", i, snapshot.lba[i]);
+	return n + sysfs_emit_at(buf, n, "\"REGIONMAP\":\"%016llx\"\n", snapshot.regions);
+}
+static DEVICE_ATTR_RO(sense_err_logging);
 
 static struct attribute *sec_ufs_error_attributes[] = {
 	&dev_attr_SEC_UFS_op_cnt.attr,
@@ -491,6 +772,30 @@ static int __init ufs_sec_sysfs_init(void)
 
 	INIT_DELAYED_WORK(&ufs_sec_work, ufs_sec_work_fn);
 
+	ret = register_trace_android_vh_ufs_wait_for_uic_cmd(ufs_sec_account_uic_result, NULL);
+	if (ret)
+		pr_err("cannot account for UIC command results: %d\n", ret);
+	else
+		uic_wait_hook_active = true;
+
+	ret = register_trace_android_vh_ufs_check_int_errors(ufs_sec_account_irq, NULL);
+	if (ret)
+		pr_err("cannot account for UFS interrupt errors: %d\n", ret);
+	else
+		irq_hook_active = true;
+
+	ret = register_trace_android_vh_ufs_send_command(ufs_sec_account_transfer, NULL);
+	if (ret)
+		pr_err("cannot account for UFS transfers: %d\n", ret);
+	else
+		transfer_hook_active = true;
+
+	ret = register_trace_android_vh_ufs_transfer_rsp_status(ufs_sec_account_sense, NULL);
+	if (ret)
+		pr_err("cannot account for UFS sense errors: %d\n", ret);
+	else
+		sense_hook_active = true;
+
 	sec_ufs_cmd_dev = sec_device_create(NULL, "ufs");
 	if (IS_ERR(sec_ufs_cmd_dev)) {
 		pr_err("Fail to create sysfs dev\n");
@@ -512,6 +817,16 @@ static void __exit ufs_sec_sysfs_exit(void)
 {
 	struct ufs_hba *hba;
 
+	if (uic_wait_hook_active)
+		unregister_trace_android_vh_ufs_wait_for_uic_cmd(ufs_sec_account_uic_result, NULL);
+	if (irq_hook_active)
+		unregister_trace_android_vh_ufs_check_int_errors(ufs_sec_account_irq, NULL);
+	if (sense_hook_active)
+		unregister_trace_android_vh_ufs_transfer_rsp_status(ufs_sec_account_sense, NULL);
+	if (transfer_hook_active)
+		unregister_trace_android_vh_ufs_send_command(ufs_sec_account_transfer, NULL);
+	if (transfer_hook_active || sense_hook_active || irq_hook_active || uic_wait_hook_active)
+		tracepoint_synchronize_unregister();
 	cancel_delayed_work_sync(&ufs_sec_work);
 
 	hba = ufs_vdi.hba;

@@ -1,0 +1,80 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 214e83b0..ecc5406c 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -4124,6 +4124,7 @@ static atomic_t ipa3_ssr_powerup_vote = ATOMIC_INIT(0);
+ /* Serialize modem state and IPACM messages, never the QMI waits. */
+ static DEFINE_MUTEX(ipa3_publish_lock);
+ static bool ipa3_mpss_down;
++static unsigned int ipa3_mpss_generation;
+ 
+ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			   unsigned long code,
+@@ -4165,6 +4166,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			ipa3_handle_modem_minidump();
+ 		mutex_lock(&ipa3_publish_lock);
+ 		ipa3_mpss_down = true;
++		ipa3_mpss_generation++;
+ 		ipa3_set_modem_up(false);
+ 		rmnet_ipa_send_ssr_notification(false);
+ 		mutex_unlock(&ipa3_publish_lock);
+@@ -4361,8 +4363,17 @@ static void rmnet_ipa_get_stats_and_update(void)
+ 	struct ipa_get_data_stats_req_msg_v01 req;
+ 	struct ipa_get_data_stats_resp_msg_v01 *resp;
+ 	struct ipa_msg_meta msg_meta;
++	unsigned int generation;
+ 	int rc;
+ 
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return;
++	}
++	generation = ipa3_mpss_generation;
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	resp = kzalloc(sizeof(struct ipa_get_data_stats_resp_msg_v01),
+ 		       GFP_KERNEL);
+ 	if (!resp)
+@@ -4383,7 +4394,14 @@ static void rmnet_ipa_get_stats_and_update(void)
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = IPA_TETHERING_STATS_UPDATE_STATS;
+ 	msg_meta.msg_len = sizeof(struct ipa_get_data_stats_resp_msg_v01);
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down || generation != ipa3_mpss_generation) {
++		mutex_unlock(&ipa3_publish_lock);
++		kfree(resp);
++		return;
++	}
+ 	rc = ipa_send_msg(&msg_meta, resp, rmnet_ipa_free_msg);
++	mutex_unlock(&ipa3_publish_lock);
+ 	if (rc) {
+ 		IPAWANERR("ipa_send_msg failed: %d\n", rc);
+ 		kfree(resp);
+@@ -4419,8 +4437,17 @@ static void rmnet_ipa_get_network_stats_and_update(void)
+ 	struct ipa_get_apn_data_stats_req_msg_v01 req;
+ 	struct ipa_get_apn_data_stats_resp_msg_v01 *resp;
+ 	struct ipa_msg_meta msg_meta;
++	unsigned int generation;
+ 	int rc;
+ 
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return;
++	}
++	generation = ipa3_mpss_generation;
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	resp = kzalloc(sizeof(struct ipa_get_apn_data_stats_resp_msg_v01),
+ 		       GFP_KERNEL);
+ 	if (!resp)
+@@ -4444,7 +4471,7 @@ static void rmnet_ipa_get_network_stats_and_update(void)
+ 	msg_meta.msg_type = IPA_TETHERING_STATS_UPDATE_NETWORK_STATS;
+ 	msg_meta.msg_len = sizeof(struct ipa_get_apn_data_stats_resp_msg_v01);
+ 	mutex_lock(&ipa3_publish_lock);
+-	if (ipa3_mpss_down) {
++	if (ipa3_mpss_down || generation != ipa3_mpss_generation) {
+ 		mutex_unlock(&ipa3_publish_lock);
+ 		kfree(resp);
+ 		return;

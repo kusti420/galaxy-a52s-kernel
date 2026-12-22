@@ -93,8 +93,8 @@ Behaviour (bugs that bite on a module build or on 6.12):
 
 Kept on purpose: the -ENODEV "mask" returned by `poll()` on a closed device (every bit set, so
 the HAL's `select()` wakes and its `read()` gets -ENODEV, exactly as on 5.4); IRQF_NO_SUSPEND +
-`enable_irq_wake` on the data IRQ (`DUPLICATED_IRQ_WQ_QC`); the unbalanced wake enable on
-mode changes (5.4 behaviour); no `.compat_ioctl` (`SEC_NFC_COMPAT_IOCTL` off on 5.4; the HAL is
+`enable_irq_wake` on the data IRQ (`DUPLICATED_IRQ_WQ_QC`); wake enable is balanced across
+mode changes by sec_nfc_irq_wake(). No `.compat_ioctl` (`SEC_NFC_COMPAT_IOCTL` off on 5.4; the HAL is
 64-bit); `/sys/class/nfc_test/test` world-readable (it power-cycles the chip: SELinux limits it).
 
 ## Userspace contract (what the vendor HAL expects)

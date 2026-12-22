@@ -222,6 +222,7 @@ static ssize_t mode_show(struct device *dev,
 	unsigned long timeout;
 	unsigned long timeout_2;
 	int32_t type[1];
+	bool warned = false;
 
 	if (pid != 0) {
 		timeout = jiffies + (2 * HZ);
@@ -232,8 +233,10 @@ static ssize_t mode_show(struct device *dev,
 
 		while (pid != 0) {
 			msleep(25);
-			if (time_after(jiffies, timeout))
+			if (!warned && time_after(jiffies, timeout)) {
 				pr_info("[FACTORY] %s: Timeout!!!\n", __func__);
+				warned = true;
+			}
 			if (time_after(jiffies, timeout_2)) {
 //				panic("force crash : ssc core\n");
 				pr_info("[FACTORY] pid %d\n", pid);

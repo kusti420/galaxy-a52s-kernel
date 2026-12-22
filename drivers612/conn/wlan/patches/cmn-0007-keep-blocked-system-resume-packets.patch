@@ -1,0 +1,11 @@
+--- a/htc/htc_send.c
++++ b/htc/htc_send.c
+@@ -1293,3 +1293,8 @@
+ 
++	/* Keep unsent resume commands when runtime PM or credits block TX. */
++	if (tx_queue == &sys_pm_queue && !HTC_QUEUE_EMPTY(tx_queue)) {
++		HTC_PACKET_QUEUE_TRANSFER_TO_HEAD(&pEndpoint->TxQueue, tx_queue);
++	}
++
+ 	if (!HTC_QUEUE_EMPTY(&pm_queue))
+ 		queue_htc_pm_packets(pEndpoint, &pm_queue);

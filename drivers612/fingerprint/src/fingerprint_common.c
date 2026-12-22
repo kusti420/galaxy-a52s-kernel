@@ -54,7 +54,8 @@ int set_fp_debug_timer(struct debug_logger *logger,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
 	setup_timer(&logger->dbg_timer, timer_func, 0);
 #else
-	timer_setup(&logger->dbg_timer, timer_func, 0);
+	/* Status logging can wait until the CPU leaves idle. */
+	timer_setup(&logger->dbg_timer, timer_func, TIMER_DEFERRABLE);
 #endif
 	logger->wq_dbg = create_singlethread_workqueue("fingerprint_debug_wq");
 	if (!logger->wq_dbg) {

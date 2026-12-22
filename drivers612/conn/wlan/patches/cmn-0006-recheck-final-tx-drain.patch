@@ -1,0 +1,13 @@
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -12997,6 +12997,10 @@
+ 	while ((tx_pending = dp_get_tx_pending((struct cdp_pdev *)pdev))) {
+ 		qdf_sleep(drain_wait_delay);
+ 		if (timeout <= 0) {
++			/* Completions may have arrived during the final sleep. */
++			tx_pending = dp_get_tx_pending((struct cdp_pdev *)pdev);
++			if (!tx_pending)
++				break;
+ 			dp_info("TX frames are pending %d, abort suspend",
+ 				tx_pending);
+ 			dp_find_missing_tx_comp(soc);

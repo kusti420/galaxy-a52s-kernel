@@ -1,0 +1,647 @@
+zram fc6adc6b (loop1212g/i): ramplus/7 proc reclaim + ramplus2 z1-z4 + ramplus3 z5 (= v3 0302c916) + kernel-wb-stat-lead-1212/counter.patch + kernel-wb-space-lead-1212/limit.patch, cumulative over mk.sh's lz4 source
+--- a/zram_drv.c
++++ b/zram_drv.c
+@@ -463,9 +463,12 @@
+ 	struct list_head entry;
+ };
+ 
++/* Pages read ahead of their consumers; also the most pages one prefetch pins at a time. */
++#define ZRAM_PREFETCH_BATCH 256
++
+ struct zram_prefetch_ctl {
+-	atomic_t num_inflight;
+-	wait_queue_head_t done_wait;
++	atomic_t num_inflight;	/* in-flight reads, plus one held by the submitter */
++	struct completion done;
+ };
+ 
+ struct zram_rb_req {
+@@ -740,6 +743,8 @@
+ 	zram->backing_dev = backing_dev;
+ 	zram->bitmap = bitmap;
+ 	zram->nr_pages = nr_pages;
++	/* Samsung sets the remaining budget after attaching RAM Plus backing. */
++	zram->wb_limit_enable = true;
+ 	up_write(&zram->init_lock);
+ 
+ 	pr_info("setup backing device %s\n", file_name);
+@@ -823,6 +828,7 @@
+ 	init_waitqueue_head(&wb_ctl->done_wait);
+ 	spin_lock_init(&wb_ctl->done_lock);
+ 	wb_ctl->processed_bytes = 0;
++	wb_ctl->stop = NULL;
+ 
+ 	for (i = 0; i < zram->wb_batch_size; i++) {
+ 		struct zram_wb_req *req;
+@@ -885,6 +891,7 @@
+ 		 * Failed wb requests should not be accounted in wb_limit
+ 		 * (if enabled).
+ 		 */
++		atomic64_inc(&zram->stats.bd_write_errors);
+ 		zram_account_writeback_rollback(zram);
+ 		zram_release_bdev_block(zram, req->blk_idx);
+ 		return err;
+@@ -1163,7 +1170,23 @@
+ static inline void zram_prefetch_dec_and_wake(struct zram_prefetch_ctl *pf_ctl)
+ {
+ 	if (atomic_dec_and_test(&pf_ctl->num_inflight))
+-		wake_up(&pf_ctl->done_wait);
++		complete(&pf_ctl->done);
++}
++
++static void zram_prefetch_ctl_init(struct zram_prefetch_ctl *pf_ctl)
++{
++	atomic_set(&pf_ctl->num_inflight, 1);
++	init_completion(&pf_ctl->done);
++}
++
++/*
++ * pf_ctl is on the submitter's stack. A completion, unlike wait_event() on num_inflight, does
++ * not return before the last reader has stopped touching it.
++ */
++static void zram_prefetch_wait(struct zram_prefetch_ctl *pf_ctl)
++{
++	zram_prefetch_dec_and_wake(pf_ctl);
++	wait_for_completion(&pf_ctl->done);
+ }
+ 
+ static void zram_deferred_prefetch(struct work_struct *w)
+@@ -1246,9 +1269,9 @@
+ 	u32 index = 0;
+ 	unsigned long blk_idx;
+ 	struct page *page = NULL;
++	unsigned int batch = 0;
+ 
+-	atomic_set(&pf_ctl.num_inflight, 0);
+-	init_waitqueue_head(&pf_ctl.done_wait);
++	zram_prefetch_ctl_init(&pf_ctl);
+ 
+ 	while ((pps = select_pp_slot(ctl))) {
+ 		index = pps->index;
+@@ -1264,8 +1287,11 @@
+ 
+ 		if (!page) {
+ 			page = alloc_page(GFP_KERNEL);
+-			if (!page)
+-				return -ENOMEM;
++			if (!page) {
++				/* reads in flight still use pf_ctl */
++				ret = -ENOMEM;
++				break;
++			}
+ 		}
+ 
+ 		/* Read the page from backing device and restore to zram */
+@@ -1276,6 +1302,11 @@
+ 
+ 		page = NULL;
+ 		release_pp_slot(zram, pps);
++		if (++batch == ZRAM_PREFETCH_BATCH) {
++			zram_prefetch_wait(&pf_ctl);
++			zram_prefetch_ctl_init(&pf_ctl);
++			batch = 0;
++		}
+ 		cond_resched();
+ 		continue;
+ 
+@@ -1287,7 +1318,7 @@
+ 	if (page)
+ 		__free_page(page);
+ 
+-	wait_event(pf_ctl.done_wait, atomic_read(&pf_ctl.num_inflight) == 0);
++	zram_prefetch_wait(&pf_ctl);
+ 	return ret;
+ }
+ 
+@@ -1307,6 +1338,11 @@
+ 			break;
+ 		}
+ 
++		if (wb_ctl->stop && wb_ctl->stop()) {
++			ret = -EINTR;
++			break;
++		}
++
+ 		while (!req) {
+ 			req = zram_select_idle_req(wb_ctl);
+ 			if (req)
+@@ -1317,7 +1353,16 @@
+ 
+ 			err = zram_complete_done_reqs(zram, wb_ctl);
+ 			/*
+-			 * BIO errors are not fatal, we continue and simply
++			 * Per-process reclaim is best effort. Once the backing
++			 * filesystem is full, drain in-flight writes and let a
++			 * later reclaim retry. Leave explicit writeback alone.
++			 */
++			if (wb_ctl->stop && err == -ENOSPC) {
++				ret = err;
++				goto drain;
++			}
++			/*
++			 * Other BIO errors are not fatal, we continue and simply
+ 			 * attempt to writeback the remaining objects (pages).
+ 			 * At the same time we need to signal user-space that
+ 			 * some writes (at least one, but also could be all of
+@@ -1383,12 +1428,16 @@
+ 		release_pp_slot(zram, pps);
+ 	}
+ 
++drain:
+ 	/*
+ 	 * Selected idle req, but never submitted it due to some error or
+ 	 * wb limit.
+ 	 */
+ 	if (req)
+ 		release_wb_req(req);
++	/* Likewise a block reserved for a slot that was then skipped. */
++	if (blk_idx != INVALID_BDEV_BLOCK)
++		zram_release_bdev_block(zram, blk_idx);
+ 
+ 	while (atomic_read(&wb_ctl->num_inflight) > 0) {
+ 		wait_event(wb_ctl->done_wait, !list_empty(&wb_ctl->done_reqs));
+@@ -1543,8 +1592,8 @@
+ 			       const char *buf, size_t len)
+ {
+ 	struct zram *zram = dev_to_zram(dev);
+-	u64 nr_pages = zram->disksize >> PAGE_SHIFT;
+-	unsigned long lo = 0, hi = nr_pages;
++	u64 nr_pages;
++	unsigned long lo = 0, hi;
+ 	struct zram_pp_ctl *pp_ctl = NULL;
+ 	struct zram_wb_ctl *wb_ctl = NULL;
+ 	char *args, *param, *val;
+@@ -1557,6 +1606,10 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/* Before init_lock is held, a reset can swap in a smaller table. */
++	nr_pages = zram->disksize >> PAGE_SHIFT;
++	hi = nr_pages;
++
+ 	/* Do not permit concurrent post-processing actions. */
+ 	if (atomic_xchg(&zram->pp_in_progress, 1)) {
+ 		up_read(&zram->init_lock);
+@@ -1756,21 +1809,25 @@
+ 	queue_work(system_highpri_wq, &req->work);
+ }
+ 
+-static void read_from_bdev_async(struct zram *zram, struct page *page,
+-				 u32 index, unsigned long blk_idx,
+-				 struct bio *parent)
++/*
++ * Must not fail silently: the caller completes the parent bio without an error
++ * when this returns 0, and the page would be used with stale content.
++ */
++static int read_from_bdev_async(struct zram *zram, struct page *page,
++				u32 index, unsigned long blk_idx,
++				struct bio *parent)
+ {
+ 	struct zram_rb_req *req;
+ 	struct bio *bio;
+ 
+ 	req = kmalloc(sizeof(*req), GFP_NOIO);
+ 	if (!req)
+-		return;
++		return -ENOMEM;
+ 
+ 	bio = bio_alloc(zram->bdev, 1, parent->bi_opf, GFP_NOIO);
+ 	if (!bio) {
+ 		kfree(req);
+-		return;
++		return -ENOMEM;
+ 	}
+ 
+ 	req->zram = zram;
+@@ -1786,6 +1843,7 @@
+ 	__bio_add_page(bio, page, PAGE_SIZE, 0);
+ 	bio_inc_remaining(parent);
+ 	submit_bio(bio);
++	return 0;
+ }
+ 
+ static void zram_sync_read(struct work_struct *w)
+@@ -1834,8 +1892,7 @@
+ 			return -EIO;
+ 		return read_from_bdev_sync(zram, page, index, blk_idx);
+ 	}
+-	read_from_bdev_async(zram, page, index, blk_idx, parent);
+-	return 0;
++	return read_from_bdev_async(zram, page, index, blk_idx, parent);
+ }
+ #else
+ static inline void reset_bdev(struct zram *zram) {};
+@@ -2315,6 +2372,20 @@
+ static DEVICE_ATTR_RO(mm_stat);
+ #ifdef CONFIG_ZRAM_WRITEBACK
+ static DEVICE_ATTR_RO(bd_stat);
++
++/* Count failed backing bios separately from swap frontend errors. */
++static ssize_t bd_write_errors_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	struct zram *zram = dev_to_zram(dev);
++	s64 failures;
++
++	down_read(&zram->init_lock);
++	failures = atomic64_read(&zram->stats.bd_write_errors);
++	up_read(&zram->init_lock);
++	return sysfs_emit(buf, "%lld\n", failures);
++}
++static DEVICE_ATTR_RO(bd_write_errors);
+ #endif
+ static DEVICE_ATTR_RO(debug_stat);
+ 
+@@ -2368,6 +2439,15 @@
+ {
+ 	unsigned long handle;
+ 
++	/*
++	 * The cached block holds the old contents. Drop it on every path that ends them, not
++	 * only in swap_slot_free_notify(): the notifier gives up when the slot is locked, and a
++	 * dirty swap cache page is written to its slot again without a notification. A later
++	 * writeback would then reuse a block with stale data.
++	 */
++	if (zram_prefetch_cache_exist(zram, index))
++		zram_prefetch_cache_drop(zram, index);
++
+ #ifdef CONFIG_ZRAM_TRACK_ENTRY_ACTIME
+ 	zram->table[index].ac_time = 0;
+ #endif
+@@ -2434,6 +2514,8 @@
+ 	memcpy_to_page(page, 0, src, size);
+ 	zs_unmap_object(zram->mem_pool, handle);
+ 
++	memzero_page(page, size, PAGE_SIZE - size);
++
+ 	return 0;
+ }
+ #endif
+@@ -2682,7 +2764,7 @@
+ 	if (!page)
+ 		return -ENOMEM;
+ 
+-	ret = zram_read_page(zram, page, index, bio);
++	ret = zram_read_page(zram, page, index, NULL);
+ 	if (!ret) {
+ 		memcpy_from_bvec(page_address(page) + offset, bvec);
+ 		ret = zram_write_page(zram, page, index);
+@@ -3102,7 +3184,7 @@
+ 	 */
+ 	if (offset) {
+ 		if (n <= (PAGE_SIZE - offset))
+-			return;
++			goto end_bio;
+ 
+ 		n -= (PAGE_SIZE - offset);
+ 		index++;
+@@ -3117,6 +3199,7 @@
+ 		n -= PAGE_SIZE;
+ 	}
+ 
++end_bio:
+ 	bio_endio(bio);
+ }
+ 
+@@ -3219,7 +3302,6 @@
+ 	}
+ 
+ 	zram_free_page(zram, index);
+-	zram_prefetch_cache_drop(zram, index);
+ 	zram_slot_unlock(zram, index);
+ }
+ 
+@@ -3254,6 +3336,7 @@
+ 	}
+ 
+ 	zram_comp_params_reset(zram);
++	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
+ }
+ 
+ static void zram_reset_device(struct zram *zram)
+@@ -3272,8 +3355,6 @@
+ 	memset(&zram->stats, 0, sizeof(zram->stats));
+ 	atomic_set(&zram->pp_in_progress, 0);
+ 	reset_bdev(zram);
+-
+-	comp_algorithm_set(zram, ZRAM_PRIMARY_COMP, default_compressor);
+ 	up_write(&zram->init_lock);
+ }
+ 
+@@ -3440,6 +3521,7 @@
+ 	&dev_attr_mm_stat.attr,
+ #ifdef CONFIG_ZRAM_WRITEBACK
+ 	&dev_attr_bd_stat.attr,
++	&dev_attr_bd_write_errors.attr,
+ #endif
+ 	&dev_attr_debug_stat.attr,
+ #ifdef CONFIG_ZRAM_MULTI_COMP
+@@ -3662,6 +3744,35 @@
+ 	return 0;
+ }
+ 
++/*
++ * The first initialised device with a backing device, with zram_index_mutex and its init_lock
++ * held so it cannot go away or be reset. Only one caller at a time: -EBUSY for the others.
++ */
++struct zram *zram_get_backed_device(int *err)
++{
++	struct zram *zram;
++	int id;
++
++	*err = -EBUSY;
++	if (!mutex_trylock(&zram_index_mutex))
++		return NULL;
++	idr_for_each_entry(&zram_index_idr, zram, id) {
++		down_read(&zram->init_lock);
++		if (init_done(zram) && zram->backing_dev)
++			return zram;
++		up_read(&zram->init_lock);
++	}
++	mutex_unlock(&zram_index_mutex);
++	*err = -ENODEV;
++	return NULL;
++}
++
++void zram_put_backed_device(struct zram *zram)
++{
++	up_read(&zram->init_lock);
++	mutex_unlock(&zram_index_mutex);
++}
++
+ static void destroy_devices(void)
+ {
+ 	class_unregister(&zram_control_class);
+@@ -3709,6 +3820,9 @@
+ 		num_devices--;
+ 	}
+ 
++#if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
++	zram_proc_reclaim_init();
++#endif
+ 	return 0;
+ 
+ out_error:
+@@ -3718,6 +3832,9 @@
+ 
+ static void __exit zram_exit(void)
+ {
++#if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
++	zram_proc_reclaim_exit();
++#endif
+ 	destroy_devices();
+ }
+ 
+--- a/zram_drv.h
++++ b/zram_drv.h
+@@ -92,6 +92,7 @@
+ #ifdef	CONFIG_ZRAM_WRITEBACK
+ 	atomic64_t bd_count;		/* no. of pages in backing device */
+ 	atomic64_t bd_reads;		/* no. of reads from backing device */
++	atomic64_t bd_write_errors;	/* failed backing write bios */
+ 	atomic64_t bd_writes;		/* no. of writes from backing device */
+ #endif
+ };
+@@ -180,6 +181,8 @@
+ 	atomic_t num_inflight;
+ 	struct rcu_head rcu;
+ 	u64 processed_bytes;
++	/* optional: non-zero ends the writeback early, pages not yet written stay in zram */
++	int (*stop)(void);
+ };
+ 
+ struct zram_wb_ctl *init_wb_ctl(struct zram *zram);
+@@ -195,7 +198,25 @@
+ int zram_prefetch_slots(struct zram *zram, struct zram_pp_ctl *ctl);
+ #endif
+ 
++/*
++ * a52sxq: /proc/<pid>/reclaim "writeback"/"prefetch". Keep this struct in sync with
++ * fs/proc/task_mmu.c: the functions are looked up by name, so there is no CRC check. Any
++ * change needs a new function name.
++ */
++struct a52_reclaim_zram_ops {
++	struct module *owner;
++	int (*writeback)(struct mm_struct *mm, int (*stop)(void));
++	int (*prefetch)(struct mm_struct *mm);
++};
++int a52_reclaim_zram_register_v1(const struct a52_reclaim_zram_ops *ops);
++void a52_reclaim_zram_unregister_v1(const struct a52_reclaim_zram_ops *ops);
++
++struct zram *zram_get_backed_device(int *err);
++void zram_put_backed_device(struct zram *zram);
++
+ #if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
++void zram_proc_reclaim_init(void);
++void zram_proc_reclaim_exit(void);
+ void zram_prefetch_cache_init(struct zram *zram);
+ void zram_prefetch_cache_destroy(struct zram *zram);
+ bool zram_prefetch_cache_exist(struct zram *zram, u32 index);
+--- a/zram_ioctl.c
++++ b/zram_ioctl.c
+@@ -11,6 +11,8 @@
+ #include <linux/sched.h>
+ #include <linux/list.h>
+ #include <linux/mm.h>
++#include <linux/hugetlb_inline.h>
++#include <linux/sched/mm.h>
+ #include <linux/swap.h>
+ #include <linux/slab.h>
+ #include <linux/sched/task.h>
+@@ -30,6 +32,8 @@
+ 	unsigned int cmd;
+ 	u64 nr_remaining_pages;
+ 	unsigned long next_addr;
++	bool proc;		/* /proc/<pid>/reclaim: Samsung 5.4 rules */
++	int (*stop)(void);	/* proc writeback only */
+ };
+ 
+ static inline bool can_do_file_pageout(struct vm_area_struct *vma)
+@@ -68,6 +72,15 @@
+ 	unsigned long addr;
+ 	unsigned long index;
+ 	u64 nr_pages = zram->disksize >> PAGE_SHIFT;
++	int err;
++
++	if (private->stop) {
++		if (mmap_lock_is_contended(walk->mm))
++			return -EPERM;
++		err = private->stop();
++		if (err)
++			return err;
++	}
+ 
+ 	for (addr = start; addr < end; addr += PAGE_SIZE) {
+ 		if (private->nr_remaining_pages == 0) {
+@@ -101,6 +114,10 @@
+ 		if (unlikely(index >= nr_pages))
+ 			goto unlock_swap_device;
+ 
++		/* shared with another process: writing it out would slow both */
++		if (private->proc && swp_swapcount(entry) > 1)
++			goto unlock_swap_device;
++
+ 		if (cmd == ZRAM_ANDROID_IOC_PROCESS_RANGE_WRITEBACK) {
+ 			/* Use PAGE_WRITEBACK for single index */
+ 			scan_slots_for_writeback(zram, 0, index, index+1,
+@@ -302,6 +319,160 @@
+ 	return ret;
+ }
+ 
++/*
++ * a52sxq: "writeback" and "prefetch" of /proc/<pid>/reclaim, with the rules of Samsung's 5.4
++ * kernel (fs/proc/task_mmu.c reclaim_write): private anonymous VMAs only, swap entries used by
++ * one process only, one writeback at a time (-EBUSY), and no error for a missing backing device,
++ * an exhausted writeback_limit, a full device or a failed write: those pages stay in zram.
++ *
++ * mm is only held by mm_count while pages are written, so an exiting process frees its memory
++ * right away. Slots freed meanwhile lose ZRAM_PP_SLOT and are skipped.
++ */
++static int zram_proc_scan(struct mm_struct *mm, struct zram_process_walk_private *private)
++{
++	struct vm_area_struct *vma;
++	int ret = 0;
++
++	if (!mmget_not_zero(mm))
++		return 0;
++
++	if (mmap_read_lock_killable(mm)) {
++		ret = -EINTR;
++		goto put;
++	}
++	VMA_ITERATOR(vmi, mm, 0);
++	for_each_vma(vmi, vma) {
++		if (vma->vm_file || is_vm_hugetlb_page(vma))
++			continue;
++		ret = walk_page_range(mm, vma->vm_start, vma->vm_end, &zram_walk_ops, private);
++		if (ret)
++			break;
++	}
++	mmap_read_unlock(mm);
++put:
++	mmput(mm);
++	return ret;
++}
++
++static int zram_proc_writeback(struct mm_struct *mm, int (*stop)(void))
++{
++	struct zram_process_walk_private private = {
++		.cmd = ZRAM_ANDROID_IOC_PROCESS_RANGE_WRITEBACK,
++		.nr_remaining_pages = NR_PAGES_UNLIMITED,
++		.proc = true,
++		.stop = stop,
++	};
++	struct zram_wb_ctl *wb_ctl;
++	struct zram *zram;
++	int ret;
++
++	/* As the ioctl: an app must not spend the writeback budget on its own. */
++	if (!capable(CAP_SYS_NICE))
++		return -EPERM;
++
++	zram = zram_get_backed_device(&ret);
++	if (!zram)
++		return ret == -ENODEV ? 0 : ret;
++
++	ret = 0;
++	if (zram->wb_limit_enable && !zram->bd_wb_limit)
++		goto put;
++
++	if (atomic_xchg(&zram->pp_in_progress, 1)) {
++		ret = -EBUSY;
++		goto put;
++	}
++
++	ret = -ENOMEM;
++	private.zram = zram;
++	private.pp_ctl = init_pp_ctl();
++	if (!private.pp_ctl)
++		goto clear;
++	wb_ctl = init_wb_ctl(zram);
++	if (!wb_ctl)
++		goto release;
++	wb_ctl->stop = stop;
++
++	/* 5.4 reports an interrupted scan, but still writes what it had collected */
++	ret = zram_proc_scan(mm, &private);
++	zram_writeback_slots(zram, private.pp_ctl, wb_ctl);
++
++	release_wb_ctl(wb_ctl);
++release:
++	release_pp_ctl(zram, private.pp_ctl);
++clear:
++	atomic_set(&zram->pp_in_progress, 0);
++put:
++	zram_put_backed_device(zram);
++	return ret;
++}
++
++/* Advisory: pages that are not prefetched are read when they are touched. */
++static int zram_proc_prefetch(struct mm_struct *mm)
++{
++	struct zram_process_walk_private private = {
++		.cmd = ZRAM_ANDROID_IOC_PROCESS_PREFETCH,
++		.nr_remaining_pages = NR_PAGES_UNLIMITED,
++		.proc = true,
++	};
++	struct zram *zram;
++	int ret;
++
++	if (!capable(CAP_SYS_NICE))
++		return -EPERM;
++
++	zram = zram_get_backed_device(&ret);
++	if (!zram)
++		return 0;
++	if (atomic_xchg(&zram->pp_in_progress, 1))
++		goto put;
++
++	private.zram = zram;
++	private.pp_ctl = init_pp_ctl();
++	if (private.pp_ctl) {
++		zram_proc_scan(mm, &private);
++		zram_prefetch_slots(zram, private.pp_ctl);
++		release_pp_ctl(zram, private.pp_ctl);
++	}
++	atomic_set(&zram->pp_in_progress, 0);
++put:
++	zram_put_backed_device(zram);
++	return 0;
++}
++
++static const struct a52_reclaim_zram_ops zram_proc_ops = {
++	.owner = THIS_MODULE,
++	.writeback = zram_proc_writeback,
++	.prefetch = zram_proc_prefetch,
++};
++static bool zram_proc_registered;
++
++/* Looked up by name: this module must also load on an Image without the hook. */
++void zram_proc_reclaim_init(void)
++{
++	typeof(&a52_reclaim_zram_register_v1) reg = symbol_get(a52_reclaim_zram_register_v1);
++
++	if (!reg) {
++		pr_info("no /proc/<pid>/reclaim hook in this kernel\n");
++		return;
++	}
++	zram_proc_registered = !reg(&zram_proc_ops);
++	symbol_put(a52_reclaim_zram_register_v1);
++}
++
++void zram_proc_reclaim_exit(void)
++{
++	typeof(&a52_reclaim_zram_unregister_v1) unreg;
++
++	if (!zram_proc_registered)
++		return;
++	unreg = symbol_get(a52_reclaim_zram_unregister_v1);
++	if (WARN_ON(!unreg))
++		return;
++	unreg(&zram_proc_ops);
++	symbol_put(a52_reclaim_zram_unregister_v1);
++}
++
+ int zram_ioctl(struct block_device *bdev, blk_mode_t mode,
+ 	       unsigned int cmd, unsigned long arg)
+ {

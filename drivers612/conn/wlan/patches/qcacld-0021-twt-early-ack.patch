@@ -1,0 +1,201 @@
+--- a/os_if/twt/src/osif_twt_ext_req.c
++++ b/os_if/twt/src/osif_twt_ext_req.c
+@@ -423,13 +423,12 @@
+  * osif_twt_ack_wait_response: TWT wait for ack event if it's supported
+  * @psoc: psoc context
+  * @request: OSIF request cookie
+- * @twt_cmd: TWT command for which ack event come
+  *
+  * Return: QDF_STATUS
+  */
+ static QDF_STATUS
+ osif_twt_ack_wait_response(struct wlan_objmgr_psoc *psoc,
+-			   struct osif_request *request, int twt_cmd)
++			   struct osif_request *request)
+ {
+ 	struct twt_ack_context *ack_priv;
+ 	int ret = 0;
+@@ -443,7 +442,6 @@
+ 	}
+ 
+ 	ack_priv = osif_request_priv(request);
+-	ack_priv->twt_cmd_ack = twt_cmd;
+ 
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+@@ -469,7 +467,7 @@
+ 			struct twt_add_dialog_param *twt_params)
+ {
+ 	QDF_STATUS status;
+-	int twt_cmd, ret = 0;
++	int ret = 0;
+ 	struct osif_request *request;
+ 	struct twt_ack_context *ack_priv;
+ 	void *context;
+@@ -484,6 +482,8 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	ack_priv = osif_request_priv(request);
++	ack_priv->twt_cmd_ack = HOST_TWT_ADD_DIALOG_CMDID;
+ 	context = osif_request_cookie(request);
+ 
+ 	status = ucfg_twt_setup_req(psoc, twt_params, context);
+@@ -493,8 +493,7 @@
+ 		goto cleanup;
+ 	}
+ 
+-	twt_cmd = HOST_TWT_ADD_DIALOG_CMDID;
+-	status = osif_twt_ack_wait_response(psoc, request, twt_cmd);
++	status = osif_twt_ack_wait_response(psoc, request);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		/*
+ 		 * If the TWT ack event comes after the timeout or
+@@ -508,7 +507,6 @@
+ 		goto cleanup;
+ 	}
+ 
+-	ack_priv = osif_request_priv(request);
+ 	if (ack_priv->status) {
+ 		osif_err("Received TWT ack error: %d. Reset twt command",
+ 			 ack_priv->status);
+@@ -560,7 +558,7 @@
+ 			struct twt_pause_dialog_cmd_param *twt_params)
+ {
+ 	QDF_STATUS status;
+-	int ret = 0, twt_cmd;
++	int ret = 0;
+ 	struct osif_request *request;
+ 	struct twt_ack_context *ack_priv;
+ 	void *context;
+@@ -575,6 +573,8 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	ack_priv = osif_request_priv(request);
++	ack_priv->twt_cmd_ack = HOST_TWT_PAUSE_DIALOG_CMDID;
+ 	context = osif_request_cookie(request);
+ 
+ 	status = ucfg_twt_pause_req(psoc, twt_params, context);
+@@ -584,14 +584,12 @@
+ 		goto cleanup;
+ 	}
+ 
+-	twt_cmd = HOST_TWT_PAUSE_DIALOG_CMDID;
+-	status = osif_twt_ack_wait_response(psoc, request, twt_cmd);
++	status = osif_twt_ack_wait_response(psoc, request);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		ret = qdf_status_to_os_return(status);
+ 		goto cleanup;
+ 	}
+ 
+-	ack_priv = osif_request_priv(request);
+ 	if (ack_priv->status != HOST_TWT_PAUSE_STATUS_OK) {
+ 		osif_err("Received TWT ack error:%d. Reset twt command",
+ 			 ack_priv->status);
+@@ -633,7 +631,7 @@
+ 			       struct twt_del_dialog_param *twt_params)
+ {
+ 	QDF_STATUS status;
+-	int twt_cmd, ret = 0;
++	int ret = 0;
+ 	struct osif_request *request;
+ 	struct twt_ack_context *ack_priv;
+ 	void *context;
+@@ -648,6 +646,8 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	ack_priv = osif_request_priv(request);
++	ack_priv->twt_cmd_ack = HOST_TWT_DEL_DIALOG_CMDID;
+ 	context = osif_request_cookie(request);
+ 
+ 	status = ucfg_twt_teardown_req(psoc, twt_params, context);
+@@ -657,9 +657,7 @@
+ 		goto cleanup;
+ 	}
+ 
+-	twt_cmd = HOST_TWT_DEL_DIALOG_CMDID;
+-
+-	status = osif_twt_ack_wait_response(psoc, request, twt_cmd);
++	status = osif_twt_ack_wait_response(psoc, request);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		ucfg_twt_reset_active_command(psoc, &twt_params->peer_macaddr,
+ 					      twt_params->dialog_id);
+@@ -667,7 +665,6 @@
+ 		goto cleanup;
+ 	}
+ 
+-	ack_priv = osif_request_priv(request);
+ 	if (ack_priv->status != HOST_TWT_DEL_STATUS_OK) {
+ 		osif_err("Received TWT ack error:%d. Reset twt command",
+ 			  ack_priv->status);
+@@ -719,7 +716,7 @@
+ 			struct twt_resume_dialog_cmd_param *twt_params)
+ {
+ 	QDF_STATUS status;
+-	int ret = 0, twt_cmd;
++	int ret = 0;
+ 	struct osif_request *request;
+ 	struct twt_ack_context *ack_priv;
+ 	void *context;
+@@ -734,6 +731,8 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	ack_priv = osif_request_priv(request);
++	ack_priv->twt_cmd_ack = HOST_TWT_RESUME_DIALOG_CMDID;
+ 	context = osif_request_cookie(request);
+ 
+ 	status = ucfg_twt_resume_req(psoc, twt_params, context);
+@@ -743,14 +742,12 @@
+ 		goto cleanup;
+ 	}
+ 
+-	twt_cmd = HOST_TWT_RESUME_DIALOG_CMDID;
+-	status = osif_twt_ack_wait_response(psoc, request, twt_cmd);
++	status = osif_twt_ack_wait_response(psoc, request);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		ret = qdf_status_to_os_return(status);
+ 		goto cleanup;
+ 	}
+ 
+-	ack_priv = osif_request_priv(request);
+ 	if (ack_priv->status != HOST_TWT_RESUME_STATUS_OK) {
+ 		osif_err("Received TWT ack error:%d. Reset twt command",
+ 			 ack_priv->status);
+@@ -800,7 +797,7 @@
+ 			struct twt_nudge_dialog_cmd_param *twt_params)
+ {
+ 	QDF_STATUS status;
+-	int ret = 0, twt_cmd;
++	int ret = 0;
+ 	struct osif_request *request;
+ 	struct twt_ack_context *ack_priv;
+ 	void *context;
+@@ -815,6 +812,8 @@
+ 		return -ENOMEM;
+ 	}
+ 
++	ack_priv = osif_request_priv(request);
++	ack_priv->twt_cmd_ack = HOST_TWT_NUDGE_DIALOG_CMDID;
+ 	context = osif_request_cookie(request);
+ 
+ 	status = ucfg_twt_nudge_req(psoc, twt_params, context);
+@@ -824,15 +823,12 @@
+ 		goto cleanup;
+ 	}
+ 
+-	twt_cmd = HOST_TWT_NUDGE_DIALOG_CMDID;
+-
+-	status = osif_twt_ack_wait_response(psoc, request, twt_cmd);
++	status = osif_twt_ack_wait_response(psoc, request);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		ret = qdf_status_to_os_return(status);
+ 		goto cleanup;
+ 	}
+ 
+-	ack_priv = osif_request_priv(request);
+ 	if (ack_priv->status != HOST_TWT_NUDGE_STATUS_OK) {
+ 		osif_err("Received TWT ack error:%d. Reset twt command",
+ 			 ack_priv->status);

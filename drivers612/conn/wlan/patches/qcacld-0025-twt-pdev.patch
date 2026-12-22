@@ -1,0 +1,10 @@
+--- a/components/umac/twt/core/src/wlan_twt_main.c
++++ b/components/umac/twt/core/src/wlan_twt_main.c
+@@ -1514,6 +1514,7 @@
+ 	status = wlan_twt_check_all_twt_support(psoc, req->dialog_id);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		twt_err("All TWT sessions not supported by target");
++		wlan_objmgr_pdev_release_ref(pdev, WLAN_TWT_ID);
+ 		return status;
+ 	}
+ 

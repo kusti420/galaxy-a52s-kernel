@@ -40,13 +40,20 @@
  * NOT here: /sys/class/kgsl/kgsl-3d0/force_{clk,rail}_on. Those attributes exist; their store()
  * returns -EOPNOTSUPP because the GPU has a GMU (kgsl_pwrctrl.c __force_on_store): fix belongs there.
  *
- * Parameters: groups (0444, bit 1 = bw nodes, 2 = schedutil files, 4 = sysctls; default 7),
- * forward (0644, bit 1 = bw nodes -> bwmon (default), bit 4 = sched_boost -> WALT; default 1).
+ *   group 16 /sys/devices/system/cpu/cpuN/sched_load_boost (5.4 WALT, drivers/base/cpu.c): percent added to the
+ *            load of CPU N in the frequency request. 6.12 WALT has the same factor and range per policy, as the
+ *            "boost" tunable of its governor. See group 16 below.
+ *
+ * Parameters: groups (0444, bit 1 = bw nodes, 2 = schedutil files, 4 = sysctls, 8 = walt sysctl aliases,
+ * 16 = sched_load_boost; default 31), forward (0644, bit 1 = bw nodes -> bwmon (default), bit 4 = sched_boost -> WALT,
+ * bit 16 = sched_load_boost -> walt governor (default OFF: the vendor post_boot script then also gives gold and prime
+ * -6 at every boot, as on 5.4; without it the files accept and remember); default 1).
  * RULES of this file: a store never returns an error for a well-formed number (a failing forward is
  * logged, the value kept: an error would bring the retry storm back); nothing here divides by a
  * written value; every value is clamped before it is forwarded; module init never fails.
  */
 #define pr_fmt(fmt) "a52sxq_bwcompat: " fmt
+#include <linux/cpu.h>
 #include <linux/cpufreq.h>
 #include <linux/device.h>
 #include <linux/sysctl.h>
@@ -74,12 +81,13 @@ static inline struct kernfs_node *a52_kn_parent(struct kernfs_node *kn) { return
 #define G_SCHEDUTIL	0x2
 #define G_SYSCTL	0x4
 #define G_WALTFWD	0x8
-static unsigned int groups = G_BW | G_SCHEDUTIL | G_SYSCTL | G_WALTFWD;
+#define G_LOADBOOST	0x10
+static unsigned int groups = G_BW | G_SCHEDUTIL | G_SYSCTL | G_WALTFWD | G_LOADBOOST;
 module_param(groups, uint, 0444);
-MODULE_PARM_DESC(groups, "node groups to create: 1 bw_hwmon devfreq nodes, 2 schedutil hispeed files, 4 /proc/sys/kernel/sched_* (default 7)");
+MODULE_PARM_DESC(groups, "node groups to create: 1 bw_hwmon devfreq nodes, 2 schedutil hispeed files, 4 /proc/sys/kernel/sched_*, 8 walt sysctl aliases, 16 cpuN/sched_load_boost (default 31)");
 static unsigned int forward = G_BW;
 module_param(forward, uint, 0644);
-MODULE_PARM_DESC(forward, "forward writes: 1 bw nodes -> bus_dcvs bwmon (default), 4 sched_boost -> WALT sched_set_boost (default off)");
+MODULE_PARM_DESC(forward, "forward writes: 1 bw nodes -> bus_dcvs bwmon (default), 4 sched_boost -> WALT sched_set_boost (default off), 16 sched_load_boost -> policyN/walt/boost (default off)");
 
 #define NATTR 6
 static const char *const bw_attr_names[NATTR] = {
@@ -239,7 +247,11 @@ static ssize_t max_store(struct kobject *kobj, struct kobj_attribute *attr, cons
 	if (!(forward & G_BW))
 		return n;
 	snprintf(path, sizeof(path), "%s/max_freq", b->target);
-	snprintf(val, sizeof(val), "%u", mbps_to_khz(min(v, 100000U), b->width));
+	/* 5.4 devfreq uses zero to remove the cap. bwmon clamps to
+	 * [min_freq, hw_max_freq], so request the upper bound explicitly.
+	 */
+	snprintf(val, sizeof(val), "%u",
+		 v ? mbps_to_khz(min(v, 100000U), b->width) : U32_MAX);
 	ret = attr_store(path, val);
 	if (ret < 0)
 		pr_warn_ratelimited("%s <- %s: %zd (not applied)\n", path, val, ret);
@@ -670,6 +682,156 @@ static void wf_exit(void)
 	}
 }
 
+/* ------------------------------------------------------------------ group 16: cpuN/sched_load_boost -> policyN/walt/boost
+ * 5.4: util and nl of CPU N are scaled by (100 + boost) / 100 in the frequency request only (walt.c
+ * __cpu_util_freq_walt()); task placement and pl see the plain load. 6.12 waltgov_next_freq_shared() applies
+ * the same factor, but one per policy. The policy gets the maximum of its CPUs: exact when they are equal (all
+ * known users write whole clusters), otherwise no CPU asks for less than on 5.4.
+ * The perf HAL reads and writes one CPU after the other and writes back what it read when the lock is released. So a
+ * read returns the CPU's own value, not the policy's, which the write for the previous CPU may have changed.
+ * A value written to policyN/walt/boost by somebody else becomes the value of all its CPUs.
+ * Without the walt governor (vendor post_boot writes before it is selected) a value is kept and applied by the poll.
+ * Lock order: lb_lock, policy->rwsem, then the governor's own locks. */
+static DEFINE_MUTEX(lb_lock);
+static int lb_val[NR_CPUS];		/* the 5.4 per-CPU value */
+static int lb_applied[NR_CPUS];		/* what the CPU's policy last got from us or had when we looked */
+static struct cpumask lb_dirty;		/* written, not yet given to the policy */
+static struct cpumask lb_files;
+static struct delayed_work lb_work;
+static unsigned int lb_polls;
+
+static void lb_sync_policy(struct cpufreq_policy *policy, char *page)
+{
+	char path[96], val[16];
+	int cur, want = INT_MIN;
+	unsigned int cpu;
+	ssize_t n;
+
+	snprintf(path, sizeof(path), "devices/system/cpu/cpufreq/%s/walt/boost", kobject_name(&policy->kobj));
+	memset(page, 0, PAGE_SIZE);
+	if (attr_io(path, NULL, page) < 0 || kstrtoint(strim(page), 10, &cur))
+		return;		/* other governor */
+	if (cpumask_intersects(&lb_dirty, policy->related_cpus)) {
+		for_each_cpu(cpu, policy->related_cpus)
+			want = max(want, lb_val[cpu]);
+		if (want != cur) {
+			snprintf(val, sizeof(val), "%d", want);
+			memset(page, 0, PAGE_SIZE);
+			n = attr_io(path, val, page);
+			if (n < 0) {
+				pr_warn_ratelimited("%s <- %s: %zd (not applied)\n", path, val, n);
+				return;
+			}
+		}
+		cpumask_andnot(&lb_dirty, &lb_dirty, policy->related_cpus);
+		cur = want;
+	} else if (cur != lb_applied[cpumask_first(policy->related_cpus)]) {
+		for_each_cpu(cpu, policy->related_cpus)
+			lb_val[cpu] = cur;
+	}
+	for_each_cpu(cpu, policy->related_cpus)
+		lb_applied[cpu] = cur;
+}
+
+/* lb_lock held */
+static void lb_sync(void)
+{
+	char *page;
+	unsigned int cpu;
+
+	lockdep_assert_held(&lb_lock);
+	if (!(forward & G_LOADBOOST))
+		return;
+	page = kzalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!page)
+		return;
+	for_each_possible_cpu(cpu) {
+		struct cpufreq_policy *policy = cpufreq_cpu_get(cpu);
+
+		if (!policy)
+			continue;
+		/* the governor frees the kobject of its tunables under the write lock */
+		down_read(&policy->rwsem);
+		if (cpumask_first(policy->cpus) == cpu)
+			lb_sync_policy(policy, page);
+		up_read(&policy->rwsem);
+		cpufreq_cpu_put(policy);
+	}
+	kfree(page);
+}
+
+static ssize_t sched_load_boost_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	int v;
+
+	mutex_lock(&lb_lock);
+	lb_sync();
+	v = lb_val[dev->id];
+	mutex_unlock(&lb_lock);
+	return sysfs_emit(buf, "%d\n", v);
+}
+
+/* number format, range and errors as on 5.4 */
+static ssize_t sched_load_boost_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t n)
+{
+	int v, ret = kstrtoint(buf, 0, &v);
+
+	if (ret)
+		return ret;
+	if (v < -100 || v > 1000)
+		return -EINVAL;
+	mutex_lock(&lb_lock);
+	lb_sync();		/* first take over a value somebody else gave the policy */
+	lb_val[dev->id] = v;
+	cpumask_set_cpu(dev->id, &lb_dirty);
+	lb_sync();
+	mutex_unlock(&lb_lock);
+	return n;
+}
+static DEVICE_ATTR_RW(sched_load_boost);
+
+/* the governor may be selected after the write; same intervals as su_work_fn() */
+static void lb_work_fn(struct work_struct *w)
+{
+	mutex_lock(&lb_lock);
+	lb_sync();
+	mutex_unlock(&lb_lock);
+	lb_polls++;
+	queue_delayed_work(system_power_efficient_wq, &lb_work, lb_polls < 60 ? 2 * HZ : 30 * HZ);
+}
+
+static void lb_init(void)
+{
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct device *dev = get_cpu_device(cpu);
+		struct kernfs_node *kn;
+
+		if (!dev || !dev->kobj.sd)
+			continue;
+		kn = kernfs_find_and_get(dev->kobj.sd, dev_attr_sched_load_boost.attr.name);
+		if (kn) {		/* the kernel has the real one */
+			kernfs_put(kn);
+			continue;
+		}
+		if (!device_create_file(dev, &dev_attr_sched_load_boost))
+			cpumask_set_cpu(cpu, &lb_files);
+	}
+	pr_info("cpuN/sched_load_boost -> policyN/walt/boost: %u CPUs\n", cpumask_weight(&lb_files));
+	INIT_DEFERRABLE_WORK(&lb_work, lb_work_fn);
+	queue_delayed_work(system_power_efficient_wq, &lb_work, HZ);
+}
+
+static void lb_exit(void)
+{
+	unsigned int cpu;
+
+	for_each_cpu(cpu, &lb_files)
+		device_remove_file(get_cpu_device(cpu), &dev_attr_sched_load_boost);
+	cancel_delayed_work_sync(&lb_work);
+}
+
 /* ------------------------------------------------------------------ init: nothing here may fail the load */
 static void bw_init(void)
 {
@@ -713,6 +875,8 @@ static int __init a52_bwcompat_init(void)
 	}
 	if (groups & G_WALTFWD)
 		wf_init();
+	if (groups & G_LOADBOOST)
+		lb_init();
 	if (groups & G_SCHEDUTIL) {
 		unsigned int a, b;
 
@@ -729,6 +893,8 @@ static void __exit a52_bwcompat_exit(void)
 {
 	unsigned int i;
 
+	if (groups & G_LOADBOOST)
+		lb_exit();
 	if (groups & G_SCHEDUTIL) {
 		su_stop = true;
 		cancel_delayed_work_sync(&su_work);

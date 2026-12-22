@@ -1,0 +1,297 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index e5c31f58..abe1d479 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -94,6 +94,64 @@ static struct ipa_mhi_prime_aggr_info_req_msg_v01 aggr_req = {
+ 
+ /* QMI A5 service */
+ 
++/* Registration and the INIT completion run on different queues.
++ * Each registration gets one completion attempt when both have arrived.
++ * Other request handlers reuse client_sq, so retain the registered peer.
++ */
++static DEFINE_MUTEX(ipa3_ind_lock);
++static struct sockaddr_qrtr ipa3_ind_peer;
++static unsigned int ipa3_ind_seq;
++static bool ipa3_master_ready;
++
++static void ipa3_master_complete(struct qmi_handle *handle,
++				 const struct sockaddr_qrtr *registration)
++{
++	struct ipa_master_driver_init_complt_ind_msg_v01 ind = { };
++	struct sockaddr_qrtr peer;
++	unsigned int seq;
++	int rc;
++
++	mutex_lock(&ipa3_ind_lock);
++	if (workqueues_stopped || !handle)
++		goto out;
++
++	if (registration) {
++		ipa3_ind_peer = *registration;
++		ipa3_ind_seq++;
++		WRITE_ONCE(ipa3_qmi_indication_fin, true);
++	} else {
++		if (ipa3_master_ready)
++			goto out;
++		ipa3_master_ready = true;
++	}
++
++	if (!ipa3_master_ready || !ipa3_qmi_indication_fin)
++		goto out;
++	peer = ipa3_ind_peer;
++	seq = ipa3_ind_seq;
++	mutex_unlock(&ipa3_ind_lock);
++
++	/* Don't hold a lifecycle lock over QRTR flow control. */
++	ind.master_driver_init_status.result = IPA_QMI_RESULT_SUCCESS_V01;
++	rc = qmi_send_indication(handle, &peer,
++			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_V01,
++			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_MAX_MSG_LEN_V01,
++			ipa3_master_driver_init_complt_ind_msg_data_v01_ei,
++			&ind);
++	if (rc >= 0)
++		return;
++
++	IPAWANERR("master INIT indication failed rc=%d\n", rc);
++	mutex_lock(&ipa3_ind_lock);
++	/* Keep the existing filter gate. A worker-side send failure
++	 * does not revoke a previously acknowledged registration.
++	 */
++	if (registration && seq == ipa3_ind_seq)
++		WRITE_ONCE(ipa3_qmi_indication_fin, false);
++out:
++	mutex_unlock(&ipa3_ind_lock);
++}
++
+ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
+ 	struct sockaddr_qrtr *sq,
+ 	struct qmi_txn *txn,
+@@ -101,7 +159,6 @@ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
+ {
+ 	struct ipa_indication_reg_req_msg_v01 *indication_req;
+ 	struct ipa_indication_reg_resp_msg_v01 resp;
+-	struct ipa_master_driver_init_complt_ind_msg_v01 ind;
+ 	int rc;
+ 
+ 	indication_req = (struct ipa_indication_reg_req_msg_v01 *)decoded_msg;
+@@ -126,31 +183,7 @@ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
+ 		return;
+ 	}
+ 
+-	ipa3_qmi_indication_fin = true;
+-
+-	/* check if need sending indication to modem */
+-	if (ipa3_qmi_modem_init_fin)	{
+-		IPAWANDBG("send indication to modem (%d)\n",
+-		ipa3_qmi_modem_init_fin);
+-		memset(&ind, 0, sizeof(struct
+-				ipa_master_driver_init_complt_ind_msg_v01));
+-		ind.master_driver_init_status.result =
+-			IPA_QMI_RESULT_SUCCESS_V01;
+-
+-		rc = qmi_send_indication(qmi_handle,
+-			&(ipa3_qmi_ctx->client_sq),
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_V01,
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_MAX_MSG_LEN_V01,
+-			ipa3_master_driver_init_complt_ind_msg_data_v01_ei,
+-			&ind);
+-
+-		if (rc < 0) {
+-			IPAWANERR("send indication failed\n");
+-			ipa3_qmi_indication_fin = false;
+-		}
+-	} else {
+-		IPAWANERR("not send indication\n");
+-	}
++	ipa3_master_complete(qmi_handle, sq);
+ }
+ 
+ static void ipa3_handle_install_filter_rule_req(struct qmi_handle *qmi_handle,
+@@ -503,6 +536,12 @@ send_resp:
+ static void ipa3_a5_svc_disconnect_cb(struct qmi_handle *qmi,
+ 	unsigned int node, unsigned int port)
+ {
++	mutex_lock(&ipa3_ind_lock);
++	if (ipa3_ind_peer.sq_node == node && ipa3_ind_peer.sq_port == port) {
++		ipa3_ind_seq++;
++		WRITE_ONCE(ipa3_qmi_indication_fin, false);
++	}
++	mutex_unlock(&ipa3_ind_lock);
+ 	IPAWANDBG_LOW("Received QMI client disconnect\n");
+ }
+ 
+@@ -859,7 +898,7 @@ int ipa3_qmi_filter_request_ex_send(
+ 	static bool cache_filter_max_flag = false;
+ 
+ 	/* check if modem up */
+-	if (!ipa3_qmi_indication_fin ||
++	if (!READ_ONCE(ipa3_qmi_indication_fin) ||
+ 		!ipa3_qmi_modem_init_fin ||
+ 		!ipa_q6_clnt) {
+ 		IPAWANDBG("modem QMI haven't up yet\n");
+@@ -1273,7 +1312,7 @@ int ipa3_qmi_ul_filter_request_send(
+ 	mutex_unlock(&ipa3_qmi_lock);
+ 
+ 	/* check if modem is up */
+-	if (!ipa3_qmi_indication_fin ||
++	if (!READ_ONCE(ipa3_qmi_indication_fin) ||
+ 		!ipa3_qmi_modem_init_fin ||
+ 		!ipa_q6_clnt) {
+ 		IPAWANDBG("modem QMI service is not up yet\n");
+@@ -2076,7 +2115,6 @@ static void ipa3_handle_ipa_wlan_opt_dp_remove_ctrl_filter_req(struct qmi_handle
+ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ {
+ 	int rc;
+-	struct ipa_master_driver_init_complt_ind_msg_v01 ind;
+ 
+ 	if (unlikely(!ipa_q6_clnt)) {
+ 		IPAWANERR("Invalid q6 clnt.Ignore sending ind.\n");
+@@ -2099,6 +2137,9 @@ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ 	IPAWANDBG("Q6 QMI service available now\n");
+ 	if (ipa3_is_apq()) {
+ 		ipa3_qmi_modem_init_fin = true;
++		mutex_lock(&ipa3_ind_lock);
++		ipa3_master_ready = true;
++		mutex_unlock(&ipa3_ind_lock);
+ 		IPAWANDBG("QMI-client complete, ipa3_qmi_modem_init_fin : %d\n",
+ 			ipa3_qmi_modem_init_fin);
+ 		return;
+@@ -2118,6 +2159,8 @@ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ 			   ipa3_init_unconfirmed);
+ 		return;
+ 	}
++	if (READ_ONCE(workqueues_stopped))
++		return;
+ 	ipa3_init_unconfirmed = false;
+ 	ipa3_qmi_modem_init_fin = true;
+ 
+@@ -2134,32 +2177,7 @@ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ 	IPAWANDBG("complete, ipa3_qmi_modem_init_fin : %d\n",
+ 		ipa3_qmi_modem_init_fin);
+ 
+-	if (ipa3_qmi_indication_fin) {
+-		IPAWANDBG("send indication to modem (%d)\n",
+-		ipa3_qmi_indication_fin);
+-		memset(&ind, 0, sizeof(struct
+-			ipa_master_driver_init_complt_ind_msg_v01));
+-		ind.master_driver_init_status.result =
+-			IPA_QMI_RESULT_SUCCESS_V01;
+-
+-		if (unlikely(!ipa3_svc_handle)) {
+-			IPAWANERR("Invalid svc handle.Ignore sending ind.\n");
+-			return;
+-		}
+-
+-		rc = qmi_send_indication(ipa3_svc_handle,
+-			&ipa3_qmi_ctx->client_sq,
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_V01,
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_MAX_MSG_LEN_V01,
+-			ipa3_master_driver_init_complt_ind_msg_data_v01_ei,
+-			&ind);
+-
+-		IPAWANDBG("ipa_qmi_service_client good\n");
+-	} else {
+-		IPAWANERR("not send indication (%d)\n",
+-		ipa3_qmi_indication_fin);
+-	}
+-
++	ipa3_master_complete(ipa3_svc_handle, NULL);
+ 	send_qmi_init_q6 = false;
+ 
+ }
+@@ -2185,7 +2203,7 @@ static int ipa3_q6_clnt_svc_event_notify_svc_new(struct qmi_handle *qmi,
+ 		ipa3_qmi_ctx->server_sq.sq_node = service->node;
+ 		ipa3_qmi_ctx->server_sq.sq_port = service->port;
+ 	}
+-	if (!workqueues_stopped) {
++	if (!READ_ONCE(workqueues_stopped)) {
+ 		queue_delayed_work(ipa_clnt_req_workqueue,
+ 			&ipa3_work_svc_arrive, 0);
+ 	}
+@@ -2194,7 +2212,7 @@ static int ipa3_q6_clnt_svc_event_notify_svc_new(struct qmi_handle *qmi,
+ 
+ static void ipa3_q6_clnt_svc_event_notify_net_reset(struct qmi_handle *qmi)
+ {
+-	if (!workqueues_stopped)
++	if (!READ_ONCE(workqueues_stopped))
+ 		queue_delayed_work(ipa_clnt_req_workqueue,
+ 			&ipa3_work_svc_exit, 0);
+ }
+@@ -2205,7 +2223,7 @@ static void ipa3_q6_clnt_svc_event_notify_svc_exit(struct qmi_handle *qmi,
+ 	IPAWANDBG("QMI svc:%d vers:%d ins:%d node:%d port:%d\n", svc->service,
+ 		  svc->version, svc->instance, svc->node, svc->port);
+ 
+-	if (!workqueues_stopped)
++	if (!READ_ONCE(workqueues_stopped))
+ 		queue_delayed_work(ipa_clnt_req_workqueue,
+ 			&ipa3_work_svc_exit, 0);
+ }
+@@ -2484,10 +2502,14 @@ int ipa3_qmi_service_init(uint32_t wan_platform_type)
+ 	ipa_wan_platform = wan_platform_type;
+ 	ipa3_init_unconfirmed = false;
+ 	ipa3_qmi_modem_init_fin = false;
+-	ipa3_qmi_indication_fin = false;
++	WRITE_ONCE(ipa3_qmi_indication_fin, false);
+ 	ipa3_modem_init_cmplt = false;
+ 	send_qmi_init_q6 = true;
+-	workqueues_stopped = false;
++	mutex_lock(&ipa3_ind_lock);
++	ipa3_master_ready = false;
++	ipa3_ind_seq++;
++	WRITE_ONCE(workqueues_stopped, false);
++	mutex_unlock(&ipa3_ind_lock);
+ 
+ 	if (!ipa3_svc_handle)
+ 		schedule_work(&ipa3_qmi_service_init_work);
+@@ -2497,7 +2519,9 @@ int ipa3_qmi_service_init(uint32_t wan_platform_type)
+ void ipa3_qmi_service_exit(void)
+ {
+ 	/* Teardown may race a scheduled or partially completed service init. */
+-	workqueues_stopped = true;
++	mutex_lock(&ipa3_ind_lock);
++	WRITE_ONCE(workqueues_stopped, true);
++	mutex_unlock(&ipa3_ind_lock);
+ 	cancel_work_sync(&ipa3_qmi_service_init_work);
+ 	cancel_delayed_work_sync(&ipa3_work_svc_arrive);
+ 	cancel_delayed_work_sync(&ipa3_work_svc_exit);
+@@ -2532,7 +2556,7 @@ void ipa3_qmi_service_exit(void)
+ 	mutex_unlock(&ipa3_qmi_lock);
+ 
+ 	ipa3_qmi_modem_init_fin = false;
+-	ipa3_qmi_indication_fin = false;
++	WRITE_ONCE(ipa3_qmi_indication_fin, false);
+ 	ipa3_modem_init_cmplt = false;
+ 	send_qmi_init_q6 = true;
+ 	IPADBG_BOOTUP("Exit\n");
+@@ -2543,7 +2567,9 @@ void ipa3_qmi_stop_workqueues(void)
+ 	IPAWANDBG("Stopping all QMI workqueues\n");
+ 
+ 	/* Stopping all workqueues so new work won't be scheduled */
+-	workqueues_stopped = true;
++	mutex_lock(&ipa3_ind_lock);
++	WRITE_ONCE(workqueues_stopped, true);
++	mutex_unlock(&ipa3_ind_lock);
+ 
+ 	/* Making sure that the current scheduled work won't be executed */
+ 	cancel_delayed_work(&ipa3_work_svc_arrive);
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 69d5b7f9..121a3a6a 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -4164,6 +4164,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		notify_data = data;
+ 		if (notify_data->crashed)
+ 			ipa3_handle_modem_minidump();
++		ipa3_qmi_stop_workqueues();
+ 		mutex_lock(&ipa3_publish_lock);
+ 		ipa3_mpss_down = true;
+ 		ipa3_mpss_generation++;
+@@ -4174,7 +4175,6 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		ipa3_q6_pre_shutdown_cleanup();
+ 		if (IPA_NETDEV())
+ 			netif_device_detach(IPA_NETDEV());
+-		ipa3_qmi_stop_workqueues();
+ 		ipa3_wan_ioctl_stop_qmi_messages();
+ 		ipa_stop_polling_stats();
+ 		/* A driver can still be registered after a failed warm

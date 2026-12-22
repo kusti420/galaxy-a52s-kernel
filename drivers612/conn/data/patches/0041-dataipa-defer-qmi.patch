@@ -1,0 +1,320 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 121a3a6a..aa838394 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -198,6 +198,7 @@ struct rmnet_ipa3_context {
+ 	u32 pm_hdl;
+ 	u32 q6_pm_hdl;
+ 	u32 q6_teth_pm_hdl;
++	bool wan_resources;
+ 	struct mutex per_client_stats_guard;
+ 	struct ipa_tether_device_info
+ 		tether_device
+@@ -3472,6 +3473,7 @@ static int ipa3_q6_register_pm(void)
+ 	pm_reg.skip_clk_vote = true;
+ 	result = ipa_pm_register(&pm_reg, &rmnet_ipa3_ctx->q6_teth_pm_hdl);
+ 	if (result) {
++		ipa_pm_deregister(rmnet_ipa3_ctx->q6_pm_hdl);
+ 		IPAERR_BOOTUP("failed to create IPA PM client %d\n", result);
+ 		return result;
+ 	}
+@@ -3481,6 +3483,8 @@ static int ipa3_q6_register_pm(void)
+ 
+ static void ipa3_q6_deregister_pm(void)
+ {
++	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_teth_pm_hdl);
++	ipa_pm_deregister(rmnet_ipa3_ctx->q6_teth_pm_hdl);
+ 	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_pm_hdl);
+ 	ipa_pm_deregister(rmnet_ipa3_ctx->q6_pm_hdl);
+ }
+@@ -3658,6 +3662,12 @@ static void ipa3_wwan_deregister_netdev_pm_client(void)
+ 	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_pm_hdl);
+ }
+ 
++/* Serialize modem state and IPACM messages, never the QMI waits. */
++static DEFINE_MUTEX(ipa3_publish_lock);
++static bool ipa3_mpss_down;
++static bool ipa3_recovery_pending;
++static unsigned int ipa3_mpss_generation;
++
+ /**
+  * ipa3_wwan_probe() - Initialized the module and registers as a
+  * network interface to the network stack
+@@ -3676,6 +3686,7 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	int ret, i, j;
+ 	struct net_device *dev;
+ 	int wan_cons_ep;
++	bool warm, acquire;
+ 
+ 	pr_info("rmnet_ipa3 started initialization\n");
+ 
+@@ -3727,26 +3738,15 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 		memset(&rmnet_ipa3_ctx->mux_channel[i], 0,
+ 				sizeof(struct ipa3_rmnet_mux_val));
+ 
+-	/* start A7 QMI service/client */
+-	if (ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_MSM ||
+-		ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_APQ)
+-		/* Android platform loads uC */
+-		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_MSM_ANDROID_V01);
+-	else if (ipa3_ctx_get_flag(IPA_MHI_EN))
+-		/* LE MHI platform */
+-		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_MHI_V01);
+-	else
+-		/* LE platform not loads uC */
+-		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_V01);
+-
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+-		/* Start transport-driver fd ioctl for ipacm for first init */
++	/* SSR describes the modem, not ownership. A failed initial
++	 * probe leaves no ioctl device or Q6 clients to inherit.
++	 */
++	warm = atomic_read(&rmnet_ipa3_ctx->is_ssr);
++	acquire = !rmnet_ipa3_ctx->wan_resources;
++	if (acquire) {
+ 		ret = ipa3_wan_ioctl_init();
+ 		if (ret)
+-			goto wan_ioctl_init_err;
+-	} else {
+-		/* Enable sending QMI messages after SSR */
+-		ipa3_wan_ioctl_enable_qmi_messages();
++			return ret;
+ 	}
+ 
+ 	/* initialize wan-driver netdev */
+@@ -3769,7 +3769,7 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	init_completion(
+ 		&rmnet_ipa3_ctx->wwan_priv->resource_granted_completion);
+ 
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
++	if (acquire) {
+ 		/* IPA_PM configuration starts */
+ 		ret = ipa3_q6_register_pm();
+ 		if (ret) {
+@@ -3827,16 +3827,15 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	 * for IPA 4.0 offline charge is not needed and we need to prevent
+ 	 * power collapse until IPA uC is loaded.
+ 	 */
++	rmnet_ipa3_ctx->wan_resources = true;
+ 	atomic_set(&rmnet_ipa3_ctx->is_initialized, 1);
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr) &&
++	if (!warm &&
+ 		ipa3_ctx_get_type(IPA_HW_TYPE) !=
+ 		IPA_HW_v4_0) {
+ 		/* offline charging mode */
+ 		ipa3_proxy_clk_unvote();
+ 	}
+-	atomic_set(&rmnet_ipa3_ctx->is_ssr, 0);
+ 	atomic_set(&rmnet_ipa3_ctx->ap_suspend, 0);
+-	ipa3_update_ssr_state(false);
+ 
+ 	for (j = 0; j < RMNET_INGRESS_MAX; j++) {
+ 		ingress_pipe_status[j].ep_type = 0;
+@@ -3847,6 +3846,30 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 		egress_pipe_status[j].status = 0;
+ 	}
+ 
++	/* A queued INIT can complete immediately. Publish only after all
++	 * fallible setup, and never reopen a service shutdown just stopped.
++	 */
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return 0;
++	}
++	atomic_set(&rmnet_ipa3_ctx->is_ssr, 0);
++	ipa3_update_ssr_state(false);
++	/* start A7 QMI service/client */
++	if (ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_MSM ||
++		ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_APQ)
++		/* Android platform loads uC */
++		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_MSM_ANDROID_V01);
++	else if (ipa3_ctx_get_flag(IPA_MHI_EN))
++		/* LE MHI platform */
++		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_MHI_V01);
++	else
++		/* LE platform not loads uC */
++		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_V01);
++	ipa3_wan_ioctl_enable_qmi_messages();
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	IPAERR_BOOTUP("rmnet_ipa completed initialization\n");
+ 	return 0;
+ config_err:
+@@ -3857,16 +3880,14 @@ set_perf_err:
+ 
+ 	ipa3_wwan_deregister_netdev_pm_client();
+ fail_pm:
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr))
++	if (acquire)
+ 		ipa3_q6_deregister_pm();
+ q6_init_err:
+ 	free_netdev(dev);
+ 	rmnet_ipa3_ctx->wwan_priv = NULL;
+ alloc_netdev_err:
+-	ipa3_wan_ioctl_deinit();
+-wan_ioctl_init_err:
+-	ipa3_qmi_service_exit();
+-	atomic_set(&rmnet_ipa3_ctx->is_ssr, 0);
++	if (acquire)
++		ipa3_wan_ioctl_deinit();
+ 	return ret;
+ }
+ 
+@@ -3886,6 +3907,12 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ #endif
+ 	}
+ 	IPAWANINFO("rmnet_ipa started deinitialization\n");
++	/* Driver unbind waits for probe, including its failure unwind.
++	 * Never detach a partly constructed netdev from the SSR notifier.
++	 */
++	ipa3_wan_ioctl_stop_qmi_messages();
++	if (atomic_read(&rmnet_ipa3_ctx->is_ssr) && IPA_NETDEV())
++		netif_device_detach(IPA_NETDEV());
+ 	ipa_teardown_pipes();
+ 	/* Clean up netdev resources in BEFORE_SHUTDOWN for non remoteproc
+ 	 * targets. */
+@@ -3902,9 +3929,6 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 		free_netdev(IPA_NETDEV());
+ 	rmnet_ipa3_ctx->wwan_priv = NULL;
+ #endif
+-	/* No need to remove wwan_ioctl during SSR */
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr))
+-		ipa3_wan_ioctl_deinit();
+ 	if (ipa3_ctx->rmnet_ll_enable &&
+ 		(ipa_get_ep_mapping(IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) !=
+ 		IPA_EP_NOT_ALLOCATED))
+@@ -4121,11 +4145,6 @@ static void ipa3_handle_modem_minidump(void)
+  */
+ static atomic_t ipa3_ssr_powerup_vote = ATOMIC_INIT(0);
+ 
+-/* Serialize modem state and IPACM messages, never the QMI waits. */
+-static DEFINE_MUTEX(ipa3_publish_lock);
+-static bool ipa3_mpss_down;
+-static unsigned int ipa3_mpss_generation;
+-
+ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			   unsigned long code,
+ 			   void *data)
+@@ -4164,18 +4183,17 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 		notify_data = data;
+ 		if (notify_data->crashed)
+ 			ipa3_handle_modem_minidump();
+-		ipa3_qmi_stop_workqueues();
+ 		mutex_lock(&ipa3_publish_lock);
++		ipa3_wan_ioctl_stop_qmi_messages();
++		ipa3_qmi_stop_workqueues();
+ 		ipa3_mpss_down = true;
++		ipa3_recovery_pending = true;
+ 		ipa3_mpss_generation++;
+ 		ipa3_set_modem_up(false);
+ 		rmnet_ipa_send_ssr_notification(false);
+ 		mutex_unlock(&ipa3_publish_lock);
+ 		atomic_set(&rmnet_ipa3_ctx->is_ssr, 1);
+ 		ipa3_q6_pre_shutdown_cleanup();
+-		if (IPA_NETDEV())
+-			netif_device_detach(IPA_NETDEV());
+-		ipa3_wan_ioctl_stop_qmi_messages();
+ 		ipa_stop_polling_stats();
+ 		/* A driver can still be registered after a failed warm
+ 		 * probe. Drop that registration so the next boot probes.
+@@ -4211,7 +4229,7 @@ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			 * so the netdev must stay or it never comes back.
+ 			 */
+ 			IPAWANINFO("AFTER_SHUTDOWN w/o BEFORE_SHUTDOWN: keep rmnet_ipa0\n");
+-		} else if (IPA_NETDEV()) {
++		} else if (atomic_read(&rmnet_ipa3_ctx->is_ssr) && IPA_NETDEV()) {
+ 			IPAWANINFO("rmnet_ipa unregister_netdev\n");
+ 			unregister_netdev(IPA_NETDEV());
+ 			ipa3_wwan_deregister_netdev_pm_client();
+@@ -5946,7 +5964,7 @@ void ipa3_broadcast_quota_reach_ind(u32 mux_id,
+ 
+ /**
+  * ipa3_q6_handshake_complete() - Perform operations once Q6 is up
+- * @ssr_bootup - Indicates whether this is a cold boot-up or post-SSR.
++ * @ssr_bootup - A previous Q6 handshake completed successfully.
+  *
+  * This function is invoked once the handshake between the IPA AP driver
+  * and IPA Q6 driver is complete. At this point, it is possible to perform
+@@ -5964,8 +5982,17 @@ void ipa3_q6_handshake_complete(bool ssr_bootup)
+ 	if (atomic_xchg(&ipa3_ssr_powerup_vote, 0))
+ 		ipa3_proxy_clk_unvote();
+ 
+-	if (ssr_bootup) {
++	/* A failed cold INIT leaves no previous handshake. Pair the
++	 * shutdown notification with the first successful recovery even
++	 * in that case. Claim it before dropping the lock for stats.
++	 */
++	if (ssr_bootup || ipa3_recovery_pending) {
++		ipa3_recovery_pending = false;
+ 		rmnet_ipa_send_ssr_notification(true);
++	}
++
++	/* Only an earlier successful session has APN usage to restore. */
++	if (ssr_bootup) {
+ 		mutex_unlock(&ipa3_publish_lock);
+ 		rmnet_ipa_get_network_stats_and_update();
+ 		mutex_lock(&ipa3_publish_lock);
+@@ -6911,6 +6938,10 @@ int rmnet_ipa3_query_per_client_stats_v2(
+ 
+ static void wwan_free_context(void)
+ {
++	if (rmnet_ipa3_ctx->wan_resources) {
++		ipa3_wan_ioctl_deinit();
++		ipa3_q6_deregister_pm();
++	}
+ 	rmnet_ipa_debugfs_remove();
+ 	ipa3_qmi_cleanup();
+ 	mutex_destroy(&rmnet_ipa3_ctx->clock_vote.mutex);
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
+index f107abfe..7c777c60 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
+@@ -21,7 +21,8 @@
+ 
+ static unsigned int dev_num = 1;
+ static struct cdev ipa3_wan_ioctl_cdev;
+-static unsigned int ipa3_process_ioctl = 1;
++/* Probe publishes QMI admission after the netdev and both PM clients. */
++static unsigned int ipa3_process_ioctl;
+ static struct class *class;
+ static dev_t device;
+ 
+@@ -38,7 +39,7 @@ static long ipa3_wan_ioctl(struct file *filp,
+ 
+ 	rmv_offload_req__msg_size =
+ 		sizeof(struct ipa_remove_offload_connection_req_msg_v01);
+-	if (!ipa3_process_ioctl) {
++	if (!smp_load_acquire(&ipa3_process_ioctl)) {
+ 
+ 		if ((cmd == WAN_IOC_SET_LAN_CLIENT_INFO) ||
+ 			(cmd == WAN_IOC_CLEAR_LAN_CLIENT_INFO)) {
+@@ -696,8 +697,6 @@ int ipa3_wan_ioctl_init(void)
+ 		goto cdev_add_err;
+ 	}
+ 
+-	ipa3_process_ioctl = 1;
+-
+ 	IPADBG_BOOTUP("IPA %s major(%d) initial ok :>>>>\n",
+ 	DRIVER_NAME, wan_ioctl_major);
+ 	return 0;
+@@ -714,16 +713,17 @@ dev_alloc_err:
+ 
+ void ipa3_wan_ioctl_stop_qmi_messages(void)
+ {
+-	ipa3_process_ioctl = 0;
++	smp_store_release(&ipa3_process_ioctl, 0);
+ }
+ 
+ void ipa3_wan_ioctl_enable_qmi_messages(void)
+ {
+-	ipa3_process_ioctl = 1;
++	smp_store_release(&ipa3_process_ioctl, 1);
+ }
+ 
+ void ipa3_wan_ioctl_deinit(void)
+ {
++	ipa3_wan_ioctl_stop_qmi_messages();
+ 	cdev_del(&ipa3_wan_ioctl_cdev);
+ 	device_destroy(class, device);
+ 	class_destroy(class);

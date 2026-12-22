@@ -1,0 +1,75 @@
+--- a/os_if/linux/crypto/src/wlan_cfg80211_crypto.c
++++ b/os_if/linux/crypto/src/wlan_cfg80211_crypto.c
+@@ -202,5 +202,9 @@
+ 			ret = osif_request_wait_for_response(request);
+ 			if (ret) {
+-				osif_err("Target response timed out");
++				if (ret == -ETIMEDOUT) {
++					osif_err("Target response timed out");
++				} else {
++					osif_err("Response wait failed: %d", ret);
++				}
+ 			} else {
+ 				result = osif_request_priv(request);
+--- a/os_if/linux/twt/src/osif_twt_req.c
++++ b/os_if/linux/twt/src/osif_twt_req.c
+@@ -58,5 +58,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		osif_warn("TWT Requestor Enable timedout ret:%d", ret);
++		if (ret == -ETIMEDOUT) {
++			osif_warn("TWT Requestor Enable timedout ret:%d", ret);
++		} else {
++			osif_warn("Response wait failed: %d", ret);
++		}
+ 		ret = -ETIMEDOUT;
+ 		goto cleanup;
+@@ -101,5 +105,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		osif_warn("TWT Responder Enable timedout ret:%d", ret);
++		if (ret == -ETIMEDOUT) {
++			osif_warn("TWT Responder Enable timedout ret:%d", ret);
++		} else {
++			osif_warn("Response wait failed: %d", ret);
++		}
+ 		ret = -ETIMEDOUT;
+ 		goto cleanup;
+@@ -140,5 +148,9 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		osif_warn("TWT Requestor disable timedout ret:%d", ret);
++		if (ret == -ETIMEDOUT) {
++			osif_warn("TWT Requestor disable timedout ret:%d", ret);
++		} else {
++			osif_warn("Response wait failed: %d", ret);
++		}
+ 		ret = -ETIMEDOUT;
+ 		goto cleanup;
+@@ -182,12 +194,16 @@
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		osif_warn("TWT Responder disable timedout ret:%d", ret);
+-		ret = -ETIMEDOUT;
+-		goto cleanup;
+-	}
+-
+-cleanup:
+-	osif_request_put(request);
+-	return ret;
+-}
+-
++		if (ret == -ETIMEDOUT) {
++			osif_warn("TWT Responder disable timedout ret:%d", ret);
++		} else {
++			osif_warn("Response wait failed: %d", ret);
++		}
++		ret = -ETIMEDOUT;
++		goto cleanup;
++	}
++
++cleanup:
++	osif_request_put(request);
++	return ret;
++}
++

@@ -1,0 +1,146 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+index d4f645e1..a57a9924 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
+@@ -103,6 +103,11 @@ static struct ipa_mhi_prime_aggr_info_req_msg_v01 aggr_req = {
+  * under that lock. Never hold this lock while waiting for a reply.
+  */
+ static DEFINE_MUTEX(ipa3_ind_lock);
++/* Order registration acknowledgments and peer removal with master INIT
++ * transmission, including encoding before QMI takes its socket lock.
++ * Take before ipa3_ind_lock. Never hold across a Q6 response wait.
++ */
++static DEFINE_MUTEX(ipa3_ind_tx_lock);
+ /* Order: qmi -> peer -> ind. Only discovery callbacks and submission
+  * share peer. Neither shutdown nor response dispatch takes this lock.
+  */
+@@ -120,6 +125,7 @@ static void ipa3_master_complete(struct qmi_handle *handle,
+ 	unsigned int seq;
+ 	int rc;
+ 
++	lockdep_assert_held(&ipa3_ind_tx_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	if (workqueues_stopped || !handle)
+ 		goto out;
+@@ -140,7 +146,7 @@ static void ipa3_master_complete(struct qmi_handle *handle,
+ 	seq = ipa3_ind_seq;
+ 	mutex_unlock(&ipa3_ind_lock);
+ 
+-	/* Don't hold a lifecycle lock over QRTR flow control. */
++	/* Keep discovery and shutdown independent of QRTR flow control. */
+ 	ind.master_driver_init_status.result = IPA_QMI_RESULT_SUCCESS_V01;
+ 	rc = qmi_send_indication(handle, &peer,
+ 			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_V01,
+@@ -181,18 +187,18 @@ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
+ 
+ 	IPAWANDBG("qmi_snd_rsp: result %d, err %d\n",
+ 		resp.resp.result, resp.resp.error);
++	mutex_lock(&ipa3_ind_tx_lock);
+ 	rc = qmi_send_response(qmi_handle, sq, txn,
+ 		QMI_IPA_INDICATION_REGISTER_RESP_V01,
+ 		QMI_IPA_INDICATION_REGISTER_RESP_MAX_MSG_LEN_V01,
+ 		ipa3_indication_reg_resp_msg_data_v01_ei,
+ 		&resp);
+ 
+-	if (rc < 0) {
++	if (rc < 0)
+ 		IPAWANERR("send response for Indication register failed\n");
+-		return;
+-	}
+-
+-	ipa3_master_complete(qmi_handle, sq);
++	else
++		ipa3_master_complete(qmi_handle, sq);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ }
+ 
+ static void ipa3_handle_install_filter_rule_req(struct qmi_handle *qmi_handle,
+@@ -547,31 +553,37 @@ send_resp:
+  */
+ static void ipa3_a5_svc_bye(struct qmi_handle *qmi, unsigned int node)
+ {
++	mutex_lock(&ipa3_ind_tx_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	if (ipa3_ind_peer.sq_node == node) {
+ 		ipa3_ind_seq++;
+ 		WRITE_ONCE(ipa3_qmi_indication_fin, false);
+ 	}
+ 	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ }
+ 
+ static void ipa3_a5_svc_net_reset(struct qmi_handle *qmi)
+ {
++	mutex_lock(&ipa3_ind_tx_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	ipa3_ind_seq++;
+ 	WRITE_ONCE(ipa3_qmi_indication_fin, false);
+ 	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ }
+ 
+ static void ipa3_a5_svc_disconnect_cb(struct qmi_handle *qmi,
+ 	unsigned int node, unsigned int port)
+ {
++	mutex_lock(&ipa3_ind_tx_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+ 	if (ipa3_ind_peer.sq_node == node && ipa3_ind_peer.sq_port == port) {
+ 		ipa3_ind_seq++;
+ 		WRITE_ONCE(ipa3_qmi_indication_fin, false);
+ 	}
+ 	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ 	IPAWANDBG_LOW("Received QMI client disconnect\n");
+ }
+ 
+@@ -623,6 +635,8 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
+ {
+ 	struct sockaddr_qrtr peer;
+ 	struct qmi_txn txn;
++	bool filter = req_desc->msg_id == QMI_IPA_INSTALL_FILTER_RULE_EX_REQ_V01 ||
++		      req_desc->msg_id == QMI_IPA_INSTALL_UL_FIREWALL_RULES_REQ_V01;
+ 	int ret;
+ 
+ 	mutex_lock(&ipa3_qmi_lock);
+@@ -644,14 +658,21 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
+ 	/* Snapshot after transaction setup. A replacement queued during
+ 	 * INIT preparation must connect before claiming its own INIT.
+ 	 */
++	/* Filter setup can race A5 withdrawal even with a live Q6 peer.
++	 * Recheck at submission and release both gates before waiting.
++	 */
++	if (filter)
++		mutex_lock(&ipa3_ind_tx_lock);
+ 	mutex_lock(&ipa3_peer_lock);
+ 	mutex_lock(&ipa3_ind_lock);
+-	if (!ipa3_qmi_ctx ||
++	if (!ipa3_qmi_ctx || (filter && !ipa3_qmi_indication_fin) ||
+ 	    ipa3_qmi_ctx->server_sq.sq_family != AF_QIPCRTR ||
+ 	    (req_desc->msg_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01 &&
+ 	     (workqueues_stopped || ipa3_connect_seq != ipa3_server_seq))) {
+ 		mutex_unlock(&ipa3_ind_lock);
+ 		mutex_unlock(&ipa3_peer_lock);
++		if (filter)
++			mutex_unlock(&ipa3_ind_tx_lock);
+ 		qmi_txn_cancel(&txn);
+ 		mutex_unlock(&ipa3_qmi_lock);
+ 		return -ENOTCONN;
+@@ -666,6 +687,8 @@ static int ipa3_qmi_send_req_wait(struct qmi_handle *client_handle,
+ 		req_desc->ei_array,
+ 		req);
+ 	mutex_unlock(&ipa3_peer_lock);
++	if (filter)
++		mutex_unlock(&ipa3_ind_tx_lock);
+ 
+ 	if (ret < 0) {
+ 		qmi_txn_cancel(&txn);
+@@ -2234,7 +2257,9 @@ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ 	IPAWANDBG("complete, ipa3_qmi_modem_init_fin : %d\n",
+ 		ipa3_qmi_modem_init_fin);
+ 
++	mutex_lock(&ipa3_ind_tx_lock);
+ 	ipa3_master_complete(ipa3_svc_handle, NULL);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ 	send_qmi_init_q6 = false;
+ 
+ }

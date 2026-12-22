@@ -1,0 +1,208 @@
+#include <assert.h>
+#include <stdio.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <errno.h>
+#include <string.h>
+#define IPA_PM_MAX_EX_CL 64
+typedef unsigned u32;
+/* ENUM */
+struct work_struct { int queued; };
+struct delayed_work { struct work_struct work; };
+struct ipa_pm_client {
+ unsigned long timer_seq;
+ char name[64];
+ int state_lock, group, skip_clk_vote, hdl, wlock;
+ enum ipa_pm_state state;
+ struct work_struct activate_work;
+ void (*callback)(int,int);
+ int callback_params,complete;
+ struct delayed_work deactivate_work;
+} app;
+struct ipa_active_client_logging_info { int dummy; };
+struct { struct ipa_pm_client *clients[2]; struct {
+ int lock;
+#if ARRAY_MASK
+ int active_client_bitmask[1];
+#define MASK ctx.clk_scaling.active_client_bitmask[0]
+#else
+ int active_client_bitmask;
+#define MASK ctx.clk_scaling.active_client_bitmask
+#endif
+} clk_scaling; } ctx, *ipa_pm_ctx=&ctx;
+struct { int ipa3_hw_mode; } hw,*ipa3_ctx=&hw;
+static int votes,inject,after_cancel,bridge,uncovered,rearm,released,check_relax;
+static void ipa3_inc_acquire_wakelock(void){assert(app.state_lock);++bridge;}
+static void ipa3_dec_release_wakelock(void){assert(!app.state_lock && bridge>0);--bridge;}
+static void relax(void);
+#define IPA_PM_CLIENT_ACTIVATED 1
+#define lockdep_assert_held(l) assert(*(l))
+#define complete_all(c) (*(c)=1)
+#define mutex_lock(...) assert(!app.state_lock)
+#define mutex_unlock(...)
+#define IPA_PM_MAX_CLIENTS 2
+#define IPA_PM_DEFERRED_TIMEOUT 1
+#define IPA_HW_MODE_VIRTUAL 1
+#define IPA_HW_MODE_EMULATION 2
+#define IPA_PM_GROUP_APPS 1
+#define container_of(p,t,m) ((t*)((char*)(p)-offsetof(t,m)))
+#define unlikely(x) (x)
+#define WARN_ON(x) assert(!(x))
+#define fallthrough __attribute__((fallthrough))
+#define spin_lock_irqsave(l,f) do{assert(!*(l)); *(l)=1;}while(0)
+#define spin_unlock_irqrestore(l,f) do{assert(*(l)); *(l)=0;}while(0)
+#define ipahal_get_ep_reg_idx(h) 0
+#define ipahal_get_ep_bit(h) (1<<(h))
+#define IPA_PM_DBG_LOW(...)
+#define IPA_PM_DBG_STATE(...)
+#define IPA_PM_ERR(...) assert(0)
+#define IPA_PM_ERR_RL(...) assert(0)
+#define IPA_ACTIVE_CLIENTS_PREP_SPECIAL(...)
+#define IPA_ACTIVE_CLIENTS_INC_SPECIAL(...) (++votes)
+#define ipa3_inc_client_enable_clks_no_block(...) (votes ? (++votes,0) : -1)
+static void before_drop(void);
+#define IPA_ACTIVE_CLIENTS_DEC_SPECIAL(...) before_drop()
+#define __pm_stay_awake(w) ((w)=1)
+#define __pm_relax(w) relax()
+#define queue_delayed_work(q,d,t) ((d)->work.queued=1)
+static void cancel(struct delayed_work *d);
+#define cancel_delayed_work_sync(d) cancel(d)
+#define queue_work(...)
+#define reinit_completion(c) (*(c)=0)
+#define wait_for_completion(...) assert(0)
+#define do_clk_scaling() assert(!app.state_lock)
+/* DRIVER */
+static void relax(void){
+ app.wlock=0;
+ if(check_relax && !app.state_lock){
+   check_relax=0;
+   assert(!ipa_pm_activate_helper(&app,false));
+   released++;
+ }
+}
+static void cancel(struct delayed_work *d){
+ assert(!app.state_lock);
+ d->work.queued=0;
+ if(rearm){
+   rearm=0;
+   assert(!ipa_pm_deferred_deactivate(1));
+ }
+ if(after_cancel && app.state==IPA_PM_DEACTIVATED){
+   after_cancel=0;
+   assert(!ipa_pm_activate_helper(&app,true));
+ }
+}
+static void before_drop(void){
+ assert(!app.state_lock);
+ assert(votes>0);
+ if(!bridge && !app.wlock && app.group==1) uncovered++;
+ if(after_cancel && app.state==IPA_PM_DEACTIVATED){
+   after_cancel=0;
+   assert(!ipa_pm_activate_helper(&app,false));
+ }
+ if(inject){
+   inject=0;
+   assert(!app.state_lock);
+   assert(ipa_pm_activate_helper(&app,false)==0);
+ }
+ --votes;
+}
+static void drain(int suspend){
+ if(suspend) assert(!ipa_pm_deactivate_all_deferred());
+ else {
+   assert(app.deactivate_work.work.queued);
+   app.deactivate_work.work.queued=0;
+   delayed_deferred_deactivate_work_func(&app.deactivate_work.work);
+ }
+}
+static int callbacks;
+static void notify(int ignored,int event){
+ assert(!app.state_lock && event==IPA_PM_CLIENT_ACTIVATED);
+ ++callbacks;
+}
+int main(void){
+ int bad=0;
+ int missing=0;
+ for(int suspend=0;suspend<2;suspend++)
+ for(int race=0;race<2;race++){
+   app=(struct ipa_pm_client){.hdl=1,.group=1,.callback=notify};
+   ctx.clients[1]=&app;
+   assert(!ipa_pm_activate_helper(&app,true));
+   assert(app.wlock && votes==1 && MASK==2);
+   assert(!ipa_pm_deferred_deactivate(1));
+   inject=race;
+   drain(suspend);
+   assert(!inject);
+   if(!race){
+     assert(!votes && !MASK && !app.wlock);
+     votes++; /* independent holder keeps clocks on for nonblocking TX */
+     assert(!ipa_pm_activate_helper(&app,false));
+     --votes;
+   }
+   assert(app.state==IPA_PM_ACTIVATED && votes==1);
+   int mismatch=!app.wlock || MASK!=2;
+   printf("%s %s active votes=%d awake=%d mask=%d %s\n",race?"MID":"CONTROL",suspend?"suspend":"timer",votes,app.wlock,MASK,mismatch?"BUG":"OK");
+   if(!race) assert(!mismatch);
+   bad+=mismatch;
+   assert(!ipa_pm_deferred_deactivate(1));
+   drain(suspend);
+   assert(app.state==IPA_PM_DEACTIVATED && !votes && !MASK && !app.wlock);
+ }
+ for(int sync=0;sync<2;sync++)
+ for(int race=0;race<2;race++){
+   app=(struct ipa_pm_client){.hdl=1,.group=1,.callback=notify};
+   if(sync){
+     assert(!ipa_pm_activate_helper(&app,true));
+     after_cancel=race;
+     assert(!ipa_pm_deactivate_sync(1));
+     assert(!after_cancel);
+   } else {
+     assert(ipa_pm_activate_helper(&app,false)==-EINPROGRESS);
+     if(race){
+       assert(!ipa_pm_deferred_deactivate(1));
+       inject=1;
+     }
+     activate_work_func(&app.activate_work);
+     assert(!inject && app.complete);
+   }
+   if(sync && !race){
+     assert(!votes && !MASK && !app.wlock);
+     assert(!ipa_pm_activate_helper(&app,true));
+   }
+   assert(app.state==IPA_PM_ACTIVATED && votes==1);
+   int mismatch=!app.wlock || MASK!=2;
+   printf("%s %s active votes=%d awake=%d mask=%d %s\n",race?"MID":"CONTROL",sync?"sync":"async",votes,app.wlock,MASK,mismatch?"BUG":"OK");
+   if(!race) assert(!mismatch);
+   bad+=mismatch;
+   assert(!ipa_pm_deactivate_sync(1));
+   assert(app.state==IPA_PM_DEACTIVATED && !votes && !MASK && !app.wlock);
+ }
+ assert(callbacks==1 && !bridge);
+ printf("wake-gaps=%d\n",uncovered);
+ bad+=!!uncovered;
+ app=(struct ipa_pm_client){.hdl=1,.group=1,.callback=notify};
+ assert(!ipa_pm_activate_helper(&app,true));
+ missing=!app.complete;
+ check_relax=1;
+ assert(!ipa_pm_deactivate_sync(1));
+ if(check_relax){
+   check_relax=0;
+   assert(!ipa_pm_activate_helper(&app,true));
+ }
+ int lost=app.state!=IPA_PM_ACTIVATED || !app.wlock || votes!=1 || MASK!=2;
+ printf("sync-relax lost=%d window=%d missing-completion=%d\n",lost,released,missing);
+ bad+=lost+missing;
+ assert(!ipa_pm_deactivate_sync(1));
+ assert(!bridge && !votes && !MASK && !app.wlock);
+ assert(!ipa_pm_activate_helper(&app,true));
+ rearm=1;
+ assert(!ipa_pm_deactivate_sync(1));
+ assert(!rearm && !app.deactivate_work.work.queued && !bridge && !votes && !MASK && !app.wlock);
+ printf("timer-rearm OK\n");
+ app=(struct ipa_pm_client){.hdl=1,.group=2,.skip_clk_vote=1};
+ assert(!ipa_pm_activate_helper(&app,true));
+ assert(!ipa_pm_deactivate_sync(1));
+ assert(!bridge && !votes && !MASK && !app.wlock);
+ printf("skip-vote OK\n");
+ return bad?4:0;
+}

@@ -1,0 +1,50 @@
+diff --git a/core/rmnet_ll_qmap.c b/core/rmnet_ll_qmap.c
+index 83100da2..7b6e1f5e 100644
+--- a/core/rmnet_ll_qmap.c
++++ b/core/rmnet_ll_qmap.c
+@@ -399,6 +399,17 @@ static int ll_qmap_send_switch(u8 mux_id, u8 channel, u8 num_bearers,
+ 	return rmnet_qmap_send(skb, RMNET_CH_CTL, false);
+ }
+ 
++/* Every submitted transaction owns a guard until completion, including
++ * a new transaction submitted from the temporary-failure callback.
++ */
++static void ll_switch_started(struct rmnet_ch_switch *ch_switch, __be32 txid)
++{
++	ch_switch->switch_txid = txid;
++	ch_switch->state = CH_SWITCH_STARTED;
++	ch_switch->status_code = SWITCH_STATUS_NONE;
++	mod_timer(&ch_switch->guard_timer, jiffies + LL_TIMEOUT);
++}
++
+ /*
+  * Start channel switch. The switch request is sent only if all bearers
+  * are eligible to switch. Return 0 if switch request is sent.
+@@ -476,15 +487,11 @@ int rmnet_ll_switch(struct net_device *dev, struct tcmsg *tcm, int attrlen)
+ 		if (!bearer)
+ 			continue;
+ 		bearer->ch_switch.switch_to_ch = switch_to_ch;
+-		bearer->ch_switch.switch_txid = txid;
+-		bearer->ch_switch.state = CH_SWITCH_STARTED;
+-		bearer->ch_switch.status_code = SWITCH_STATUS_NONE;
+ 		bearer->ch_switch.retry_left =
+ 			(flags & LL_MASK_AUTO_RETRY) ? LL_MAX_RETRY : 0;
+ 		bearer->ch_switch.flags = flags;
+ 		bearer->ch_switch.timer_quit = false;
+-		mod_timer(&bearer->ch_switch.guard_timer,
+-			  jiffies + LL_TIMEOUT);
++		ll_switch_started(&bearer->ch_switch, txid);
+ 
+ 		bearer->ch_switch.nl_pid = tcm->tcm_handle;
+ 		bearer->ch_switch.nl_seq = tcm->tcm_parent;
+@@ -524,9 +531,7 @@ void rmnet_ll_guard_fn(struct timer_list *t)
+ 					 &bearer->bearer_id,
+ 					 &txid);
+ 		if (!rc) {
+-			bearer->ch_switch.switch_txid = txid;
+-			bearer->ch_switch.state = CH_SWITCH_STARTED;
+-			bearer->ch_switch.status_code = SWITCH_STATUS_NONE;
++			ll_switch_started(&bearer->ch_switch, txid);
+ 			goto out;
+ 		}
+ 	}

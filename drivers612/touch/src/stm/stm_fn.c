@@ -23,6 +23,7 @@ int stm_ts_set_custom_library(struct stm_ts_data *ts)
 {
 	u8 data[3] = { 0 };
 	int ret;
+	bool write_dump = true;
 	u8 force_fod_enable = 0;
 
 #if IS_ENABLED(CONFIG_SEC_FACTORY)
@@ -43,18 +44,15 @@ int stm_ts_set_custom_library(struct stm_ts_data *ts)
 		data[2] = ts->plat_data->lowpower_mode | force_fod_enable;
 	}
 
+	/* lowpower_mode is the requested gesture mask, retained for reapply. */
 	ret = ts->stm_ts_write_sponge(ts, data, 3);
-	if (ret < 0)
+	if (ret < 0) {
 		input_err(true, &ts->client->dev, "%s: Failed to write sponge\n", __func__);
+		return ret;
+	}
 
 #if !IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)
-	/* inf dump enable */
-	data[0] = STM_TS_CMD_SPONGE_OFFSET_MODE_01;
-	data[2] = ts->plat_data->sponge_mode |= SEC_TS_MODE_SPONGE_INF_DUMP;
-
-	ret = ts->stm_ts_write_sponge(ts, data, 3);
-	if (ret < 0)
-		input_err(true, &ts->client->dev, "%s: Failed to write sponge\n", __func__);
+	data[2] = ts->plat_data->sponge_mode | SEC_TS_MODE_SPONGE_INF_DUMP;
 #else
 	/*
 	 * a52sxq 6.12 (SPEC/06, SPEC/01 gap 24), from the IchthysOS 5.4 tree: the firmware defaults to
@@ -66,32 +64,31 @@ int stm_ts_set_custom_library(struct stm_ts_data *ts)
 	 * works, no flush IRQs. Written on every LPM entry because an IC reset restores the firmware
 	 * default. lp_dump_inf=1 leaves the firmware default alone (stock One UI 5.4 ship behaviour).
 	 */
-	if (!stm_ts_lp_dump_inf) {
-		data[0] = STM_TS_CMD_SPONGE_OFFSET_MODE_01;
-		data[1] = 0;
-		data[2] = ts->plat_data->sponge_mode &=
+	if (!stm_ts_lp_dump_inf)
+		data[2] = ts->plat_data->sponge_mode &
 				~(SEC_TS_MODE_SPONGE_INF_DUMP | SEC_TS_MODE_SPONGE_INF_DUMP_CLEAR);
-
-		ret = ts->stm_ts_write_sponge(ts, data, 3);
-		if (ret < 0)
-			input_err(true, &ts->client->dev, "%s: Failed to write sponge mode\n", __func__);
-	} else if (!(ts->plat_data->sponge_mode & SEC_TS_MODE_SPONGE_INF_DUMP)) {
-		/* switched back to 1 at runtime after this driver cleared the bit: set it again */
-		data[0] = STM_TS_CMD_SPONGE_OFFSET_MODE_01;
-		data[1] = 0;
-		data[2] = ts->plat_data->sponge_mode |= SEC_TS_MODE_SPONGE_INF_DUMP;
-
-		ret = ts->stm_ts_write_sponge(ts, data, 3);
-		if (ret < 0)
-			input_err(true, &ts->client->dev, "%s: Failed to write sponge mode\n", __func__);
-	}
+	else if (!(ts->plat_data->sponge_mode & SEC_TS_MODE_SPONGE_INF_DUMP))
+		data[2] = ts->plat_data->sponge_mode | SEC_TS_MODE_SPONGE_INF_DUMP;
+	else
+		write_dump = false;
 #endif
-		/* read dump info */
-	data[0] = STM_TS_CMD_SPONGE_LP_DUMP;
 
+	if (write_dump) {
+		data[0] = STM_TS_CMD_SPONGE_OFFSET_MODE_01;
+		ret = ts->stm_ts_write_sponge(ts, data, 3);
+		if (ret < 0) {
+			input_err(true, &ts->client->dev, "%s: Failed to write sponge mode\n", __func__);
+			return ret;
+		}
+		ts->plat_data->sponge_mode = data[2];
+	}
+
+	data[0] = STM_TS_CMD_SPONGE_LP_DUMP;
 	ret = ts->stm_ts_read_sponge(ts, data, 2);
-	if (ret < 0)
+	if (ret < 0) {
 		input_err(true, &ts->client->dev, "%s: Failed to read dump_data\n", __func__);
+		return ret;
+	}
 
 	ts->sponge_inf_dump = (data[0] & SEC_TS_SPONGE_DUMP_INF_MASK) >> SEC_TS_SPONGE_DUMP_INF_SHIFT;
 	ts->sponge_dump_format = data[0] & SEC_TS_SPONGE_DUMP_EVENT_MASK;
@@ -757,8 +754,10 @@ int stm_ts_set_opmode(struct stm_ts_data *ts, u8 mode)
 	u8 address[2] = {STM_TS_CMD_SET_GET_OPMODE, mode};
 
 	ret = ts->stm_ts_write(ts, &address[0], 2, NULL, 0);
-	if (ret < 0)
+	if (ret < 0) {
 		input_err(true, &ts->client->dev, "%s: Failed to write opmode", __func__);
+		return ret;
+	}
 
 	sec_delay(5);
 
@@ -801,7 +800,7 @@ int stm_ts_set_lowpowermode(void *data, u8 mode)
 	struct stm_ts_data *ts = (struct stm_ts_data *)data;
 	int ret;
 	int retrycnt = 0;
-	char para = 0;
+	u8 para = 0;
 	u8 address = 0;
 
 	input_err(true, &ts->client->dev, "%s: %s(%X)\n", __func__,
@@ -821,7 +820,7 @@ int stm_ts_set_lowpowermode(void *data, u8 mode)
 #endif
 		ret = stm_ts_set_custom_library(ts);
 		if (ret < 0)
-			goto error;
+			goto out;
 	} else {
 		if (!ts->plat_data->shutdown_called)
 			stm_ts_get_touch_function(&ts->work_read_functions.work);
@@ -836,7 +835,7 @@ retry_pmode:
 	}
 	if (ret < 0) {
 		input_err(true, &ts->client->dev, "%s: stm_ts_set_opmode failed!\n", __func__);
-		goto error;
+		goto out;
 	}
 
 	sec_delay(ts->lpmode_change_delay);
@@ -848,6 +847,7 @@ retry_pmode:
 		retrycnt++;
 		if (retrycnt < 10)
 			goto retry_pmode;
+		goto verify_failed;
 	}
 
 	input_info(true, &ts->client->dev, "%s: write(%d) read(%d) retry %d\n", __func__, mode, para, retrycnt);
@@ -857,11 +857,14 @@ retry_pmode:
 		ts->plat_data->hw_param.mode_change_failed_count++;
 		if (retrycnt < 10)
 			goto retry_pmode;
+		ret = -EPROTO;
+		goto verify_failed;
 	}
 
 	stm_ts_locked_release_all_finger(ts);
 
-	if (device_may_wakeup(&ts->client->dev)) {
+	if (device_may_wakeup(&ts->client->dev) &&
+	    (mode == TO_LOWPOWER_MODE) != (ts->plat_data->power_state == SEC_INPUT_STATE_LPM)) {
 		if (mode)
 			enable_irq_wake(ts->irq);
 		else
@@ -874,7 +877,15 @@ retry_pmode:
 	} else
 		ts->plat_data->power_state = SEC_INPUT_STATE_POWER_ON;
 
-error:
+	goto out;
+
+verify_failed:
+	/* Open/close have no synchronous recovery. Reconcile from the last
+	 * confirmed state using the same reset worker as I2C failures.
+	 */
+	if (ts->probe_done && !ts->reset_is_on_going && !ts->plat_data->shutdown_called)
+		schedule_delayed_work(&ts->reset_work, msecs_to_jiffies(TOUCH_RESET_DWORK_TIME));
+out:
 	input_info(true, &ts->client->dev, "%s: end %d\n", __func__, ret);
 
 	return ret;
@@ -989,7 +1000,8 @@ void stm_ts_reset_work(struct work_struct *work)
 			ret = ts->plat_data->lpmode(ts, TO_LOWPOWER_MODE);
 			if (ret < 0) {
 				input_err(true, &ts->client->dev, "%s: Reset failure, ret:%d\n", __func__, ret);
-				need_to_reset = true;
+				/* Do not power-cycle forever on persistent contrary readback. */
+				need_to_reset = ret != -EPROTO;
 				goto reset_work_completion;
 			}
 
@@ -1007,6 +1019,14 @@ reset_work_completion:
 	stm_ts_reset_work_from_preparation_to_completion(ts, prepare, need_to_reset);
 }
 
+/* Serialize every enqueue with input close and sensitivity mode changes. */
+void stm_ts_queue_print_info_locked(struct stm_ts_data *ts, unsigned int delay_ms)
+{
+	lockdep_assert_held(&ts->modechange);
+	if (ts->plat_data->enabled && !ts->plat_data->shutdown_called && !ts->sensitivity_mode)
+		schedule_delayed_work(&ts->work_print_info, msecs_to_jiffies(delay_ms));
+}
+
 void stm_ts_print_info_work(struct work_struct *work)
 {
 	struct stm_ts_data *ts = container_of(work, struct stm_ts_data,
@@ -1019,8 +1039,9 @@ void stm_ts_print_info_work(struct work_struct *work)
 	else
 		sec_input_set_temperature(&ts->client->dev, SEC_INPUT_SET_TEMPERATURE_NORMAL);
 
-	if (!ts->plat_data->shutdown_called)
-		schedule_delayed_work(&ts->work_print_info, msecs_to_jiffies(TOUCH_PRINT_INFO_DWORK_TIME));
+	mutex_lock(&ts->modechange);
+	stm_ts_queue_print_info_locked(ts, TOUCH_PRINT_INFO_DWORK_TIME);
+	mutex_unlock(&ts->modechange);
 }
 
 #ifdef ENABLE_RAWDATA_SERVICE
@@ -1110,7 +1131,9 @@ void stm_ts_read_info_work(struct work_struct *work)
 		return;
 	}
 
-	schedule_work(&ts->work_print_info.work);
+	mutex_lock(&ts->modechange);
+	stm_ts_queue_print_info_locked(ts, 0);
+	mutex_unlock(&ts->modechange);
 
 	if (ts->change_flip_status) {
 		input_info(true, &ts->client->dev, "%s: re-try switching after reading info\n", __func__);
@@ -1265,7 +1288,7 @@ int stm_ts_set_wirelesscharger_mode(struct stm_ts_data *ts)
 	return ret;
 }
 
-int stm_ts_set_wirecharger_mode(struct stm_ts_data *ts)
+static int stm_ts_set_wirecharger_mode(struct stm_ts_data *ts)
 {
 	int ret;
 	u8 address;
@@ -1291,16 +1314,39 @@ int stm_ts_set_wirecharger_mode(struct stm_ts_data *ts)
 	return ret;
 }
 
+/* Duplicate VBUS events are suppressed. Keep the latest request until
+ * hardware accepts it, including a detach while the bus is asleep.
+ */
+static void stm_ts_apply_wirecharger(struct stm_ts_data *ts)
+{
+	if (!ts->charger_pending || ts->plat_data->shutdown_called ||
+	    ts->plat_data->power_state == SEC_INPUT_STATE_POWER_OFF ||
+	    !completion_done(&ts->plat_data->resume_done))
+		return;
+
+	if (stm_ts_set_wirecharger_mode(ts) >= 0)
+		ts->charger_pending = false;
+}
+
+void stm_ts_sync_wirecharger(struct stm_ts_data *ts, bool reset)
+{
+	mutex_lock(&ts->charger_mutex);
+	if (reset && ts->charger_mode != TYPE_WIRE_CHARGER_NONE)
+		ts->charger_pending = true;
+	stm_ts_apply_wirecharger(ts);
+	mutex_unlock(&ts->charger_mutex);
+}
+
 #if IS_ENABLED(CONFIG_VBUS_NOTIFIER)
 int stm_ts_vbus_notification(struct notifier_block *nb, unsigned long cmd, void *data)
 {
 	struct stm_ts_data *ts = container_of(nb, struct stm_ts_data, vbus_nb);
-	vbus_status_t vbus_type = *(vbus_status_t *)data;
 
+	mutex_lock(&ts->charger_mutex);
 	if (ts->plat_data->shutdown_called)
-		return 0;
+		goto out;
 
-	switch (vbus_type) {
+	switch (*(vbus_status_t *)data) {
 	case STATUS_VBUS_HIGH:
 		ts->charger_mode = TYPE_WIRE_CHARGER;
 		break;
@@ -1314,9 +1360,11 @@ int stm_ts_vbus_notification(struct notifier_block *nb, unsigned long cmd, void 
 	input_info(true, &ts->client->dev, "%s: %sabled\n", __func__,
 				ts->charger_mode == TYPE_WIRE_CHARGER_NONE ? "dis" : "en");
 
-	stm_ts_set_wirecharger_mode(ts);
+	ts->charger_pending = true;
+	stm_ts_apply_wirecharger(ts);
 
 out:
+	mutex_unlock(&ts->charger_mutex);
 	return 0;
 }
 #endif

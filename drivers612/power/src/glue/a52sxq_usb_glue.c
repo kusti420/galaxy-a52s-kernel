@@ -21,6 +21,8 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/usb/gadget.h>
+#include <linux/usb/ch9.h>
 #include "a52sxq_usb_glue.h"
 
 static const unsigned int a52sxq_usb_cables[] = {
@@ -114,14 +116,30 @@ void dwc3_max_speed_setting(int speed)
 }
 EXPORT_SYMBOL(dwc3_max_speed_setting);
 
-/*
- * 5.4/S26 return dwc->gadget->speed. The gadget is private to dwc3-msm here, so report
- * USB_SPEED_UNKNOWN (0). usb_notify only uses it for the "usb speed" hardware-parameter
- * statistics.
+/* The A52s has one device-mode DWC3 controller. Its gadget child can
+ * disappear on a role change, so take fresh device references for each read.
  */
+static int match_gadget_bus(struct device *dev, void *unused)
+{
+	return dev->bus && !strcmp(dev->bus->name, "gadget");
+}
+
 int gadget_speed(void)
 {
-	return 0;
+	struct device *controller, *child;
+	int speed = USB_SPEED_UNKNOWN;
+
+	controller = bus_find_device_by_name(&platform_bus_type, NULL, "a600000.dwc3");
+	if (!controller)
+		return speed;
+
+	child = device_find_child(controller, NULL, match_gadget_bus);
+	if (child) {
+		speed = READ_ONCE(dev_to_usb_gadget(child)->speed);
+		put_device(child);
+	}
+	put_device(controller);
+	return speed;
 }
 EXPORT_SYMBOL(gadget_speed);
 

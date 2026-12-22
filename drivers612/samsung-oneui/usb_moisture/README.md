@@ -1,6 +1,8 @@
 # a52sxq_usb_moisture.ko: the moisture nodes One UI's USB HAL reads (SPEC/03 G16, S14, U18)
 
-Status: **built, QEMU PASS (../sdfat-alias/qemu-test/run.sh, 18 checks for this module, with a fake
+Current source adds a host replay in `test-bind.py` for early PDIC notifications, supply registration and read retries. The boot notification uses the current state once both nodes exist.
+
+Earlier binary: **built, QEMU PASS (../sdfat-alias/qemu-test/run.sh, 18 checks for this module, with a fake
 chip + fake "usb" supply), not on a phone.**
 
 ## What the HAL reads

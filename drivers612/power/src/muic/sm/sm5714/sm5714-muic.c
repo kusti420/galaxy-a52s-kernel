@@ -2439,7 +2439,7 @@ static int sm5714_muic_probe(struct platform_device *pdev)
 
 	/* init works */
 	INIT_WORK(&(muic_data->muic_event_work), sm5714_muic_handle_event);
-	INIT_DELAYED_WORK(&muic_data->muic_debug_work,
+	INIT_DEFERRABLE_WORK(&muic_data->muic_debug_work,
 						sm5714_muic_debug_reg_log);
 	schedule_delayed_work(&muic_data->muic_debug_work,
 						msecs_to_jiffies(10000));

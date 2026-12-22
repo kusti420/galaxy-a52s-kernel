@@ -1,0 +1,32 @@
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -6442,8 +6442,7 @@
+ 		 * Restore and Free the cache channels when the command is
+ 		 * received with num channels as 0
+ 		 */
+-		wlan_hdd_restore_channels(hdd_ctx);
+-		return 0;
++		return wlan_hdd_restore_channels(hdd_ctx);
+ 	}
+ 
+ 	qdf_mutex_acquire(&hdd_ctx->cache_channel_lock);
+--- a/core/hdd/src/wlan_hdd_hostapd.c
++++ b/core/hdd/src/wlan_hdd_hostapd.c
+@@ -5497,7 +5497,7 @@
+ 	if (!cache_chann || !cache_chann->num_channels) {
+ 		qdf_mutex_release(&hdd_ctx->cache_channel_lock);
+ 		hdd_nofl_debug("channel list is NULL or num channels are zero");
+-		return -EINVAL;
++		return 0;
+ 	}
+ 
+ 	for (i = 0; i < cache_chann->num_channels; i++) {
+@@ -5534,7 +5534,7 @@
+ 		 */
+ 		wlan_hdd_free_cache_channels(hdd_ctx);
+ 	hdd_exit();
+-	return 0;
++	return qdf_status_to_os_return(status);
+ }
+ 
+ int wlan_hdd_disable_channels(struct hdd_context *hdd_ctx)

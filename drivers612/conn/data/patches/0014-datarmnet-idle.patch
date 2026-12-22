@@ -1,0 +1,148 @@
+datarmnet: serialize idle decisions and unwind failed PS entry
+
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index dd901c81..69d77b1c 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -19,6 +19,9 @@
+ #include "rmnet_qmi.h"
+ #include "rmnet_module.h"
+ #include "rmnet_hook.h"
++#include <linux/hashtable.h>
++#include "dfc_defs.h"
++#include "rmnet_config.h"
+ #include "dfc.h"
+ #include <linux/rtnetlink.h>
+ #include <uapi/linux/rtnetlink.h>
+@@ -63,6 +66,8 @@ int dfc_ps_ext;
+ unsigned int rmnet_wq_frequency __read_mostly = 1000;
+ 
+ #define PS_WORK_ACTIVE_BIT 0
++#define PS_WORK_ACTIVE BIT(PS_WORK_ACTIVE_BIT)
++#define PS_WORK_PACKET BIT(1)
+ 
+ #define NO_DELAY (0x0000 * HZ)
+ #define PS_INTERVAL_MS (rmnet_wq_frequency)
+@@ -1375,6 +1380,48 @@ static void qmi_rmnet_work_restart(void *port)
+ 	rcu_read_unlock();
+ }
+ 
++/* A packet racing the idle sample cannot queue work while ACTIVE is
++ * set. Drop ACTIVE only if the packet path left the sample undisturbed.
++ */
++static void qmi_rmnet_ps_idle(struct qmi_info *qmi, void *port)
++{
++	if (cmpxchg(&qmi->ps_work_active, PS_WORK_ACTIVE, 0UL) !=
++	    PS_WORK_ACTIVE) {
++		qmi->ps_ignore_grant = false;
++		qmi_rmnet_work_restart(port);
++	}
++}
++
++/* Preparation reset enabled bearers and grants may have been filtered
++ * during the failed command. Request current grants on either transport.
++ */
++static void qmi_rmnet_ps_refresh(struct qmi_info *qmi, struct rmnet_port *port)
++{
++	struct rmnet_endpoint *ep;
++	struct rmnet_bearer_map *bearer;
++	struct qos_info *qos;
++	unsigned long bkt;
++
++	if (!dfc_qmap) {
++		qmi_rmnet_query_flows(qmi);
++		return;
++	}
++
++	rcu_read_lock();
++	hash_for_each_rcu(port->muxed_ep, bkt, ep, hlnode) {
++		qos = rmnet_get_qos_pt(ep->egress_dev);
++		if (!qos)
++			continue;
++
++		spin_lock_bh(&qos->qos_lock);
++		list_for_each_entry(bearer, &qos->bearer_head, list)
++			dfc_qmap_send_ack(qos, bearer->bearer_id, bearer->seq,
++					  DFC_ACK_TYPE_THRESHOLD);
++		spin_unlock_bh(&qos->qos_lock);
++	}
++	rcu_read_unlock();
++}
++
+ static void qmi_rmnet_check_stats(struct work_struct *work)
+ {
+ 	struct rmnet_powersave_work *real_work;
+@@ -1393,6 +1440,8 @@ static void qmi_rmnet_check_stats(struct work_struct *work)
+ 	if (unlikely(!qmi))
+ 		return;
+ 
++	/* Start a fresh observation before sampling packet counters. */
++	xchg(&qmi->ps_work_active, PS_WORK_ACTIVE);
+ 	rmnet_get_packets(real_work->port, &rx, &tx);
+ 	rxd = rx - real_work->old_rx_pkts;
+ 	txd = tx - real_work->old_tx_pkts;
+@@ -1444,7 +1493,7 @@ static void qmi_rmnet_check_stats(struct work_struct *work)
+ 		/* Clear the bit before enabling flow so pending packets
+ 		 * can trigger the work again
+ 		 */
+-		clear_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active);
++		qmi_rmnet_ps_idle(qmi, real_work->port);
+ 		rmnet_enable_all_flows(real_work->port);
+ 
+ 		if (rmnet_get_powersave_notif(real_work->port))
+@@ -1479,6 +1528,8 @@ static void qmi_rmnet_check_stats_2(struct work_struct *work)
+ 	if (unlikely(!qmi))
+ 		return;
+ 
++	/* Start a fresh observation before sampling packet counters. */
++	xchg(&qmi->ps_work_active, PS_WORK_ACTIVE);
+ 	rmnet_get_packets(real_work->port, &rx, &tx);
+ 	rxd = rx - real_work->old_rx_pkts;
+ 	txd = tx - real_work->old_tx_pkts;
+@@ -1510,9 +1561,6 @@ static void qmi_rmnet_check_stats_2(struct work_struct *work)
+ 	if (!rxd && !txd) {
+ 		qmi->ps_ignore_grant = true;
+ 		qmi->ps_enabled = true;
+-		rmnet_module_hook_aps_data_inactive();
+-		clear_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active);
+-
+ 		smp_mb();
+ 
+ 		num_bearers = sizeof(ps_bearer_id);
+@@ -1522,10 +1570,23 @@ static void qmi_rmnet_check_stats_2(struct work_struct *work)
+ 
+ 		/* Enter powersave */
+ 		if (dfc_qmap)
+-			dfc_qmap_set_powersave(1, num_bearers, ps_bearer_id);
++			rc = dfc_qmap_set_powersave(1, num_bearers, ps_bearer_id);
+ 		else
+-			qmi_rmnet_set_powersave_mode(real_work->port, 1,
+-						     num_bearers, ps_bearer_id);
++			rc = qmi_rmnet_set_powersave_mode(real_work->port, 1,
++							  num_bearers, ps_bearer_id);
++		if (rc) {
++			qmi->ps_enabled = false;
++			qmi->ps_ignore_grant = false;
++			qmi_rmnet_ps_refresh(qmi, real_work->port);
++			goto end;
++		}
++
++		/* APS timestamps inactivity before packet hooks can resume.
++		 * Skip the timestamp when a packet already needs an exit.
++		 */
++		if (READ_ONCE(qmi->ps_work_active) == PS_WORK_ACTIVE)
++			rmnet_module_hook_aps_data_inactive();
++		qmi_rmnet_ps_idle(qmi, real_work->port);
+ 
+ 		if (rmnet_get_powersave_notif(real_work->port))
+ 			qmi_rmnet_ps_on_notify(real_work->port);
+@@ -1596,7 +1657,8 @@ void qmi_rmnet_work_maybe_restart(void *port, void *desc, struct sk_buff *skb)
+ 	if (unlikely(!qmi || !rmnet_work_inited))
+ 		return;
+ 
+-	if (!test_and_set_bit(PS_WORK_ACTIVE_BIT, &qmi->ps_work_active)) {
++	if (!(xchg(&qmi->ps_work_active, PS_WORK_ACTIVE | PS_WORK_PACKET) &
++	      PS_WORK_ACTIVE)) {
+ 		qmi->ps_ignore_grant = false;
+ 		qmi_rmnet_work_restart(port);
+ 		if (desc || skb)

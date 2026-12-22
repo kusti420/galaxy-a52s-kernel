@@ -1,0 +1,98 @@
+diff --git a/core/qmi_rmnet.c b/core/qmi_rmnet.c
+index 328bcec9..ecab660f 100644
+--- a/core/qmi_rmnet.c
++++ b/core/qmi_rmnet.c
+@@ -838,8 +838,8 @@ int qmi_rmnet_change_link(struct net_device *dev, void *port, void *tcm_pt,
+ 				wda_data = qmi->wda_client;
+ 			else if (qmi->wda_pending)
+ 				wda_data = qmi->wda_pending;
+-			wda_qmi_client_release(wda_data);
+ 			qmi_rmnet_work_exit(port);
++			wda_qmi_client_release(wda_data);
+ 		}
+ 		qmi_rmnet_delete_client(port, qmi, tcm);
+ 		rmnet_ll_wq_exit();
+@@ -887,8 +887,8 @@ void qmi_rmnet_qmi_exit(void *qmi_pt, void *port)
+ 	else if (qmi->wda_pending)
+ 		data = qmi->wda_pending;
+ 
+-	wda_qmi_client_release(data);
+ 	qmi_rmnet_work_exit(port);
++	wda_qmi_client_release(data);
+ 	rmnet_ll_wq_exit();
+ 
+ 	if (data) {
+diff --git a/core/wda_qmi.c b/core/wda_qmi.c
+index aa07e681..d7388fe2 100644
+--- a/core/wda_qmi.c
++++ b/core/wda_qmi.c
+@@ -430,7 +430,7 @@ static void wda_svc_config(struct work_struct *work)
+ 	int rc, dl_marker = 0;
+ 
+ 	while (!rtnl_trylock()) {
+-		if (!data->restart_state)
++		if (!READ_ONCE(data->restart_state))
+ 			cond_resched();
+ 		else
+ 			return;
+@@ -439,7 +439,7 @@ static void wda_svc_config(struct work_struct *work)
+ 	dl_marker = rmnet_get_dlmarker_info(data->rmnet_port);
+ 	rtnl_unlock();
+ 
+-	if (data->restart_state == 1)
++	if (READ_ONCE(data->restart_state))
+ 		return;
+ 
+ 	rc = wda_set_powersave_config_req(&data->handle, dl_marker);
+@@ -448,10 +448,10 @@ static void wda_svc_config(struct work_struct *work)
+ 		return;
+ 	}
+ 
+-	if (data->restart_state == 1)
++	if (READ_ONCE(data->restart_state))
+ 		return;
+ 	while (!rtnl_trylock()) {
+-		if (!data->restart_state)
++		if (!READ_ONCE(data->restart_state))
+ 			cond_resched();
+ 		else
+ 			return;
+@@ -480,6 +480,9 @@ static int wda_svc_arrive(struct qmi_handle *qmi, struct qmi_service *svc)
+ 	struct wda_qmi_data *data = container_of(qmi, struct wda_qmi_data,
+ 						 handle);
+ 
++	if (READ_ONCE(data->restart_state))
++		return 0;
++
+ 	data->ssctl.sq_family = AF_QIPCRTR;
+ 	data->ssctl.sq_node = svc->node;
+ 	data->ssctl.sq_port = svc->port;
+@@ -563,7 +566,7 @@ void wda_qmi_client_exit(void *wda_data)
+ 		return;
+ 	}
+ 
+-	data->restart_state = 1;
++	WRITE_ONCE(data->restart_state, 1);
+ 	trace_wda_client_state_down(0);
+ 	destroy_workqueue(data->wda_wq);
+ 	kfree(data);
+@@ -579,7 +582,17 @@ int wda_set_powersave_mode(void *wda_data, uint8_t enable, u8 num_bearers,
+ 
+ void wda_qmi_client_release(void *wda_data)
+ {
+-	if (!wda_data)
++	struct wda_qmi_data *data = wda_data;
++
++	if (!data)
+ 		return;
+-	qmi_handle_release(&((struct wda_qmi_data *)wda_data)->handle);
++
++	/* The powersave worker is already drained. Let config leave its
++	 * RTNL trylock loop and finish any transaction before handle release
++	 * destroys the transaction table. A late arrival cannot take RTNL
++	 * until teardown finishes and observes restart_state on contention.
++	 */
++	WRITE_ONCE(data->restart_state, 1);
++	cancel_work_sync(&data->svc_arrive);
++	qmi_handle_release(&data->handle);
+ }

@@ -29,6 +29,166 @@
  endif
  
  #MSM - Vendor SI
+--- a/drivers/platform/msm/gsi/gsi.c
++++ b/drivers/platform/msm/gsi/gsi.c
+@@ -3053,7 +3053,6 @@
+ 	ctx->user_data = user_data;
+ 	*chan_hdl = props->ch_id;
+ 	ctx->allocated = true;
+-	ctx->stats.dp.last_timestamp = jiffies_to_msecs(jiffies);
+ 	atomic_inc(&gsi_ctx->num_chan);
+ 
+ 	if (props->prot == GSI_CHAN_PROT_GCI) {
+@@ -3971,11 +3970,12 @@
+ 
+ void gsi_update_ch_dp_stats(struct gsi_chan_ctx *ctx, uint16_t used)
+ {
+-	unsigned long now = jiffies_to_msecs(jiffies);
++	unsigned long now = jiffies;
+ 	unsigned long elapsed;
+ 
+ 	if (used == 0) {
+-		elapsed = now - ctx->stats.dp.last_timestamp;
++		/* Convert the interval, never a wrapping 32-bit ms stamp. */
++		elapsed = jiffies64_to_msecs(now - ctx->stats.dp.last_jiffies);
+ 		if (ctx->stats.dp.empty_time < elapsed)
+ 			ctx->stats.dp.empty_time = elapsed;
+ 	}
+@@ -3986,7 +3986,7 @@
+ 		++ctx->stats.dp.ch_below_hi;
+ 	else
+ 		++ctx->stats.dp.ch_above_hi;
+-	ctx->stats.dp.last_timestamp = now;
++	ctx->stats.dp.last_jiffies = now;
+ }
+ 
+ static void __gsi_query_channel_free_re(struct gsi_chan_ctx *ctx,
+@@ -5996,6 +5996,14 @@
+         .notifier_call = qcom_va_md_gsi_notif_handler,
+         .priority = INT_MAX,
+ };
++
++static void gsi_unregister_minidump(void *data)
++{
++	int ret = qcom_va_md_unregister("gsi_mini", data);
++
++	if (ret)
++		pr_err("gsi mini unregister failed = %d\n", ret);
++}
+ #endif
+ 
+ static int msm_gsi_probe(struct platform_device *pdev)
+@@ -6035,10 +6043,17 @@
+ #if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
+ 	result = qcom_va_md_register("gsi_mini", &qcom_va_md_gsi_notif_blk);
+ 
+-	if(result)
++	if (result) {
+ 		GSIERR("gsi mini qcom_va_md_register failed = %d\n", result);
+-	else
+-		GSIDBG("gsi mini qcom_va_md_register success\n");
++	} else {
++		/* Retire the callback before devres releases gsi_ctx. */
++		result = devm_add_action_or_reset(dev, gsi_unregister_minidump,
++						  &qcom_va_md_gsi_notif_blk);
++		if (result)
++			GSIERR("gsi mini cleanup setup failed = %d\n", result);
++		else
++			GSIDBG("gsi mini qcom_va_md_register success\n");
++	}
+ #endif
+ 
+ 	return 0;
+--- a/drivers/platform/msm/gsi/gsi.h
++++ b/drivers/platform/msm/gsi/gsi.h
+@@ -1412,7 +1412,7 @@
+ 	unsigned long ch_below_hi;
+ 	unsigned long ch_above_hi;
+ 	unsigned long empty_time;
+-	unsigned long last_timestamp;
++	unsigned long last_jiffies;
+ };
+ 
+ struct gsi_chan_stats {
+--- a/drivers/platform/msm/gsi/gsi_dbg.c
++++ b/drivers/platform/msm/gsi/gsi_dbg.c
+@@ -7,6 +7,8 @@
+ #include <linux/completion.h>
+ #include <linux/debugfs.h>
+ #include <linux/dma-mapping.h>
++#include <linux/jiffies.h>
++#include <linux/mutex.h>
+ #include <linux/random.h>
+ #include <linux/uaccess.h>
+ #include <linux/msm_gsi.h>
+@@ -22,6 +24,8 @@
+ #define PRT_STAT(fmt, args...) \
+ 		pr_err(fmt, ## args)
+ 
++/* Serialize observation boundaries with the polling worker. */
++static DEFINE_MUTEX(dp_sample_lock);
+ static struct dentry *dent;
+ static char dbg_buff[GSI_MAX_MSG_LEN];
+ static void *gsi_ipc_logbuf_low;
+@@ -364,11 +368,16 @@
+ 		goto error;
+ 	}
+ 
++	mutex_lock(&dp_sample_lock);
+ 	if (gsi_ctx->chan[ch_id].enable_dp_stats == enable) {
++		mutex_unlock(&dp_sample_lock);
+ 		TERR("ch_%d: already enabled/disabled\n", ch_id);
+ 		return -EINVAL;
+ 	}
++	if (enable)
++		gsi_ctx->chan[ch_id].stats.dp.last_jiffies = jiffies;
+ 	gsi_ctx->chan[ch_id].enable_dp_stats = enable;
++	mutex_unlock(&dp_sample_lock);
+ 
+ 	if (enable)
+ 		gsi_ctx->num_ch_dp_stats++;
+@@ -509,11 +518,13 @@
+ {
+ 	int ch_id;
+ 
++	mutex_lock(&dp_sample_lock);
+ 	for (ch_id = 0; ch_id < gsi_ctx->max_ch; ch_id++) {
+ 		if (gsi_ctx->chan[ch_id].allocated &&
+ 		    gsi_ctx->chan[ch_id].enable_dp_stats)
+ 			gsi_dbg_update_ch_dp_stats(&gsi_ctx->chan[ch_id]);
+ 	}
++	mutex_unlock(&dp_sample_lock);
+ 
+ 	queue_delayed_work(gsi_ctx->dp_stat_wq, &gsi_update_dp_stats_work,
+ 		msecs_to_jiffies(10));
+@@ -541,9 +552,13 @@
+ 		max = ch_id + 1;
+ 	}
+ 
+-	for (ch_id = min; ch_id < max; ch_id++)
++	mutex_lock(&dp_sample_lock);
++	for (ch_id = min; ch_id < max; ch_id++) {
+ 		memset(&gsi_ctx->chan[ch_id].stats, 0,
+ 			sizeof(gsi_ctx->chan[ch_id].stats));
++		gsi_ctx->chan[ch_id].stats.dp.last_jiffies = jiffies;
++	}
++	mutex_unlock(&dp_sample_lock);
+ 
+ 	return count;
+ error:
+--- a/drivers/platform/msm/include/linux/ipa.h
++++ b/drivers/platform/msm/include/linux/ipa.h
+@@ -1612,7 +1612,9 @@
+  * Note: This need to be called after client receive rmnet_ctl_
+  * ready_cb and want to send TX flow control message.
+  *
+- * This funciton will return 0 on success, -EAGAIN if pipe if full.
++ * The active driver consumes skb even on error. Returns 0 when sent
++ * or queued, -EAGAIN for a full queue, or another negative error
++ * when the packet was dropped before submission.
+  */
+ int ipa_rmnet_ctl_xmit(struct sk_buff *skb);
+ 
 --- a/drivers/platform/msm/include/uapi/linux/msm_ipa.h
 +++ b/drivers/platform/msm/include/uapi/linux/msm_ipa.h
 @@ -138,20 +138,30 @@
@@ -378,9 +538,286 @@
  	}
  	return 0;
  }
+@@ -8766,6 +8791,9 @@
+ 		result = ipa3_uc_register_ready_cb(&xr_uc_loaded_cb);
+ 		if (result) {
+ 			IPAERR("Failed to register uc ready cb\n");
++			mutex_lock(&ipa3_ctx->lock);
++			ipa3_ctx->ipa_initialization_complete = false;
++			mutex_unlock(&ipa3_ctx->lock);
+ 			goto fail_teth_bridge_driver_init;
+ 		}
+ 	}
+@@ -8786,8 +8814,10 @@
+ 
+ fail_teth_bridge_driver_init:
+ 	ipa3_teardown_apps_pipes();
+-fail_alloc_gsi_channel:
+ fail_setup_apps_pipes:
++	/* GSI allocation failure precedes the LAN NAPI enable. */
++	ipa3_disable_napi_lan_rx();
++fail_alloc_gsi_channel:
+ 	gsi_deregister_device(ipa3_ctx->gsi_dev_hdl, false);
+ fail_register_device:
+ 	ipa3_destroy_flt_tbl_idrs();
+@@ -9690,6 +9720,54 @@
+ 	.notifier_call = qcom_va_md_ipa_notif_handler,
+ 	.priority = INT_MAX,
+ };
++
++static bool ipa3_va_md_registered;
++
++/* Publish only after the last fallible step of the main bus probe. */
++static void ipa3_va_md_register(void)
++{
++	int ret;
++
++	if (ipa3_va_md_registered)
++		return;
++
++	ret = qcom_va_md_register("ipa_mini", &qcom_va_md_ipa_notif_blk);
++	if (ret)
++		IPAERR_BOOTUP("ipa mini registration failed = %d\n", ret);
++	else
++		ipa3_va_md_registered = true;
++}
++
++static void ipa3_va_md_free_entries(void)
++{
++	struct ipa_minidump_data *item, *next;
++
++	/* A failed re-probe must not tear down a published dump list. */
++	if (ipa3_va_md_registered)
++		return;
++
++	list_for_each_entry_safe(item, next, &ipa3_ctx->minidump_list_head, entry) {
++		list_del(&item->entry);
++		kfree(item);
++	}
++}
++
++static void __exit ipa3_va_md_exit(void)
++{
++	int ret;
++
++	if (ipa3_va_md_registered) {
++		ret = qcom_va_md_unregister("ipa_mini", &qcom_va_md_ipa_notif_blk);
++		if (ret)
++			pr_err("ipa mini unregister failed = %d\n", ret);
++		ipa3_va_md_registered = false;
++	}
++	ipa3_va_md_free_entries();
++}
++#else
++static inline void ipa3_va_md_register(void) {}
++static inline void ipa3_va_md_free_entries(void) {}
++static inline void ipa3_va_md_exit(void) {}
+ #endif
+ 
+ static u32 get_ipa_gen_rx_cmn_page_pool_size(u32 rx_cmn_page_pool_size)
+@@ -10120,8 +10198,6 @@
+ 		}
+ 	}
+ 
+-	INIT_LIST_HEAD(&ipa3_ctx->minidump_list_head);
+-
+ 	/*
+ 	 * Setup access for register collection/dump on crash
+ 	 */
+@@ -10454,15 +10530,6 @@
+ 	ipa3_ctx->is_modem_up = false;
+ 	ipa3_ctx->mhi_ctrl_state = IPA_MHI_CTRL_NOT_SETUP;
+ 
+-#if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
+-	result = qcom_va_md_register("ipa_mini", &qcom_va_md_ipa_notif_blk);
+-
+-	if(result)
+-		IPAERR_BOOTUP("ipa mini qcom_va_md_register failed = %d\n", result);
+-	else
+-		IPADBG_BOOTUP("ipa mini qcom_va_md_register success\n");
+-#endif
+-
+ 	result = ipa_opt_log_init();
+ 	if (result) {
+ 		IPADBG("Error: OPT LOG init failed\n");
+@@ -10529,6 +10596,7 @@
+ fail_create_transport_wq:
+ 	destroy_workqueue(ipa3_ctx->power_mgmt_wq);
+ fail_gsi_map:
++	ipa3_va_md_free_entries();
+ 	if (ipa3_ctx->reg_collection_base)
+ 		iounmap(ipa3_ctx->reg_collection_base);
+ 	iounmap(ipa3_ctx->mmio);
+@@ -12738,10 +12806,8 @@
+ 		return result;
+ 	}
+ 
+-	if (result && result != -EPROBE_DEFER)
+-		IPAERR_BOOTUP("ipa: ipa_plat_drv_probe failed\n");
+-
+-	return result;
++	ipa3_va_md_register();
++	return 0;
+ }
+ 
+ /**
+@@ -12857,6 +12923,10 @@
+ static void ipa3_deepsleep_suspend(void)
+ {
+ 	IPADBG("Entry\n");
++	/* A failed setup has already unwound its pipes and LAN NAPI. */
++	if (!ipa3_ctx->ipa_initialization_complete)
++		return;
++
+ 	if (ipa3_ctx->deepsleep) {
+ 		IPAERR("Already in deepsleep mode\n");
+ 		return;
+@@ -13320,7 +13390,8 @@
+ 		return result;
+ 	}
+ 
+-	return result;
++	ipa3_va_md_register();
++	return 0;
+ }
+ 
+ /*
+@@ -13354,44 +13425,99 @@
+ 	return emulation_type;
+ }
+ 
++#ifdef CONFIG_IPA_RTP
++static bool ipa_rtp_registered;
++#endif
++
+ static int __init ipa_module_init(void)
+ {
++	int ret;
++
+ 	pr_debug("IPA module init\n");
+ 
+ 	ipa3_ctx = kzalloc(sizeof(*ipa3_ctx), GFP_KERNEL);
+-	if (!ipa3_ctx) {
++	if (!ipa3_ctx)
+ 		return -ENOMEM;
+-	}
+ 	mutex_init(&ipa3_ctx->lock);
+ 	INIT_LIST_HEAD(&ipa3_ctx->ipa_ready_cb_list);
++	INIT_LIST_HEAD(&ipa3_ctx->minidump_list_head);
+ 
+ 	if (running_emulation) {
+-		/* Register as a PCI device driver */
+-		return pci_register_driver(&ipa_pci_driver);
++		ret = pci_register_driver(&ipa_pci_driver);
++		if (ret)
++			goto free_ctx;
++		return 0;
+ 	}
++
++	ret = register_pm_notifier(&ipa_pm_notifier);
++	if (ret)
++		goto free_ctx;
+ #ifdef CONFIG_IPA_RTP
+-	ipa_rtp_genl_init();
++	ipa_rtp_registered = !ipa_rtp_genl_init();
+ #endif
++	ret = platform_driver_register(&ipa_plat_drv);
++	if (!ret)
++		return 0;
+ 
+-	register_pm_notifier(&ipa_pm_notifier);
+-	/* Register as a platform device driver */
+-	return platform_driver_register(&ipa_plat_drv);
++#ifdef CONFIG_IPA_RTP
++	if (ipa_rtp_registered)
++		ipa_rtp_genl_deinit();
++#endif
++	unregister_pm_notifier(&ipa_pm_notifier);
++free_ctx:
++	kfree(ipa3_ctx);
++	ipa3_ctx = NULL;
++	return ret;
+ }
+ subsys_initcall(ipa_module_init);
+ 
++static void __exit ipa3_drain_ready(void)
++{
++	struct ipa_ready_cb_info *info, *next;
++
++	/* Platform probe and PM resume have stopped. The firmware loader
++	 * can queue its own retry. Both can run the ready list outside
++	 * ipa3_ctx->lock and queue a probe even after WWAN unregisters.
++	 */
++	cancel_work_sync(&ipa3_fw_loading_work);
++	cancel_delayed_work_sync(&ipa3_fw_load_failure_handle);
++#if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
++	cancel_work_sync(&ipa3_xbl_init_work);
++#endif
++	ipa3_wwan_cancel_ready();
++
++	/* Firmware may never have reached post-init. */
++	list_for_each_entry_safe(info, next, &ipa3_ctx->ipa_ready_cb_list, link) {
++		list_del(&info->link);
++		kfree(info);
++	}
++}
++
+ static void __exit ipa_module_exit(void)
+ {
+-	if (running_emulation)
++	/* Finish any probe that can still create WWAN and its SSR notifiers.
++	 * Neither bus remove path frees the core context.
++	 */
++	if (running_emulation) {
+ 		pci_unregister_driver(&ipa_pci_driver);
+-	platform_driver_unregister(&ipa_plat_drv);
+-	if(ipa3_ctx->hw_stats) {
+-		kfree(ipa3_ctx->hw_stats);
+-		ipa3_ctx->hw_stats = NULL;
++	} else {
++		platform_driver_unregister(&ipa_plat_drv);
++		unregister_pm_notifier(&ipa_pm_notifier);
+ 	}
++
++	ipa3_wwan_cleanup();
++	ipa3_drain_ready();
++	ipa3_va_md_exit();
++	/* A final post-init in the loader may have registered it again. */
++	ipa3_unregister_panic_hdlr();
+ #ifdef CONFIG_IPA_RTP
+-	ipa_rtp_genl_deinit();
++	if (ipa_rtp_registered)
++		ipa_rtp_genl_deinit();
+ #endif
+-	unregister_pm_notifier(&ipa_pm_notifier);
++	if (ipa3_ctx->hw_stats) {
++		kfree(ipa3_ctx->hw_stats);
++		ipa3_ctx->hw_stats = NULL;
++	}
+ 	ipa_ssr_driver_dump_deinit();
+ 	kfree(ipa3_ctx);
+ 	ipa3_ctx = NULL;
 --- a/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
 +++ b/drivers/platform/msm/ipa/ipa_v3/ipa_dp.c
-@@ -1456,6 +1456,8 @@
+@@ -160,6 +160,17 @@
+ 
+ struct gsi_chan_xfer_notify g_lan_rx_notify[IPA_LAN_NAPI_MAX_FRAMES];
+ 
++/* The coalescing channel starts first and can poll while the default WAN pipe
++ * is still missing or half built. On from channel start to teardown.
++ */
++static bool ipa3_wan_def_on;
++
++static struct ipa3_sys_context *ipa3_wan_def_sys(int ep_idx)
++{
++	return smp_load_acquire(&ipa3_wan_def_on) ?
++		ipa3_ctx->ep[ep_idx].sys : NULL;
++}
++
+ static void ipa3_collect_default_coal_recycle_stats_wq(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(ipa3_collect_default_coal_recycle_stats_wq_work,
+ 	ipa3_collect_default_coal_recycle_stats_wq);
+@@ -1456,8 +1467,29 @@
  	.notifier_call = ipa3_rmnet_mem_notifier,
  	.priority = INT_MAX,
  };
@@ -388,8 +825,50 @@
 +static atomic_t ipa3_rmnet_mem_blk_users = ATOMIC_INIT(0);
  #endif
  
++/* A default transfer channel that never started still pins the shared
++ * event ring. Reset returns posted buffers before releasing the channel.
++ */
++static int ipa_release_paired_channel(struct ipa3_ep_context *ep)
++{
++	int rc;
++
++	rc = gsi_reset_channel(ep->gsi_chan_hdl);
++	if (rc)
++		return rc;
++	rc = gsi_dealloc_channel(ep->gsi_chan_hdl);
++	if (rc)
++		return rc;
++	dma_free_coherent(ipa3_ctx->pdev, ep->gsi_mem_info.chan_ring_len,
++			  ep->gsi_mem_info.chan_ring_base_vaddr,
++			  ep->gsi_mem_info.chan_ring_base_addr);
++	return 0;
++}
++
  /**
-@@ -1846,7 +1848,8 @@
+  * ipa_setup_sys_pipe() - Setup an IPA GPI pipe and perform
+  * IPA EP configuration
+@@ -1476,6 +1508,7 @@
+ 	struct ipa3_ep_context *ep;
+ 	int i, ipa_ep_idx;
+ 	int wan_handle, lan_handle;
++	bool paired_channel = false;
+ 	int wan_coal_ep_id, lan_coal_ep_id;
+ 	int result = -EINVAL;
+ 	struct ipahal_reg_coal_qmap_cfg qmap_cfg;
+@@ -1743,6 +1776,12 @@
+ 		goto fail_napi;
+ 	}
+ 
++	paired_channel = (sys_in->client == IPA_CLIENT_APPS_WAN_CONS &&
++			  wan_coal_ep_id != IPA_EP_NOT_ALLOCATED &&
++			  ipa3_ctx->ep[wan_coal_ep_id].valid) ||
++			 (sys_in->client == IPA_CLIENT_APPS_LAN_CONS &&
++			  lan_coal_ep_id != IPA_EP_NOT_ALLOCATED &&
++			  ipa3_ctx->ep[lan_coal_ep_id].valid);
+ 	*clnt_hdl = ipa_ep_idx;
+ 	ep->sys->common_sys = ipa3_ctx->ep[ipa_ep_idx].sys;
+ 
+@@ -1846,7 +1885,8 @@
  				IPADBG("Temp pool capacity for client:%d, value:%u\n",
  						sys_in->client,
  						atomic_read(&ipa3_ctx->ipa_temp_pool_capacity));
@@ -399,7 +878,124 @@
  #endif
  			}
  			atomic_set(&ep->sys->repl->pending, 0);
-@@ -3947,7 +3950,8 @@
+@@ -1908,6 +1948,9 @@
+ 		goto fail_gen3;
+ 	}
+ 
++	if (sys_in->client == IPA_CLIENT_APPS_WAN_CONS)
++		smp_store_release(&ipa3_wan_def_on, true);
++
+ 	IPADBG("client %d (ep: %d) connected sys=%pK\n", sys_in->client,
+ 			ipa_ep_idx, ep->sys);
+ 
+@@ -1945,10 +1988,22 @@
+ 		}
+ 
+ 		if (result) {
+-			IPAERR(
+-				"Failed to setup default %s coalescing pipe\n",
+-				str);
+-			goto fail_repl;
++			int rc;
++
++			/* The coalescing channel is already live. Keep its
++			 * handle published through the last poll and use the
++			 * normal stop/drain path, never the pre-start unwind.
++			 * Drop the setup vote unless teardown inherits it.
++			 */
++			IPAERR("Failed to setup default %s coalescing pipe\n", str);
++			if (!ep->keep_ipa_awake)
++				IPA_ACTIVE_CLIENTS_DEC_EP(ep->client);
++			rc = ipa_teardown_sys_pipe(ipa_ep_idx);
++			if (rc)
++				result = rc;
++			else
++				*clnt_hdl = -1;
++			goto fail_gen;
+ 		}
+ 
+ 		ipa3_default_evict_register();
+@@ -1962,6 +2017,13 @@
+ fail_gen3:
+ 	ipa3_disable_data_path(ipa_ep_idx);
+ fail_repl:
++	if (paired_channel) {
++		cancel_delayed_work_sync(&ep->sys->replenish_rx_work);
++		flush_workqueue(ep->sys->wq);
++		if (ipa_release_paired_channel(ep))
++			goto fail_paired;
++		paired_channel = false;
++	}
+ 	if (IPA_CLIENT_IS_CONS(ep->client) && !ep->sys->common_buff_pool)
+ 		ipa3_cleanup_rx(ep->sys);
+ 
+@@ -1976,6 +2038,8 @@
+ 		ep->sys->page_recycle_repl = NULL;
+ 	}
+ fail_napi:
++	if (paired_channel && ipa_release_paired_channel(ep))
++		goto fail_paired;
+ 	if (sys_in->client == IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) {
+ 		napi_disable(&ep->sys->napi_rx);
+ 		netif_napi_del(&ep->sys->napi_rx);
+@@ -1985,7 +2049,11 @@
+ 		(IPA_CLIENT_IS_PROD(sys_in->client)))
+ 		netif_napi_del(&ep->sys->napi_tx);
+ fail_gen2:
+-	ipa_pm_deregister(ep->sys->pm_hdl);
++	/* Only the consumer that allocated this queue registered a PM
++	 * client. The paired default pipe borrows the coalescing vote.
++	 */
++	if (ep->sys->freepage_wq)
++		ipa_pm_deregister(ep->sys->pm_hdl);
+ fail_pm:
+ 	if (ep->sys->freepage_wq)
+ 		destroy_workqueue(ep->sys->freepage_wq);
+@@ -1997,8 +2065,13 @@
+ 	kfree(ep->sys);
+ 	memset(&ipa3_ctx->ep[ipa_ep_idx], 0, sizeof(struct ipa3_ep_context));
+ fail_and_disable_clocks:
+-	IPA_ACTIVE_CLIENTS_DEC_EP(sys_in->client);
+ 	*clnt_hdl = -1;
++	goto fail_vote;
++fail_paired:
++	/* Do not release memory still referenced by GSI. */
++	IPAERR("Failed to release paired channel %d\n", ipa_ep_idx);
++fail_vote:
++	IPA_ACTIVE_CLIENTS_DEC_EP(sys_in->client);
+ fail_gen:
+ 	IPA_STATS_INC_CNT(ipa3_ctx->stats.pipe_setup_fail_cnt);
+ 	return result;
+@@ -2112,6 +2185,16 @@
+ 	if(ep->client == IPA_CLIENT_APPS_WAN_LOW_LAT_CONS && ep->sys)
+ 		tasklet_kill(&ep->sys->tasklet);
+ 
++	/* The channel is stopped, so only a poll that is finishing can still
++	 * use these pipes. The netdev owns NAPI and may open them again.
++	 */
++	if (IPA_CLIENT_IS_WAN_CONS(ep->client)) {
++		WRITE_ONCE(ipa3_wan_def_on, false);
++		if (ep->sys->napi_obj)
++			napi_synchronize(ep->sys->napi_obj);
++		synchronize_net();
++	}
++
+ 	/*
+ 	 * Tear down the default pipe before we reset the channel
+ 	 */
+@@ -2140,11 +2223,6 @@
+ 		}
+ 	}
+ 
+-	if (IPA_CLIENT_IS_WAN_CONS(ep->client)) {
+-		napi_disable(ep->sys->napi_obj);
+-		netif_napi_del(ep->sys->napi_obj);
+-	}
+-
+ 	/*
+ 	 * Tear down the default pipe before we reset the channel
+ 	 */
+@@ -3947,7 +4025,8 @@
  #ifdef CONFIG_IPA_RMNET_MEM
  		if (sys->ep->client == IPA_CLIENT_APPS_WAN_CONS ||
  			sys->ep->client == IPA_CLIENT_APPS_WAN_COAL_CONS) {
@@ -409,7 +1005,19 @@
  		}
  #endif
  	}
-@@ -6568,6 +6572,15 @@
+@@ -5710,8 +5789,9 @@
+ 						return;
+ 					}
+ 					wan_def_sys =
+-						ipa3_ctx->ep[ipa_ep_idx].sys;
+-					wan_def_sys->repl_hdlr(wan_def_sys);
++						ipa3_wan_def_sys(ipa_ep_idx);
++					if (wan_def_sys)
++						wan_def_sys->repl_hdlr(wan_def_sys);
+ 					sys->repl_hdlr(sys);
+ 				}
+ 			}
+@@ -6568,6 +6648,15 @@
  				napi_schedule(&tx_pkt->sys->napi_tx);
  			}
  		} else if (ipa_net_initialized && sys->napi_tx_enable) {
@@ -425,9 +1033,848 @@
  			if(!atomic_cmpxchg(&tx_pkt->sys->in_napi_context, 0, 1))
  				napi_schedule(&tx_pkt->sys->napi_tx);
  		} else {
+@@ -7137,7 +7226,10 @@
+ 			ep->gsi_mem_info.chan_ring_base_vaddr,
+ 			ep->gsi_mem_info.chan_ring_base_addr);
+ fail_get_gsi_ep_info:
+-	if (ep->gsi_evt_ring_hdl != ~0) {
++	/* A paired transfer ring uses the coalescing context and borrows
++	 * its event ring. Only the owner may release that ring.
++	 */
++	if (user_data == ep->sys && ep->gsi_evt_ring_hdl != ~0) {
+ 		gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
+ 		ep->gsi_evt_ring_hdl = ~0;
+ 	}
+@@ -7158,17 +7250,10 @@
+ 	result = ipa_gsi_setup_transfer_ring(ep, ring_size,
+ 		coal_ep->sys, GFP_ATOMIC);
+ 	if (result) {
+-		if (ep->gsi_mem_info.evt_ring_base_vaddr)
+-			dma_free_coherent(ipa3_ctx->pdev,
+-					ep->gsi_mem_info.chan_ring_len,
+-					ep->gsi_mem_info.chan_ring_base_vaddr,
+-					ep->gsi_mem_info.chan_ring_base_addr);
+-		IPAERR("Destroying WAN_COAL_CONS evt_ring");
+-		if (ep->gsi_evt_ring_hdl != ~0) {
+-			gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
+-			ep->gsi_evt_ring_hdl = ~0;
+-		}
+-		IPAERR("Return with err: %d\n", result);
++		/* Transfer allocation unwinds its own DMA. Forget only our
++		 * reference to the still live coalescing event ring.
++		 */
++		ep->gsi_evt_ring_hdl = ~0;
+ 		return result;
+ 	}
+ 	return 0;
+@@ -7341,13 +7426,10 @@
+ }
+ 
+ /**
+- * ipa3_rx_poll() - Poll the WAN rx packets from IPA HW. This
+- * function is exectued in the softirq context
+- *
+- * if input budget is zero, the driver switches back to
+- * interrupt mode.
++ * ipa3_rx_poll() - Poll WAN RX completions from IPA hardware.
+  *
+- * return number of polled packets, on error 0(zero)
++ * The RX-only caller supplies a positive NAPI budget. Return the work
++ * done, or the full budget when NAPI needs to poll again.
+  */
+ int ipa3_rx_poll(u32 clnt_hdl, int weight)
+ {
+@@ -7357,6 +7439,7 @@
+ 	int cnt = 0;
+ 	int num = 0;
+ 	int remain_aggr_weight;
++	int cost;
+ 	int ipa_ep_idx;
+ 	struct ipa_active_client_logging_info log;
+ 	static struct gsi_chan_xfer_notify notify[IPA_WAN_NAPI_MAX_FRAMES];
+@@ -7380,14 +7463,12 @@
+ 
+ 	trace_ipa3_napi_poll_entry(ep->client);
+ 
+-	wan_def_sys = ipa3_ctx->ep[ipa_ep_idx].sys;
+-	remain_aggr_weight = weight / ipa3_ctx->ipa_wan_aggr_pkt_cnt;
+-	if (remain_aggr_weight > IPA_WAN_NAPI_MAX_FRAMES) {
+-		IPAERR("NAPI weight is higher than expected\n");
+-		IPAERR("expected %d got %d\n",
+-			IPA_WAN_NAPI_MAX_FRAMES, remain_aggr_weight);
+-		return -EINVAL;
+-	}
++	wan_def_sys = ipa3_wan_def_sys(ipa_ep_idx);
++	/* One completion is indivisible. Charge at most the whole poll
++	 * for it, and never charge an unused rounding remainder as RX.
++	 */
++	cost = max_t(u32, 1, min_t(u32, weight, ipa3_ctx->ipa_wan_aggr_pkt_cnt));
++	remain_aggr_weight = weight / cost;
+ 
+ 	ep->sys->common_sys->napi_sort_page_thrshld_cnt++;
+ start_poll:
+@@ -7401,7 +7482,8 @@
+ 		atomic_set(&ipa3_ctx->transport_pm.eot_activity, 1);
+ 		if (ipa3_ctx->enable_napi_chain) {
+ 			ret = ipa_poll_gsi_n_pkt(ep->sys, notify,
+-				remain_aggr_weight, &num);
++				min(remain_aggr_weight, IPA_WAN_NAPI_MAX_FRAMES),
++				&num);
+ 		} else {
+ 			ret = ipa_poll_gsi_n_pkt(ep->sys, notify,
+ 				1, &num);
+@@ -7412,18 +7494,22 @@
+ 		trace_ipa3_napi_rx_poll_num(ep->client, num);
+ 		ipa3_rx_napi_chain(ep->sys, notify, num);
+ 		remain_aggr_weight -= num;
++		cnt += num * cost;
+ 
+ 		trace_ipa3_napi_rx_poll_cnt(ep->client, ep->sys->len);
+ 		if (ep->sys->len == 0) {
+-			if (remain_aggr_weight == 0)
++			if (cnt == weight)
+ 				cnt--;
+ 			break;
+ 		}
+ 	}
+-	cnt += weight - remain_aggr_weight * ipa3_ctx->ipa_wan_aggr_pkt_cnt;
++	/* No room for another aggregate. Keep ownership for the next poll. */
++	if (!remain_aggr_weight && ep->sys->len)
++		cnt = weight;
+ 	/* call repl_hdlr before napi_reschedule / napi_complete */
+ 	ep->sys->repl_hdlr(ep->sys);
+-	wan_def_sys->repl_hdlr(wan_def_sys);
++	if (wan_def_sys)
++		wan_def_sys->repl_hdlr(wan_def_sys);
+ 	/* Scheduling WAN and COAL collect stats work wueue */
+ 	queue_delayed_work(ipa3_ctx->collect_recycle_stats_wq,
+ 		&ipa3_collect_default_coal_recycle_stats_wq_work, msecs_to_jiffies(10));
+@@ -7431,7 +7517,7 @@
+ 	 * mode, wait for napi-poll and replenish again.
+ 	 */
+ 	if (cnt < weight && ep->sys->len > IPA_DEFAULT_SYS_YELLOW_WM &&
+-		wan_def_sys->len > IPA_DEFAULT_SYS_YELLOW_WM) {
++		(!wan_def_sys || wan_def_sys->len > IPA_DEFAULT_SYS_YELLOW_WM)) {
+ 		napi_complete(ep->sys->napi_obj);
+ 		ret = ipa3_rx_switch_to_intr_mode(ep->sys);
+ #if (KERNEL_VERSION(6, 7, 0) > LINUX_VERSION_CODE)
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_hw_stats.c
+@@ -70,7 +70,7 @@
+ 			&reg_idx);
+ 		teth_stats_init->prod_mask[reg_idx] |= mask;
+ 
+-		if (ipa3_ctx->ipa_wdi3_over_gsi) {
++		if (ipa3_teth_use_wlan2()) {
+ 			mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 				IPA_CLIENT_WLAN2_PROD,
+ 				&reg_idx);
+@@ -103,7 +103,7 @@
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -143,7 +143,7 @@
+ 			&reg_idx);
+ 		teth_stats_init->prod_mask[reg_idx] |= mask;
+ 
+-		if (ipa3_ctx->ipa_wdi3_over_gsi) {
++		if (ipa3_teth_use_wlan2()) {
+ 			mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 				IPA_CLIENT_WLAN2_PROD,
+ 				&reg_idx);
+@@ -188,7 +188,7 @@
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -235,7 +235,7 @@
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -282,7 +282,7 @@
+ 				&reg_idx);
+ 			teth_stats_init->dst_ep_mask[ep_index][reg_idx] = mask;
+ 
+-			if (ipa3_ctx->ipa_wdi3_over_gsi) {
++			if (ipa3_teth_use_wlan2()) {
+ 				mask = ipa_hw_stats_get_ep_bit_n_idx(
+ 					IPA_CLIENT_WLAN2_CONS,
+ 					&reg_idx);
+@@ -1083,7 +1083,7 @@
+ 
+ int ipa_get_teth_stats(void)
+ {
+-	int i, j;
++	int i, prod_idx, cons_idx, num_pipes;
+ 	int prod_reg, cons_reg;
+ 	int ret;
+ 	struct ipahal_stats_get_offset_tethering get_offset;
+@@ -1196,19 +1196,10 @@
+ 	 * the stats were read from hardware with clear_after_read meaning
+ 	 * hardware stats are 0 now
+ 	 */
+-	for (i = 0; i < IPA_CLIENT_MAX; i++) {
+-		for (j = 0; j < IPA_CLIENT_MAX; j++) {
+-			int prod_idx = ipa_get_ep_mapping(i);
+-			int cons_idx = ipa_get_ep_mapping(j);
+-
+-			if (prod_idx == -1 ||
+-				prod_idx >= ipa3_get_max_num_pipes())
+-				continue;
+-
+-			if (cons_idx == -1 ||
+-				cons_idx >= ipa3_get_max_num_pipes())
+-				continue;
+-
++	/* Multiple clients can share one physical pipe. Count each pair once. */
++	num_pipes = ipa3_get_max_num_pipes();
++	for (prod_idx = 0; prod_idx < num_pipes; prod_idx++) {
++		for (cons_idx = 0; cons_idx < num_pipes; cons_idx++) {
+ 			prod_reg = ipahal_get_ep_reg_idx(prod_idx);
+ 			cons_reg = ipahal_get_ep_reg_idx(cons_idx);
+ 
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_i.h
+@@ -2964,6 +2964,16 @@
+ extern struct ipa3_context *ipa3_ctx;
+ extern bool ipa_net_initialized;
+ 
++/*
++ * On IPA 4.11 the WDI3 pipes are registered as WLAN1 (3 and 18).
++ * Use the same clients for programming and reading tether counters.
++ */
++static inline bool ipa3_teth_use_wlan2(void)
++{
++	return ipa3_ctx->ipa_wdi3_over_gsi &&
++		ipa3_ctx->ipa_hw_type != IPA_HW_v4_11;
++}
++
+ /* public APIs */
+ /* Generic GSI channels functions */
+ int ipa3_request_gsi_channel(struct ipa_request_gsi_channel_params *params,
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_net.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_net.c
+@@ -27,30 +27,41 @@
+ 
+ static int __init ipa_late_init(void)
+ {
+-	int rc = 0;
++	int rc;
+ 
+ 	IPADBG("IPA late init\n");
+ 
+-	rc = ipa3_wwan_platform_driver_register();
+-	if (rc) {
+-		IPAERR("ipa3_wwan_platform_driver_register failed: %d\n",
+-			   rc);
+-		ipa3_wwan_cleanup();
++	/*
++	 * Request registration after network init. The driver, its callbacks
++	 * and its context live in ipam across ipanetm unload and reload.
++	 */
++	if (IS_ENABLED(CONFIG_RMNET_IPA3)) {
++		rc = ipa3_wwan_platform_driver_register();
++		if (rc) {
++			/* No driver acquired. The WWAN context and its SSR
++			 * notifiers belong to ipam and must survive a retry.
++			 */
++			IPAERR("ipa3_wwan_platform_driver_register failed: %d\n",
++			       rc);
++			return rc;
++		}
+ 	}
+ 
+ 	rc = rndis_ipa_init_module();
+ 	if (rc) {
+-		IPAERR("rndis_ipa_init_module failed: %d\n",
+-			   rc);
+-		rndis_ipa_cleanup_module();
++		IPAERR("rndis_ipa_init_module failed: %d\n", rc);
++		return rc;
+ 	}
+ 
+ 	rc = ncm_ipa_init_module();
+ 	if (rc) {
+-		IPAERR("ncm_ipa_init_module failed: %d\n",
+-			   rc);
+-		ncm_ipa_cleanup_module();
++		IPAERR("ncm_ipa_init_module failed: %d\n", rc);
++		goto err_rndis;
+ 	}
++	return 0;
++
++err_rndis:
++	rndis_ipa_cleanup_module();
+ 	return rc;
+ }
+ fs_initcall(ipa_late_init);
+@@ -58,7 +69,6 @@
+ static void __exit ipa_late_exit(void)
+ {
+ 	IPADBG("IPA late exit\n");
+-	ipa3_wwan_cleanup();
+ 	rndis_ipa_cleanup_module();
+ 	ncm_ipa_cleanup_module();
+ }
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
+@@ -156,6 +156,7 @@
+ 	struct delayed_work deactivate_work;
+ 	struct completion complete;
+ 	struct wakeup_source *wlock;
++	unsigned long timer_seq; /* protected by state_lock */
+ };
+ 
+ /*
+@@ -400,11 +401,45 @@
+ 	do_clk_scaling();
+ }
+ 
++/* Keep the old APPS vote awake through clock gating without carrying a
++ * client pointer across publication of DEACTIVATED. IPA_WS is counted.
++ */
++struct ipa_pm_drop {
++	bool vote;
++	bool bridge;
++	char name[IPA_PM_MAX_EX_CL];
++};
++
++static void ipa_pm_deactivate_locked(struct ipa_pm_client *client,
++				     struct ipa_pm_drop *drop)
++{
++	lockdep_assert_held(&client->state_lock);
++	drop->vote = !client->skip_clk_vote;
++	drop->bridge = drop->vote && client->group == IPA_PM_GROUP_APPS;
++	if (drop->vote)
++		memcpy(drop->name, client->name, sizeof(drop->name));
++	if (drop->bridge)
++		ipa3_inc_acquire_wakelock();
++	client->state = IPA_PM_DEACTIVATED;
++	deactivate_client(client->hdl);
++	if (client->group == IPA_PM_GROUP_APPS)
++		__pm_relax(client->wlock);
++}
++
++static void ipa_pm_finish_drop(struct ipa_pm_drop *drop)
++{
++	if (drop->vote)
++		IPA_ACTIVE_CLIENTS_DEC_SPECIAL(drop->name);
++	if (drop->bridge)
++		ipa3_dec_release_wakelock();
++}
++
+ /**
+  * activate_work_func - activate a client and vote for clock on a work queue
+  */
+ static void activate_work_func(struct work_struct *work)
+ {
++	struct ipa_pm_drop drop;
+ 	struct ipa_pm_client *client;
+ 	bool dec_clk = false;
+ 	unsigned long flags;
+@@ -420,30 +455,22 @@
+ 	IPA_PM_DBG_STATE(client->hdl, client->name, client->state);
+ 	if (client->state == IPA_PM_ACTIVATE_IN_PROGRESS) {
+ 		client->state = IPA_PM_ACTIVATED;
++		activate_client(client->hdl);
+ 	} else if (client->state == IPA_PM_DEACTIVATE_IN_PROGRESS) {
+-		client->state = IPA_PM_DEACTIVATED;
++		ipa_pm_deactivate_locked(client, &drop);
+ 		dec_clk = true;
+ 	} else {
+ 		IPA_PM_ERR("unexpected state %d\n", client->state);
+ 		WARN_ON(1);
+ 	}
+-	spin_unlock_irqrestore(&client->state_lock, flags);
+-
+ 	complete_all(&client->complete);
++	spin_unlock_irqrestore(&client->state_lock, flags);
+ 
+ 	if (dec_clk) {
+-		if (!client->skip_clk_vote) {
+-			IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
+-			if (client->group == IPA_PM_GROUP_APPS)
+-				__pm_relax(client->wlock);
+-		}
+-
+-		IPA_PM_DBG_STATE(client->hdl, client->name, client->state);
++		ipa_pm_finish_drop(&drop);
+ 		return;
+ 	}
+ 
+-	activate_client(client->hdl);
+-
+ 	mutex_lock(&ipa_pm_ctx->client_mutex);
+ 	if (client->callback) {
+ 		client->callback(client->callback_params,
+@@ -460,6 +487,7 @@
+  */
+ static void delayed_deferred_deactivate_work_func(struct work_struct *work)
+ {
++	struct ipa_pm_drop drop;
+ 	struct delayed_work *dwork;
+ 	struct ipa_pm_client *client;
+ 	unsigned long flags;
+@@ -485,21 +513,16 @@
+ 			ipa3_ctx->ipa3_hw_mode == IPA_HW_MODE_EMULATION)
+ 			delay *= 5;
+ 
++		client->timer_seq++;
+ 		queue_delayed_work(ipa_pm_ctx->wq, &client->deactivate_work,
+ 			msecs_to_jiffies(delay));
+ 		client->state = IPA_PM_ACTIVATED_PENDING_DEACTIVATION;
+ 		goto bail;
+ 	case IPA_PM_ACTIVATED_PENDING_DEACTIVATION:
+-		client->state = IPA_PM_DEACTIVATED;
++		ipa_pm_deactivate_locked(client, &drop);
+ 		IPA_PM_DBG_STATE(client->hdl, client->name, client->state);
+ 		spin_unlock_irqrestore(&client->state_lock, flags);
+-		if (!client->skip_clk_vote) {
+-			IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
+-			if (client->group == IPA_PM_GROUP_APPS)
+-				__pm_relax(client->wlock);
+-		}
+-
+-		deactivate_client(client->hdl);
++		ipa_pm_finish_drop(&drop);
+ 		do_clk_scaling();
+ 		return;
+ 	default:
+@@ -856,6 +879,11 @@
+ 	}
+ 	spin_unlock_irqrestore(&client->state_lock, flags);
+ 
++	/* Activation completes before its worker runs the client callback.
++	 * Wait for that tail too, outside client_mutex which it takes.
++	 */
++	flush_work(&client->activate_work);
++
+ 	mutex_lock(&ipa_pm_ctx->client_mutex);
+ 
+ 	/* nullify pointers in pipe array */
+@@ -974,6 +1002,7 @@
+ 	IPA_ACTIVE_CLIENTS_PREP_SPECIAL(log_info, client->name);
+ 	if (!client->skip_clk_vote) {
+ 		if (sync) {
++			reinit_completion(&client->complete);
+ 			client->state = IPA_PM_ACTIVATE_IN_PROGRESS;
+ 			spin_unlock_irqrestore(&client->state_lock, flags);
+ 			IPA_ACTIVE_CLIENTS_INC_SPECIAL(client->name);
+@@ -988,8 +1017,10 @@
+ 		client->state = IPA_PM_ACTIVATED;
+ 		if (client->group == IPA_PM_GROUP_APPS)
+ 			__pm_stay_awake(client->wlock);
+-		spin_unlock_irqrestore(&client->state_lock, flags);
+ 		activate_client(client->hdl);
++		if (sync && !client->skip_clk_vote)
++			complete_all(&client->complete);
++		spin_unlock_irqrestore(&client->state_lock, flags);
+ 		if (sync)
+ 			do_clk_scaling();
+ 		else
+@@ -1096,6 +1127,7 @@
+ 			delay *= 5;
+ 
+ 		client->state = IPA_PM_ACTIVATED_PENDING_DEACTIVATION;
++		client->timer_seq++;
+ 		queue_delayed_work(ipa_pm_ctx->wq, &client->deactivate_work,
+ 			msecs_to_jiffies(delay));
+ 		break;
+@@ -1130,6 +1162,7 @@
+  */
+ int ipa_pm_deactivate_all_deferred(void)
+ {
++	struct ipa_pm_drop drop;
+ 	int i;
+ 	bool run_algorithm = false;
+ 	struct ipa_pm_client *client;
+@@ -1166,16 +1199,11 @@
+ 			client->state ==
+ 				IPA_PM_ACTIVATED_PENDING_RESCHEDULE) {
+ 			run_algorithm = true;
+-			client->state = IPA_PM_DEACTIVATED;
++			ipa_pm_deactivate_locked(client, &drop);
+ 			IPA_PM_DBG_STATE(client->hdl, client->name,
+ 				client->state);
+ 			spin_unlock_irqrestore(&client->state_lock, flags);
+-			if (!client->skip_clk_vote) {
+-				IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
+-				if (client->group == IPA_PM_GROUP_APPS)
+-					__pm_relax(client->wlock);
+-			}
+-			deactivate_client(client->hdl);
++			ipa_pm_finish_drop(&drop);
+ 		} else /* if activated or deactivated, we do nothing */
+ 			spin_unlock_irqrestore(&client->state_lock, flags);
+ 	}
+@@ -1195,8 +1223,9 @@
+  */
+ int ipa_pm_deactivate_sync(u32 hdl)
+ {
++	struct ipa_pm_drop drop;
+ 	struct ipa_pm_client *client;
+-	unsigned long flags;
++	unsigned long flags, seq;
+ 
+ 	if (ipa_pm_ctx == NULL) {
+ 		IPA_PM_ERR("PM_ctx is null\n");
+@@ -1209,35 +1238,33 @@
+ 	}
+ 	client = ipa_pm_ctx->clients[hdl];
+ 
+-	cancel_delayed_work_sync(&client->deactivate_work);
+-
+-	if (IPA_PM_STATE_IN_PROGRESS(client->state))
+-		wait_for_completion(&client->complete);
+-
++	/* Drain the timer before publication. A second cancellation after
++	 * unlock would also cancel a new owner's deferred release.
++	 */
+ 	spin_lock_irqsave(&client->state_lock, flags);
+-	IPA_PM_DBG_STATE(hdl, client->name, client->state);
+-
++	for (;;) {
++		seq = client->timer_seq;
++		spin_unlock_irqrestore(&client->state_lock, flags);
++		cancel_delayed_work_sync(&client->deactivate_work);
++		spin_lock_irqsave(&client->state_lock, flags);
++		if (IPA_PM_STATE_IN_PROGRESS(client->state)) {
++			spin_unlock_irqrestore(&client->state_lock, flags);
++			wait_for_completion(&client->complete);
++			spin_lock_irqsave(&client->state_lock, flags);
++			continue;
++		}
++		if (seq == client->timer_seq)
++			break;
++	}
+ 	if (client->state == IPA_PM_DEACTIVATED) {
+ 		spin_unlock_irqrestore(&client->state_lock, flags);
+ 		return 0;
+ 	}
+ 
+-	spin_unlock_irqrestore(&client->state_lock, flags);
+-
+-	/* else case (Deactivates all Activated cases)*/
+-	if (!client->skip_clk_vote) {
+-		IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
+-		if (client->group == IPA_PM_GROUP_APPS)
+-			__pm_relax(client->wlock);
+-	}
+-
+-	spin_lock_irqsave(&client->state_lock, flags);
+-	client->state = IPA_PM_DEACTIVATED;
++	ipa_pm_deactivate_locked(client, &drop);
+ 	IPA_PM_DBG_STATE(hdl, client->name, client->state);
+ 	spin_unlock_irqrestore(&client->state_lock, flags);
+-	/*Check any delayed work queue scheduled*/
+-	cancel_delayed_work_sync(&client->deactivate_work);
+-	deactivate_client(hdl);
++	ipa_pm_finish_drop(&drop);
+ 	do_clk_scaling();
+ 
+ 	return 0;
 --- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
 +++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.c
-@@ -714,7 +714,12 @@
+@@ -40,13 +40,16 @@
+ static struct qmi_handle *ipa3_svc_handle;
+ static struct workqueue_struct *ipa_clnt_req_workqueue;
+ static bool ipa3_qmi_modem_init_fin, ipa3_qmi_indication_fin;
+-static struct work_struct ipa3_qmi_service_init_work;
+ static uint32_t ipa_wan_platform;
+ struct ipa3_qmi_context *ipa3_qmi_ctx;
+ static bool workqueues_stopped;
+ static bool ipa3_modem_init_cmplt;
+ static bool first_time_handshake;
+ static bool send_qmi_init_q6;
++/* Only the single-threaded Q6 client worker sets this. Service init
++ * rearms it after the previous generation has drained.
++ */
++static bool ipa3_init_unconfirmed;
+ static bool nat_move_qmi_disabled;
+ struct mutex ipa3_qmi_lock;
+ struct ipa_msg_desc {
+@@ -91,6 +94,79 @@
+ 
+ /* QMI A5 service */
+ 
++/* Registration and the INIT completion run on different queues.
++ * Each registration gets one completion attempt when both have arrived.
++ * Other request handlers reuse client_sq, so retain the registered peer.
++ */
++/* Also protects the server address and admission to clnt_req. Never
++ * take ipa3_qmi_lock in discovery callbacks: release drains them
++ * under that lock. Never hold this lock while waiting for a reply.
++ */
++static DEFINE_MUTEX(ipa3_ind_lock);
++/* Order registration acknowledgments and peer removal with master INIT
++ * transmission, including encoding before QMI takes its socket lock.
++ * Take before ipa3_ind_lock. Never hold across a Q6 response wait.
++ */
++static DEFINE_MUTEX(ipa3_ind_tx_lock);
++/* Order: qmi -> peer -> ind. Only discovery callbacks and submission
++ * share peer. Neither shutdown nor response dispatch takes this lock.
++ */
++static DEFINE_MUTEX(ipa3_peer_lock);
++static unsigned int ipa3_server_seq, ipa3_connect_seq;
++static struct sockaddr_qrtr ipa3_ind_peer;
++static unsigned int ipa3_ind_seq;
++static bool ipa3_master_ready;
++
++static void ipa3_master_complete(struct qmi_handle *handle,
++				 const struct sockaddr_qrtr *registration)
++{
++	struct ipa_master_driver_init_complt_ind_msg_v01 ind = { };
++	struct sockaddr_qrtr peer;
++	unsigned int seq;
++	int rc;
++
++	lockdep_assert_held(&ipa3_ind_tx_lock);
++	mutex_lock(&ipa3_ind_lock);
++	if (workqueues_stopped || !handle)
++		goto out;
++
++	if (registration) {
++		ipa3_ind_peer = *registration;
++		ipa3_ind_seq++;
++		WRITE_ONCE(ipa3_qmi_indication_fin, true);
++	} else {
++		if (ipa3_master_ready)
++			goto out;
++		ipa3_master_ready = true;
++	}
++
++	if (!ipa3_master_ready || !ipa3_qmi_indication_fin)
++		goto out;
++	peer = ipa3_ind_peer;
++	seq = ipa3_ind_seq;
++	mutex_unlock(&ipa3_ind_lock);
++
++	/* Keep discovery and shutdown independent of QRTR flow control. */
++	ind.master_driver_init_status.result = IPA_QMI_RESULT_SUCCESS_V01;
++	rc = qmi_send_indication(handle, &peer,
++			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_V01,
++			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_MAX_MSG_LEN_V01,
++			ipa3_master_driver_init_complt_ind_msg_data_v01_ei,
++			&ind);
++	if (rc >= 0)
++		return;
++
++	IPAWANERR("master INIT indication failed rc=%d\n", rc);
++	mutex_lock(&ipa3_ind_lock);
++	/* Keep the existing filter gate. A worker-side send failure
++	 * does not revoke a previously acknowledged registration.
++	 */
++	if (registration && seq == ipa3_ind_seq)
++		WRITE_ONCE(ipa3_qmi_indication_fin, false);
++out:
++	mutex_unlock(&ipa3_ind_lock);
++}
++
+ static void ipa3_handle_indication_req(struct qmi_handle *qmi_handle,
+ 	struct sockaddr_qrtr *sq,
+ 	struct qmi_txn *txn,
+@@ -98,7 +174,6 @@
+ {
+ 	struct ipa_indication_reg_req_msg_v01 *indication_req;
+ 	struct ipa_indication_reg_resp_msg_v01 resp;
+-	struct ipa_master_driver_init_complt_ind_msg_v01 ind;
+ 	int rc;
+ 
+ 	indication_req = (struct ipa_indication_reg_req_msg_v01 *)decoded_msg;
+@@ -112,42 +187,18 @@
+ 
+ 	IPAWANDBG("qmi_snd_rsp: result %d, err %d\n",
+ 		resp.resp.result, resp.resp.error);
++	mutex_lock(&ipa3_ind_tx_lock);
+ 	rc = qmi_send_response(qmi_handle, sq, txn,
+ 		QMI_IPA_INDICATION_REGISTER_RESP_V01,
+ 		QMI_IPA_INDICATION_REGISTER_RESP_MAX_MSG_LEN_V01,
+ 		ipa3_indication_reg_resp_msg_data_v01_ei,
+ 		&resp);
+ 
+-	if (rc < 0) {
++	if (rc < 0)
+ 		IPAWANERR("send response for Indication register failed\n");
+-		return;
+-	}
+-
+-	ipa3_qmi_indication_fin = true;
+-
+-	/* check if need sending indication to modem */
+-	if (ipa3_qmi_modem_init_fin)	{
+-		IPAWANDBG("send indication to modem (%d)\n",
+-		ipa3_qmi_modem_init_fin);
+-		memset(&ind, 0, sizeof(struct
+-				ipa_master_driver_init_complt_ind_msg_v01));
+-		ind.master_driver_init_status.result =
+-			IPA_QMI_RESULT_SUCCESS_V01;
+-
+-		rc = qmi_send_indication(qmi_handle,
+-			&(ipa3_qmi_ctx->client_sq),
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_V01,
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_MAX_MSG_LEN_V01,
+-			ipa3_master_driver_init_complt_ind_msg_data_v01_ei,
+-			&ind);
+-
+-		if (rc < 0) {
+-			IPAWANERR("send indication failed\n");
+-			ipa3_qmi_indication_fin = false;
+-		}
+-	} else {
+-		IPAWANERR("not send indication\n");
+-	}
++	else
++		ipa3_master_complete(qmi_handle, sq);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ }
+ 
+ static void ipa3_handle_install_filter_rule_req(struct qmi_handle *qmi_handle,
+@@ -497,9 +548,42 @@
+ 		, resp.resp.result);
+ }
+ 
++/* BYE retires one node. A server socket reset retires all clients.
++ * Neither event changes Q6 handshake readiness.
++ */
++static void ipa3_a5_svc_bye(struct qmi_handle *qmi, unsigned int node)
++{
++	mutex_lock(&ipa3_ind_tx_lock);
++	mutex_lock(&ipa3_ind_lock);
++	if (ipa3_ind_peer.sq_node == node) {
++		ipa3_ind_seq++;
++		WRITE_ONCE(ipa3_qmi_indication_fin, false);
++	}
++	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_ind_tx_lock);
++}
++
++static void ipa3_a5_svc_net_reset(struct qmi_handle *qmi)
++{
++	mutex_lock(&ipa3_ind_tx_lock);
++	mutex_lock(&ipa3_ind_lock);
++	ipa3_ind_seq++;
++	WRITE_ONCE(ipa3_qmi_indication_fin, false);
++	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_ind_tx_lock);
++}
++
+ static void ipa3_a5_svc_disconnect_cb(struct qmi_handle *qmi,
+ 	unsigned int node, unsigned int port)
+ {
++	mutex_lock(&ipa3_ind_tx_lock);
++	mutex_lock(&ipa3_ind_lock);
++	if (ipa3_ind_peer.sq_node == node && ipa3_ind_peer.sq_port == port) {
++		ipa3_ind_seq++;
++		WRITE_ONCE(ipa3_qmi_indication_fin, false);
++	}
++	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ 	IPAWANDBG_LOW("Received QMI client disconnect\n");
+ }
+ 
+@@ -508,8 +592,6 @@
+ /****************************************************/
+ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(ipa3_work_svc_arrive, ipa3_q6_clnt_svc_arrive);
+-static void ipa3_q6_clnt_svc_exit(struct work_struct *work);
+-static DECLARE_DELAYED_WORK(ipa3_work_svc_exit, ipa3_q6_clnt_svc_exit);
+ /* Test client port for IPC Router */
+ static struct qmi_handle *ipa_q6_clnt;
+ 
+@@ -535,7 +617,8 @@
+ 		return rc;
+ 	}
+ 	if (result != IPA_QMI_RESULT_SUCCESS_V01 &&
+-	    ipa3_rmnet_ctx.ipa_rmnet_ssr) {
++	    (ipa3_rmnet_ctx.ipa_rmnet_ssr ||
++	     req_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01)) {
+ 		IPAWANERR(
+ 		"Got bad response %d from request id %d (error %d)\n",
+ 		req_id, result, error);
+@@ -550,7 +633,10 @@
+ 	struct ipa_msg_desc *resp_desc, void *resp,
+ 	unsigned long timeout_ms)
+ {
++	struct sockaddr_qrtr peer;
+ 	struct qmi_txn txn;
++	bool filter = req_desc->msg_id == QMI_IPA_INSTALL_FILTER_RULE_EX_REQ_V01 ||
++		      req_desc->msg_id == QMI_IPA_INSTALL_UL_FIREWALL_RULES_REQ_V01;
+ 	int ret;
+ 
+ 	mutex_lock(&ipa3_qmi_lock);
+@@ -569,15 +655,45 @@
+ 		return ret;
+ 	}
+ 
++	/* Snapshot after transaction setup. A replacement queued during
++	 * INIT preparation must connect before claiming its own INIT.
++	 */
++	/* Filter setup can race A5 withdrawal even with a live Q6 peer.
++	 * Recheck at submission and release both gates before waiting.
++	 */
++	if (filter)
++		mutex_lock(&ipa3_ind_tx_lock);
++	mutex_lock(&ipa3_peer_lock);
++	mutex_lock(&ipa3_ind_lock);
++	/* Stop closes INIT and filter admission, including zero-rule
++	 * cleanup. Do not block unrelated Q6 teardown traffic or wait
++	 * for an admitted send under the shutdown lock.
++	 */
++	if (!ipa3_qmi_ctx ||
++	    (filter && (workqueues_stopped || !ipa3_qmi_indication_fin)) ||
++	    ipa3_qmi_ctx->server_sq.sq_family != AF_QIPCRTR ||
++	    (req_desc->msg_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01 &&
++	     (workqueues_stopped || ipa3_connect_seq != ipa3_server_seq))) {
++		mutex_unlock(&ipa3_ind_lock);
++		mutex_unlock(&ipa3_peer_lock);
++		if (filter)
++			mutex_unlock(&ipa3_ind_tx_lock);
++		qmi_txn_cancel(&txn);
++		mutex_unlock(&ipa3_qmi_lock);
++		return -ENOTCONN;
++	}
++	peer = ipa3_qmi_ctx->server_sq;
++	mutex_unlock(&ipa3_ind_lock);
+ 	ret = qmi_send_request(client_handle,
+-		&ipa3_qmi_ctx->server_sq,
++		&peer,
+ 		&txn,
+ 		req_desc->msg_id,
+ 		req_desc->max_msg_len,
+ 		req_desc->ei_array,
+ 		req);
+-
+-
++	mutex_unlock(&ipa3_peer_lock);
++	if (filter)
++		mutex_unlock(&ipa3_ind_tx_lock);
+ 
+ 	if (ret < 0) {
+ 		qmi_txn_cancel(&txn);
+@@ -585,6 +701,8 @@
+ 		return ret;
+ 	}
+ 
++	if (req_desc->msg_id == QMI_IPA_INIT_MODEM_DRIVER_REQ_V01)
++		ipa3_init_unconfirmed = true;
+ 	ret = qmi_txn_wait(&txn, msecs_to_jiffies(timeout_ms));
+ 	mutex_unlock(&ipa3_qmi_lock);
+ 	return ret;
+@@ -714,7 +832,12 @@
  		req.is_ssr_bootup = 1;
  	}
  
@@ -441,6 +1888,382 @@
  	req.hw_filter_stats_info.hw_filter_stats_start_addr =
  		IPA_MEM_PART(stats_fnr_ofst);
  	req.hw_filter_stats_info.hw_filter_stats_size = IPA_Q6_FNR_STATS_SIZE;
+@@ -775,6 +898,8 @@
+ 	resp_desc.msg_id = QMI_IPA_INIT_MODEM_DRIVER_RESP_V01;
+ 	resp_desc.ei_array = ipa3_init_modem_driver_resp_msg_data_v01_ei;
+ 
++	/* A missing mandatory result TLV must not look like success. */
++	resp.resp.result = IPA_QMI_RESULT_FAILURE_V01;
+ 	pr_info("Sending QMI_IPA_INIT_MODEM_DRIVER_REQ_V01\n");
+ 	if (unlikely(!ipa_q6_clnt))
+ 		return -ETIMEDOUT;
+@@ -846,7 +971,7 @@
+ 	static bool cache_filter_max_flag = false;
+ 
+ 	/* check if modem up */
+-	if (!ipa3_qmi_indication_fin ||
++	if (!READ_ONCE(ipa3_qmi_indication_fin) ||
+ 		!ipa3_qmi_modem_init_fin ||
+ 		!ipa_q6_clnt) {
+ 		IPAWANDBG("modem QMI haven't up yet\n");
+@@ -1260,7 +1385,7 @@
+ 	mutex_unlock(&ipa3_qmi_lock);
+ 
+ 	/* check if modem is up */
+-	if (!ipa3_qmi_indication_fin ||
++	if (!READ_ONCE(ipa3_qmi_indication_fin) ||
+ 		!ipa3_qmi_modem_init_fin ||
+ 		!ipa_q6_clnt) {
+ 		IPAWANDBG("modem QMI service is not up yet\n");
+@@ -2063,29 +2188,43 @@
+ static void ipa3_q6_clnt_svc_arrive(struct work_struct *work)
+ {
+ 	int rc;
+-	struct ipa_master_driver_init_complt_ind_msg_v01 ind;
+ 
+ 	if (unlikely(!ipa_q6_clnt)) {
+ 		IPAWANERR("Invalid q6 clnt.Ignore sending ind.\n");
+ 		return;
+ 	}
+ 
++	/* ENETRESET temporarily releases the socket before reporting DEL. */
++	mutex_lock(&ipa_q6_clnt->sock_lock);
++	mutex_lock(&ipa3_ind_lock);
++	if (!ipa_q6_clnt->sock || workqueues_stopped || !ipa3_qmi_ctx ||
++	    ipa3_qmi_ctx->server_sq.sq_family != AF_QIPCRTR) {
++		mutex_unlock(&ipa3_ind_lock);
++		mutex_unlock(&ipa_q6_clnt->sock_lock);
++		return;
++	}
+ 	rc = kernel_connect(ipa_q6_clnt->sock,
+-		(struct sockaddr *) &ipa3_qmi_ctx->server_sq,
+-		sizeof(ipa3_qmi_ctx->server_sq),
+-		0);
++			    (struct sockaddr *)&ipa3_qmi_ctx->server_sq,
++			    sizeof(ipa3_qmi_ctx->server_sq), 0);
++	if (!rc)
++		ipa3_connect_seq = ipa3_server_seq;
++	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa_q6_clnt->sock_lock);
+ 
+ 	if (rc < 0) {
+ 		IPAWANERR("Couldnt connect Server\n");
+ 		return;
+ 	}
+ 
+-	if (!send_qmi_init_q6)
++	if (!send_qmi_init_q6 || ipa3_init_unconfirmed)
+ 		return;
+ 
+ 	IPAWANDBG("Q6 QMI service available now\n");
+ 	if (ipa3_is_apq()) {
+ 		ipa3_qmi_modem_init_fin = true;
++		mutex_lock(&ipa3_ind_lock);
++		ipa3_master_ready = true;
++		mutex_unlock(&ipa3_ind_lock);
+ 		IPAWANDBG("QMI-client complete, ipa3_qmi_modem_init_fin : %d\n",
+ 			ipa3_qmi_modem_init_fin);
+ 		return;
+@@ -2095,32 +2234,19 @@
+ 	IPAWANDBG("send ipa3_qmi_init_modem_send_sync_msg to modem\n");
+ 	rc = ipa3_qmi_init_modem_send_sync_msg();
+ 	IPAWANDBG("send ipa3_qmi_init_modem_send_sync_msg to modem rc:%d\n", rc);
+-	if ((rc == -ENETRESET) || (rc == -ENODEV) || (rc == -ECONNRESET) ||
+-		(rc == -EIO) ||  ((rc != 0) && (atomic_read(&ipa3_ctx->is_ssr)))) {
+-		IPAWANERR(
+-		"ipa3_qmi_init_modem_send_sync_msg failed due to SSR!\n");
+-		/* Cleanup when ipa3_wwan_remove is called */
+-		mutex_lock(&ipa3_qmi_lock);
+-		if (ipa_q6_clnt != NULL) {
+-			qmi_handle_release(ipa_q6_clnt);
+-			vfree(ipa_q6_clnt);
+-			ipa_q6_clnt = NULL;
+-		}
+-		mutex_unlock(&ipa3_qmi_lock);
+-		IPAWANERR("Exit from service arrive fun\n");
+-		return;
+-	}
+-
+-	if (rc != 0) {
+-		IPAWANERR("ipa3_qmi_init_modem_send_sync_msg failed\n");
+-		/*
+-		 * Hardware not responding.
+-		 * This is a very unexpected scenario
+-		 * which requires a kernel panic in
+-		 * order to force dumps for QMI/Q6 side analysis.
++	if (rc) {
++		/* A timeout can follow successful delivery. A duplicate
++		 * NEW_SERVER alone does not make replay safe. Keep lookup
++		 * and queue ownership with service_exit, including on SSR.
+ 		 */
+-		BUG();
++		IPAWANERR("Q6 INIT failed rc=%d ssr=%d submitted=%d\n",
++			   rc, atomic_read(&ipa3_ctx->is_ssr),
++			   ipa3_init_unconfirmed);
++		return;
+ 	}
++	if (READ_ONCE(workqueues_stopped))
++		return;
++	ipa3_init_unconfirmed = false;
+ 	ipa3_qmi_modem_init_fin = true;
+ 
+ 	/* got modem_init_cmplt_req already, load uc-related register */
+@@ -2136,45 +2262,13 @@
+ 	IPAWANDBG("complete, ipa3_qmi_modem_init_fin : %d\n",
+ 		ipa3_qmi_modem_init_fin);
+ 
+-	if (ipa3_qmi_indication_fin) {
+-		IPAWANDBG("send indication to modem (%d)\n",
+-		ipa3_qmi_indication_fin);
+-		memset(&ind, 0, sizeof(struct
+-			ipa_master_driver_init_complt_ind_msg_v01));
+-		ind.master_driver_init_status.result =
+-			IPA_QMI_RESULT_SUCCESS_V01;
+-
+-		if (unlikely(!ipa3_svc_handle)) {
+-			IPAWANERR("Invalid svc handle.Ignore sending ind.\n");
+-			return;
+-		}
+-
+-		rc = qmi_send_indication(ipa3_svc_handle,
+-			&ipa3_qmi_ctx->client_sq,
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_V01,
+-			QMI_IPA_MASTER_DRIVER_INIT_COMPLETE_IND_MAX_MSG_LEN_V01,
+-			ipa3_master_driver_init_complt_ind_msg_data_v01_ei,
+-			&ind);
+-
+-		IPAWANDBG("ipa_qmi_service_client good\n");
+-	} else {
+-		IPAWANERR("not send indication (%d)\n",
+-		ipa3_qmi_indication_fin);
+-	}
+-
++	mutex_lock(&ipa3_ind_tx_lock);
++	ipa3_master_complete(ipa3_svc_handle, NULL);
++	mutex_unlock(&ipa3_ind_tx_lock);
+ 	send_qmi_init_q6 = false;
+ 
+ }
+ 
+-static void ipa3_q6_clnt_svc_exit(struct work_struct *work)
+-{
+-	if (ipa3_qmi_ctx != NULL) {
+-		ipa3_qmi_ctx->server_sq.sq_family = 0;
+-		ipa3_qmi_ctx->server_sq.sq_node = 0;
+-		ipa3_qmi_ctx->server_sq.sq_port = 0;
+-	}
+-}
+-
+ static int ipa3_q6_clnt_svc_event_notify_svc_new(struct qmi_handle *qmi,
+ 	struct qmi_service *service)
+ {
+@@ -2182,37 +2276,51 @@
+ 		  service->service, service->version, service->instance,
+ 		  service->node, service->port);
+ 
+-	if (ipa3_qmi_ctx != NULL) {
++	/* QMI dispatches NEW, DEL and reset in receive order. Retire
++	 * addresses here, before a later NEW can publish its replacement.
++	 */
++	mutex_lock(&ipa3_peer_lock);
++	mutex_lock(&ipa3_ind_lock);
++	if (ipa3_qmi_ctx && !workqueues_stopped) {
++		ipa3_server_seq++;
+ 		ipa3_qmi_ctx->server_sq.sq_family = AF_QIPCRTR;
+ 		ipa3_qmi_ctx->server_sq.sq_node = service->node;
+ 		ipa3_qmi_ctx->server_sq.sq_port = service->port;
+-	}
+-	if (!workqueues_stopped) {
+ 		queue_delayed_work(ipa_clnt_req_workqueue,
+-			&ipa3_work_svc_arrive, 0);
++				   &ipa3_work_svc_arrive, 0);
+ 	}
++	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_peer_lock);
+ 	return 0;
+ }
+ 
+ static void ipa3_q6_clnt_svc_event_notify_net_reset(struct qmi_handle *qmi)
+ {
+-	if (!workqueues_stopped)
+-		queue_delayed_work(ipa_clnt_req_workqueue,
+-			&ipa3_work_svc_exit, 0);
++	mutex_lock(&ipa3_peer_lock);
++	mutex_lock(&ipa3_ind_lock);
++	if (ipa3_qmi_ctx)
++		memset(&ipa3_qmi_ctx->server_sq, 0,
++		       sizeof(ipa3_qmi_ctx->server_sq));
++	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_peer_lock);
+ }
+ 
+ static void ipa3_q6_clnt_svc_event_notify_svc_exit(struct qmi_handle *qmi,
+ 						   struct qmi_service *svc)
+ {
+-	IPAWANDBG("QMI svc:%d vers:%d ins:%d node:%d port:%d\n", svc->service,
+-		  svc->version, svc->instance, svc->node, svc->port);
+-
+-	if (!workqueues_stopped)
+-		queue_delayed_work(ipa_clnt_req_workqueue,
+-			&ipa3_work_svc_exit, 0);
++	mutex_lock(&ipa3_peer_lock);
++	mutex_lock(&ipa3_ind_lock);
++	if (ipa3_qmi_ctx && ipa3_qmi_ctx->server_sq.sq_node == svc->node &&
++	    ipa3_qmi_ctx->server_sq.sq_port == svc->port)
++		memset(&ipa3_qmi_ctx->server_sq, 0,
++		       sizeof(ipa3_qmi_ctx->server_sq));
++	mutex_unlock(&ipa3_ind_lock);
++	mutex_unlock(&ipa3_peer_lock);
+ }
+ 
+ static struct qmi_ops server_ops = {
++	.bye = ipa3_a5_svc_bye,
++	.net_reset = ipa3_a5_svc_net_reset,
+ 	.del_client = ipa3_a5_svc_disconnect_cb,
+ };
+ 
+@@ -2396,8 +2504,10 @@
+ 	ipa3_qmi_ctx->num_ipa_offload_connection = 0;
+ 	ipa3_svc_handle = vzalloc(sizeof(*ipa3_svc_handle));
+ 
+-	if (!ipa3_svc_handle)
+-		goto destroy_ipa_A7_svc_wq;
++	if (!ipa3_svc_handle) {
++		IPAERR_BOOTUP("Failed to allocate ipa_a5 service handle\n");
++		goto free_qmi_ctx;
++	}
+ 
+ 	rc = qmi_handle_init(ipa3_svc_handle,
+ 		QMI_IPA_MAX_MSG_LEN,
+@@ -2431,8 +2541,10 @@
+ 	/* Create a Local client port for QMI communication */
+ 	ipa_q6_clnt = vzalloc(sizeof(*ipa_q6_clnt));
+ 
+-	if (!ipa_q6_clnt)
++	if (!ipa_q6_clnt) {
++		IPAERR_BOOTUP("Failed to allocate Q6 client handle\n");
+ 		goto destroy_clnt_req_wq;
++	}
+ 
+ 	rc = qmi_handle_init(ipa_q6_clnt,
+ 		QMI_IPA_MAX_MSG_LEN,
+@@ -2440,7 +2552,7 @@
+ 		client_handlers);
+ 
+ 	if (rc < 0) {
+-		IPAERR_BOOTUP("Creating clnt handle failed\n");
++		IPAERR_BOOTUP("Creating clnt handle failed %d\n", rc);
+ 		goto destroy_qmi_client_handle;
+ 	}
+ 
+@@ -2450,7 +2562,7 @@
+ 		IPA_Q6_SERVICE_INS_ID);
+ 
+ 	if (rc < 0) {
+-		IPAERR_BOOTUP("Adding Q6 Svc failed\n");
++		IPAERR_BOOTUP("Adding Q6 Svc failed %d\n", rc);
+ 		goto deregister_qmi_client;
+ 	}
+ 
+@@ -2470,36 +2582,44 @@
+ 	if (!ipa3_is_apq())
+ 		qmi_handle_release(ipa3_svc_handle);
+ destroy_qmi_handle:
+-	vfree(ipa3_qmi_ctx);
+-destroy_ipa_A7_svc_wq:
+ 	if (!ipa3_is_apq()) {
+ 		vfree(ipa3_svc_handle);
+ 		ipa3_svc_handle = NULL;
+ 	}
++free_qmi_ctx:
++	vfree(ipa3_qmi_ctx);
+ 	ipa3_qmi_ctx = NULL;
+ }
+ 
++static DECLARE_WORK(ipa3_qmi_service_init_work, ipa3_qmi_service_init_worker);
++
+ int ipa3_qmi_service_init(uint32_t wan_platform_type)
+ {
+ 	ipa_wan_platform = wan_platform_type;
++	ipa3_init_unconfirmed = false;
+ 	ipa3_qmi_modem_init_fin = false;
+-	ipa3_qmi_indication_fin = false;
++	WRITE_ONCE(ipa3_qmi_indication_fin, false);
+ 	ipa3_modem_init_cmplt = false;
+ 	send_qmi_init_q6 = true;
+-	workqueues_stopped = false;
++	mutex_lock(&ipa3_ind_lock);
++	ipa3_master_ready = false;
++	ipa3_ind_seq++;
++	WRITE_ONCE(workqueues_stopped, false);
++	mutex_unlock(&ipa3_ind_lock);
+ 
+-	if (!ipa3_svc_handle) {
+-		INIT_WORK(&ipa3_qmi_service_init_work,
+-			ipa3_qmi_service_init_worker);
++	if (!ipa3_svc_handle)
+ 		schedule_work(&ipa3_qmi_service_init_work);
+-	}
+ 	return 0;
+ }
+ 
+ void ipa3_qmi_service_exit(void)
+ {
+-
+-	workqueues_stopped = true;
++	/* Teardown may race a scheduled or partially completed service init. */
++	mutex_lock(&ipa3_ind_lock);
++	WRITE_ONCE(workqueues_stopped, true);
++	mutex_unlock(&ipa3_ind_lock);
++	cancel_work_sync(&ipa3_qmi_service_init_work);
++	cancel_delayed_work_sync(&ipa3_work_svc_arrive);
+ 
+ 	IPADBG_BOOTUP("Entry\n");
+ 	/* qmi-service */
+@@ -2531,7 +2651,7 @@
+ 	mutex_unlock(&ipa3_qmi_lock);
+ 
+ 	ipa3_qmi_modem_init_fin = false;
+-	ipa3_qmi_indication_fin = false;
++	WRITE_ONCE(ipa3_qmi_indication_fin, false);
+ 	ipa3_modem_init_cmplt = false;
+ 	send_qmi_init_q6 = true;
+ 	IPADBG_BOOTUP("Exit\n");
+@@ -2542,11 +2662,12 @@
+ 	IPAWANDBG("Stopping all QMI workqueues\n");
+ 
+ 	/* Stopping all workqueues so new work won't be scheduled */
+-	workqueues_stopped = true;
++	mutex_lock(&ipa3_ind_lock);
++	WRITE_ONCE(workqueues_stopped, true);
++	mutex_unlock(&ipa3_ind_lock);
+ 
+ 	/* Making sure that the current scheduled work won't be executed */
+ 	cancel_delayed_work(&ipa3_work_svc_arrive);
+-	cancel_delayed_work(&ipa3_work_svc_exit);
+ }
+ 
+ /* voting for bus BW to ipa_rm*/
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.h
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_qmi_service.h
+@@ -407,6 +407,8 @@
+ 
+ void ipa3_wwan_cleanup(void);
+ 
++void ipa3_wwan_cancel_ready(void);
++
+ void ipa3_disable_move_nat_resp(void);
+ 
+ #else /* IS_ENABLED(CONFIG_RMNET_IPA3) */
+@@ -647,6 +649,8 @@
+ 	return -EPERM;
+ }
+ 
++static inline void ipa3_wwan_cancel_ready(void) {}
++
+ static inline void ipa3_wwan_cleanup(void)
+ {
+ 
 --- a/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
 +++ b/drivers/platform/msm/ipa/ipa_v3/ipa_utils.c
 @@ -6692,6 +6692,10 @@
@@ -485,9 +2308,691 @@
          .stats_drop_ofst                = 0x27B0,
          .stats_drop_size                = 0x20,
          .modem_comp_decomp_ofst         = 0x0,
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ctl_ipa.c
+@@ -58,6 +58,8 @@
+ 	u32 apps_to_ipa3_low_lat_hdl;
+ 	u32 ipa3_to_apps_low_lat_hdl;
+ 	spinlock_t tx_lock;
++	/* Direct senders and the worker own PM until they publish TX results. */
++	unsigned int submitters;
+ 	struct ipa3_rmnet_ctl_cb_info cb_info;
+ 	struct sk_buff_head tx_queue;
+ 	u32 rmnet_ctl_pm_hdl;
+@@ -472,7 +474,7 @@
+ 	if (!ipa3_ctx->rmnet_ctl_enable) {
+ 		IPAERR("low lat pipe not supported\n");
+ 		kfree_skb(skb);
+-		return 0;
++		return -EOPNOTSUPP;
+ 	}
+ 
+ 	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+@@ -498,7 +500,7 @@
+ 		spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
+ 			flags);
+ 		kfree_skb(skb);
+-		return 0;
++		return -ENETDOWN;
+ 	}
+ 
+ 	/* if queue is not empty, means we still have pending wq */
+@@ -534,8 +536,9 @@
+ 		spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
+ 			flags);
+ 		kfree_skb(skb);
+-		return 0;
++		return ret;
+ 	}
++	rmnet_ctl_ipa3_ctx->submitters++;
+ 	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 
+ 	memset(&meta, 0, sizeof(meta));
+@@ -558,13 +561,23 @@
+ 			rmnet_ctl_ipa3_ctx->stats.tx_pkt_dropped++;
+ 			rmnet_ctl_ipa3_ctx->stats.tx_byte_dropped +=
+ 				skb->len;
++			rmnet_ctl_ipa3_ctx->submitters--;
++			if (!rmnet_ctl_ipa3_ctx->submitters &&
++			    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
++				ipa_pm_deferred_deactivate(
++					rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 			spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
+ 				flags);
+ 			kfree_skb(skb);
+-			return 0;
++			return ret;
+ 		}
+ 		spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 		skb_queue_head(&rmnet_ctl_ipa3_ctx->tx_queue, skb);
++		/* Hand the queued packet to the worker. Later senders
++		 * append to a nonempty queue without scheduling it.
++		 */
++		queue_delayed_work(rmnet_ctl_ipa3_ctx->wq,
++				   &rmnet_ctl_wakeup_work, 0);
+ 		ret = 0;
+ 		goto out;
+ 	}
+@@ -576,9 +589,9 @@
+ 	ret = 0;
+ 
+ out:
+-	if (atomic_read(
+-		&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts)
+-		== 0)
++	rmnet_ctl_ipa3_ctx->submitters--;
++	if (!rmnet_ctl_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	return ret;
+@@ -593,7 +606,10 @@
+ 	int len = 0;
+ 	struct ipa_tx_meta meta;
+ 
+-	/* calling from WQ */
++	/* Reserve PM ownership before the sleepable activation. */
++	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
++	rmnet_ctl_ipa3_ctx->submitters++;
++	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	ret = ipa_pm_activate_sync(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 	if (ret) {
+ 		IPAERR("[%s] fatal: ipa pm activate failed %d\n",
+@@ -601,7 +617,7 @@
+ 		queue_delayed_work(rmnet_ctl_ipa3_ctx->wq,
+ 			&rmnet_ctl_wakeup_work,
+ 			msecs_to_jiffies(1));
+-		return;
++		goto out;
+ 	}
+ 
+ 	memset(&meta, 0, sizeof(meta));
+@@ -656,12 +672,12 @@
+ 		&rmnet_ctl_wakeup_work,
+ 		msecs_to_jiffies(1));
+ out:
+-	if (atomic_read(
+-		&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts)
+-		== 0) {
++	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
++	rmnet_ctl_ipa3_ctx->submitters--;
++	if (!rmnet_ctl_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+-	}
+-
++	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ }
+ 
+ /**
+@@ -693,12 +709,14 @@
+ 		return;
+ 	}
+ 
++	spin_lock_irqsave(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	atomic_dec(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts);
+ 
+-	if (atomic_read(
+-		&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts) == 0)
++	if (!rmnet_ctl_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
+ 
++	spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock, flags);
+ 	kfree_skb(skb);
+ }
+ 
 --- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
 +++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
-@@ -4124,13 +4124,21 @@
+@@ -20,6 +20,7 @@
+ #include <linux/of_device.h>
+ #include <linux/string.h>
+ #include <linux/skbuff.h>
++#include <linux/slab.h>
+ #include <linux/version.h>
+ #include <linux/workqueue.h>
+ #include <linux/debugfs.h>
+@@ -193,10 +194,12 @@
+ 	u32 apps_to_ipa3_hdl;
+ 	u32 ipa3_to_apps_hdl;
+ 	struct mutex pipe_handle_guard;
++	bool pipes_closing;
+ 	struct mutex add_mux_channel_lock;
+ 	u32 pm_hdl;
+ 	u32 q6_pm_hdl;
+ 	u32 q6_teth_pm_hdl;
++	bool wan_resources;
+ 	struct mutex per_client_stats_guard;
+ 	struct ipa_tether_device_info
+ 		tether_device
+@@ -1582,6 +1585,10 @@
+ 		ipa3_rmnet_res.wan_rx_desc_size * IPA_FIFO_ELEMENT_SIZE;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (rmnet_ipa3_ctx->pipes_closing) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 
+ 	if (atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+ 		IPAWANDBG("In SSR sequence/recovery\n");
+@@ -1713,6 +1720,10 @@
+ 	ipa_wan_ep_cfg->ext_ioctl_v2 = false;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (rmnet_ipa3_ctx->pipes_closing) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 	if (atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+ 		IPAWANDBG("In SSR sequence/recovery\n");
+ 		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+@@ -1846,12 +1857,10 @@
+ 		if (dev->features & NETIF_F_GRO_HW) {
+ 			if (coal_ep_idx == IPA_EP_NOT_ALLOCATED) {
+ 				IPAWANERR("Trying to setup def WAN before coals");
+-				mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 				return -EFAULT;
+ 			}
+ 			else if (!ipa3_ctx->ep[coal_ep_idx].valid) {
+ 				IPAWANERR("Trying to setup def WAN before coals.");
+-				mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 				return -EFAULT;
+ 			}
+ 		}
+@@ -1930,6 +1939,10 @@
+ 	bool rmnet_config;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (rmnet_ipa3_ctx->pipes_closing) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 
+ 	for (i = 0; i < ingress_ioctl_v2_data.number_of_eps; i++) {
+ 		ingress_param[i].pipe_setup_status = IPA_PIPE_SETUP_FAILURE;
+@@ -2313,6 +2326,10 @@
+ 	bool rmnet_config;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	if (rmnet_ipa3_ctx->pipes_closing) {
++		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
++		return -ENODEV;
++	}
+ 
+ 	for (i = 0; i < egress_ioctl_v2_data.number_of_eps; i++) {
+ 		egress_param[i].pipe_setup_status = IPA_PIPE_SETUP_FAILURE;
+@@ -3033,8 +3050,6 @@
+ 		}
+ 	}
+ 
+-	if (ipa3_rmnet_res.ipa_napi_enable)
+-		napi_enable(&(wwan_ptr->napi));
+ 	return rc;
+ }
+ 
+@@ -3216,6 +3231,8 @@
+ 		       dev->name, ret);
+ 		dev_kfree_skb_any(skb);
+ 		dev->stats.tx_dropped++;
++		if (!atomic_read(&wwan_ptr->outstanding_pkts))
++			ipa_pm_deferred_deactivate(rmnet_ipa3_ctx->q6_pm_hdl);
+ 		spin_unlock_irqrestore(&wwan_ptr->lock, flags);
+ 		return NETDEV_TX_OK;
+ 	}
+@@ -3241,7 +3258,8 @@
+ 				dev->name);
+ 			dev_kfree_skb_any(skb);
+ 			dev->stats.tx_dropped++;
+-			return NETDEV_TX_OK;
++			ret = NETDEV_TX_OK;
++			goto out;
+ 		}
+ 		ret = NETDEV_TX_BUSY;
+ 		goto out;
+@@ -3470,6 +3488,7 @@
+ 	pm_reg.skip_clk_vote = true;
+ 	result = ipa_pm_register(&pm_reg, &rmnet_ipa3_ctx->q6_teth_pm_hdl);
+ 	if (result) {
++		ipa_pm_deregister(rmnet_ipa3_ctx->q6_pm_hdl);
+ 		IPAERR_BOOTUP("failed to create IPA PM client %d\n", result);
+ 		return result;
+ 	}
+@@ -3479,6 +3498,8 @@
+ 
+ static void ipa3_q6_deregister_pm(void)
+ {
++	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_teth_pm_hdl);
++	ipa_pm_deregister(rmnet_ipa3_ctx->q6_teth_pm_hdl);
+ 	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_pm_hdl);
+ 	ipa_pm_deregister(rmnet_ipa3_ctx->q6_pm_hdl);
+ }
+@@ -3580,13 +3601,27 @@
+ static int ipa3_wwan_probe(struct platform_device *pdev);
+ static struct platform_device *m_pdev;
+ 
++static DEFINE_MUTEX(wwan_lifecycle_lock);
++static DEFINE_MUTEX(wwan_driver_lock);
++static bool wwan_registered;
++
+ static void ipa3_delayed_probe(struct work_struct *work)
+ {
+-	(void)ipa3_wwan_probe(m_pdev);
++	/* A ready callback may outlive the driver registration. */
++	mutex_lock(&wwan_driver_lock);
++	if (wwan_registered && rmnet_ipa3_ctx &&
++	    !atomic_read(&rmnet_ipa3_ctx->is_initialized))
++		(void)ipa3_wwan_probe(m_pdev);
++	mutex_unlock(&wwan_driver_lock);
+ }
+ 
+ static DECLARE_WORK(ipa3_scheduled_probe, ipa3_delayed_probe);
+ 
++void ipa3_wwan_cancel_ready(void)
++{
++	cancel_work_sync(&ipa3_scheduled_probe);
++}
++
+ static void ipa3_ready_cb(void *user_data)
+ {
+ 	struct platform_device *pdev = (struct platform_device *)(user_data);
+@@ -3643,6 +3678,40 @@
+ {
+ 	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->pm_hdl);
+ 	ipa_pm_deregister(rmnet_ipa3_ctx->pm_hdl);
++	/* A grant can queue a wake after remove cancelled it. Deregistration
++	 * drained the last producer, so finish the wake before the netdev goes.
++	 */
++	cancel_work_sync(&ipa3_tx_wakequeue_work);
++	/* EMB survives SSR, but the outgoing netdev's TX votes do not. */
++	ipa_pm_deactivate_sync(rmnet_ipa3_ctx->q6_pm_hdl);
++}
++
++/* Serialize modem state and IPACM messages, never the QMI waits. */
++static DEFINE_MUTEX(ipa3_publish_lock);
++static bool ipa3_mpss_down;
++static bool ipa3_recovery_pending;
++/* Publication lock owns tether polling: probe opens it, shutdown and
++ * remove close it. A nonzero polling_interval exists only while open.
++ */
++static bool ipa3_tether_poll_open;
++static unsigned int ipa3_mpss_generation;
++
++/* Never waits: the worker takes the publication lock and can sit in a
++ * QMI timeout. Clearing the interval under the lock keeps it from rearming.
++ */
++static void ipa_stop_polling_stats(void)
++{
++	lockdep_assert_held(&ipa3_publish_lock);
++	ipa3_tether_poll_open = false;
++	ipa3_rmnet_ctx.polling_interval = 0;
++	cancel_delayed_work(&ipa_tether_stats_poll_wakequeue_work);
++}
++
++/* Every pipe must be down. free_netdev() removes the NAPI. */
++static void ipa3_wwan_napi_off(void)
++{
++	if (ipa3_rmnet_res.ipa_napi_enable)
++		napi_disable(&(rmnet_ipa3_ctx->wwan_priv->napi));
+ }
+ 
+ /**
+@@ -3663,6 +3732,7 @@
+ 	int ret, i, j;
+ 	struct net_device *dev;
+ 	int wan_cons_ep;
++	bool acquire;
+ 
+ 	pr_info("rmnet_ipa3 started initialization\n");
+ 
+@@ -3714,26 +3784,14 @@
+ 		memset(&rmnet_ipa3_ctx->mux_channel[i], 0,
+ 				sizeof(struct ipa3_rmnet_mux_val));
+ 
+-	/* start A7 QMI service/client */
+-	if (ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_MSM ||
+-		ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_APQ)
+-		/* Android platform loads uC */
+-		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_MSM_ANDROID_V01);
+-	else if (ipa3_ctx_get_flag(IPA_MHI_EN))
+-		/* LE MHI platform */
+-		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_MHI_V01);
+-	else
+-		/* LE platform not loads uC */
+-		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_V01);
+-
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
+-		/* Start transport-driver fd ioctl for ipacm for first init */
++	/* SSR describes the modem, not ownership. A failed initial
++	 * probe leaves no ioctl device or Q6 clients to inherit.
++	 */
++	acquire = !rmnet_ipa3_ctx->wan_resources;
++	if (acquire) {
+ 		ret = ipa3_wan_ioctl_init();
+ 		if (ret)
+-			goto wan_ioctl_init_err;
+-	} else {
+-		/* Enable sending QMI messages after SSR */
+-		ipa3_wan_ioctl_enable_qmi_messages();
++			return ret;
+ 	}
+ 
+ 	/* initialize wan-driver netdev */
+@@ -3756,7 +3814,7 @@
+ 	init_completion(
+ 		&rmnet_ipa3_ctx->wwan_priv->resource_granted_completion);
+ 
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
++	if (acquire) {
+ 		/* IPA_PM configuration starts */
+ 		ret = ipa3_q6_register_pm();
+ 		if (ret) {
+@@ -3790,8 +3848,21 @@
+ 		netif_napi_add(dev, &(rmnet_ipa3_ctx->wwan_priv->napi),
+ 		       ipa3_rmnet_poll, NAPI_WEIGHT);
+ #endif
++	/* On from before the first channel can start until the netdev goes:
++	 * an interrupt that finds NAPI off leaves the pipe in polling mode
++	 * with no poll, and its teardown then waits forever.
++	 */
++	if (ipa3_rmnet_res.ipa_napi_enable)
++		napi_enable(&(rmnet_ipa3_ctx->wwan_priv->napi));
++	/* Registration exposes ioctl and cached open before is_initialized
++	 * publishes a complete probe. Only teardown closes admission.
++	 */
++	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	rmnet_ipa3_ctx->pipes_closing = false;
++	mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 	ret = register_netdev(dev);
+ 	if (ret) {
++		ipa3_wwan_napi_off();
+ 		IPAERR_BOOTUP("unable to register ipa_netdev %d rc=%d\n",
+ 			0, ret);
+ 		goto set_perf_err;
+@@ -3814,16 +3885,18 @@
+ 	 * for IPA 4.0 offline charge is not needed and we need to prevent
+ 	 * power collapse until IPA uC is loaded.
+ 	 */
++	rmnet_ipa3_ctx->wan_resources = true;
+ 	atomic_set(&rmnet_ipa3_ctx->is_initialized, 1);
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr) &&
++	/* ipa3_post_init took one vote for the first successful probe,
++	 * which can follow a failed cold probe and a modem restart.
++	 */
++	if (acquire &&
+ 		ipa3_ctx_get_type(IPA_HW_TYPE) !=
+ 		IPA_HW_v4_0) {
+ 		/* offline charging mode */
+ 		ipa3_proxy_clk_unvote();
+ 	}
+-	atomic_set(&rmnet_ipa3_ctx->is_ssr, 0);
+ 	atomic_set(&rmnet_ipa3_ctx->ap_suspend, 0);
+-	ipa3_update_ssr_state(false);
+ 
+ 	for (j = 0; j < RMNET_INGRESS_MAX; j++) {
+ 		ingress_pipe_status[j].ep_type = 0;
+@@ -3834,26 +3907,48 @@
+ 		egress_pipe_status[j].status = 0;
+ 	}
+ 
++	/* A queued INIT can complete immediately. Publish only after all
++	 * fallible setup, and never reopen a service shutdown just stopped.
++	 */
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return 0;
++	}
++	atomic_set(&rmnet_ipa3_ctx->is_ssr, 0);
++	ipa3_update_ssr_state(false);
++	/* start A7 QMI service/client */
++	if (ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_MSM ||
++		ipa3_ctx_get_type(PLATFORM_TYPE) == IPA_PLAT_TYPE_APQ)
++		/* Android platform loads uC */
++		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_MSM_ANDROID_V01);
++	else if (ipa3_ctx_get_flag(IPA_MHI_EN))
++		/* LE MHI platform */
++		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_MHI_V01);
++	else
++		/* LE platform not loads uC */
++		ipa3_qmi_service_init(QMI_IPA_PLATFORM_TYPE_LE_V01);
++	ipa3_tether_poll_open = true;
++	ipa3_wan_ioctl_enable_qmi_messages();
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	IPAERR_BOOTUP("rmnet_ipa completed initialization\n");
+ 	return 0;
+ config_err:
+-	if (ipa3_rmnet_res.ipa_napi_enable)
+-		netif_napi_del(&(rmnet_ipa3_ctx->wwan_priv->napi));
++	ipa3_wwan_napi_off();
+ 	unregister_netdev(dev);
+ set_perf_err:
+ 
+ 	ipa3_wwan_deregister_netdev_pm_client();
+ fail_pm:
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr))
++	if (acquire)
+ 		ipa3_q6_deregister_pm();
+ q6_init_err:
+ 	free_netdev(dev);
+ 	rmnet_ipa3_ctx->wwan_priv = NULL;
+ alloc_netdev_err:
+-	ipa3_wan_ioctl_deinit();
+-wan_ioctl_init_err:
+-	ipa3_qmi_service_exit();
+-	atomic_set(&rmnet_ipa3_ctx->is_ssr, 0);
++	if (acquire)
++		ipa3_wan_ioctl_deinit();
+ 	return ret;
+ }
+ 
+@@ -3864,26 +3959,50 @@
+ #endif
+ {
+ 
++	/* Probe can return success while waiting for the IPA ready callback. */
++	if (!rmnet_ipa3_ctx || !atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0))
++		return 0;
++#else
++		return;
++#endif
++	}
+ 	IPAWANINFO("rmnet_ipa started deinitialization\n");
++	/* Driver unbind waits for probe, including its failure unwind.
++	 * Never detach a partly constructed netdev from the SSR notifier.
++	 */
++	mutex_lock(&ipa3_publish_lock);
++	ipa3_wan_ioctl_stop_qmi_messages();
++	ipa_stop_polling_stats();
++	mutex_unlock(&ipa3_publish_lock);
++	if (atomic_read(&rmnet_ipa3_ctx->is_ssr) && IPA_NETDEV())
++		netif_device_detach(IPA_NETDEV());
++	/* Final unbind need not be an SSR. Close admission before draining
++	 * the pipes, including cached v2 setup on open. The pipe mutex
++	 * orders already admitted requests before teardown and later ones
++	 * after this store. unregister_netdev may call stop with NAPI off.
++	 */
++	atomic_set(&rmnet_ipa3_ctx->is_initialized, 0);
++	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	rmnet_ipa3_ctx->pipes_closing = true;
++	mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 	ipa_teardown_pipes();
+ 	/* Clean up netdev resources in BEFORE_SHUTDOWN for non remoteproc
+ 	 * targets. */
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
+ 	IPAWANINFO("rmnet_ipa unregister_netdev\n");
+-	if (IPA_NETDEV())
++	if (IPA_NETDEV()) {
++		ipa3_wwan_napi_off();
+ 		unregister_netdev(IPA_NETDEV());
++	}
+ 	ipa3_wwan_deregister_netdev_pm_client();
+ #endif
+ 	cancel_work_sync(&ipa3_tx_wakequeue_work);
+-	cancel_delayed_work(&ipa_tether_stats_poll_wakequeue_work);
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0))
+ 	if (IPA_NETDEV())
+ 		free_netdev(IPA_NETDEV());
+ 	rmnet_ipa3_ctx->wwan_priv = NULL;
+ #endif
+-	/* No need to remove wwan_ioctl during SSR */
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_ssr))
+-		ipa3_wan_ioctl_deinit();
+ 	if (ipa3_ctx->rmnet_ll_enable &&
+ 		(ipa_get_ep_mapping(IPA_CLIENT_APPS_WAN_LOW_LAT_DATA_CONS) !=
+ 		IPA_EP_NOT_ALLOCATED))
+@@ -3899,7 +4018,6 @@
+ 	ipa3_cleanup_deregister_intf();
+ 	/* reset dl_csum_offload_enabled */
+ 	rmnet_ipa3_ctx->dl_csum_offload_enabled = false;
+-	atomic_set(&rmnet_ipa3_ctx->is_initialized, 0);
+ 	memset(&egress_ioctl_v2_data, 0, sizeof(struct egress_format_v2));
+ 	memset(&ingress_ioctl_v2_data, 0, sizeof(struct ingress_format_v2));
+ 	memset(egress_param, 0, sizeof(egress_param));
+@@ -4002,12 +4120,6 @@
+ 	return 0;
+ }
+ 
+-static void ipa_stop_polling_stats(void)
+-{
+-	cancel_delayed_work(&ipa_tether_stats_poll_wakequeue_work);
+-	ipa3_rmnet_ctx.polling_interval = 0;
+-}
+-
+ static const struct of_device_id rmnet_ipa_dt_match[] = {
+ 	{.compatible = "qcom,rmnet-ipa3"},
+ 	{},
+@@ -4029,6 +4141,50 @@
+ 	.remove = ipa3_wwan_remove,
+ };
+ 
++/*
++ * ipanetm can register before ipam has created a WWAN context. A successful
++ * registration need not bind a device. Modem restarts also unbind/rebind
++ * the driver, so neither the context nor is_initialized tracks ownership.
++ * SSR callbacks only take the driver lock: final cleanup waits for them
++ * when unregistering notifiers while holding the lifecycle lock.
++ */
++static int wwan_register_driver(void)
++{
++	int rc = 0;
++
++	mutex_lock(&wwan_driver_lock);
++	/* A late ipanetm retry is satisfied by AFTER_POWERUP. Registering
++	 * while down can bind a netdev without starting QMI and prevent
++	 * recovery. Do not hold the publication lock across probe.
++	 */
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		mutex_unlock(&wwan_driver_lock);
++		return 0;
++	}
++	mutex_unlock(&ipa3_publish_lock);
++	if (!wwan_registered) {
++		rc = platform_driver_register(&rmnet_ipa_driver);
++		if (rc)
++			IPAWANERR_RL("rmnet_ipa driver register fail rc=%d\n", rc);
++		else
++			wwan_registered = true;
++	}
++	mutex_unlock(&wwan_driver_lock);
++	return rc;
++}
++
++static void wwan_unregister_driver(void)
++{
++	mutex_lock(&wwan_driver_lock);
++	if (wwan_registered) {
++		platform_driver_unregister(&rmnet_ipa_driver);
++		wwan_registered = false;
++	}
++	mutex_unlock(&wwan_driver_lock);
++}
++
+ /**
+  * rmnet_ipa_send_ssr_notification(bool ssr_done) - send SSR notification
+  *
+@@ -4062,10 +4218,20 @@
+ 	}
+ }
+ 
++/* A warm MPSS boot with uC loaded owns one vote until handshake
++ * or the next shutdown. A failed INIT may never deliver a handshake.
++ */
++static atomic_t ipa3_ssr_powerup_vote = ATOMIC_INIT(0);
++
+ static int ipa3_lcl_mdm_ssr_notifier_cb(struct notifier_block *this,
+ 			   unsigned long code,
+ 			   void *data)
+ {
++	/* Whether the last BEFORE event took the vote AFTER_SHUTDOWN drops.
++	 * Modem transitions are serialized. uC can load in between, so do
++	 * not sample it again.
++	 */
++	static bool shutdown_vote;
+ 	struct qcom_ssr_notify_data *notify_data;
+ 
+ 	if (!ipa3_rmnet_ctx.ipa_rmnet_ssr)
+@@ -4090,22 +4256,35 @@
+ #endif
+ 		IPAWANINFO("IPA received MPSS BEFORE_SHUTDOWN\n");
+ 		/* hold a proxy vote for the modem. */
+-		ipa3_proxy_clk_vote(atomic_read(&rmnet_ipa3_ctx->is_ssr));
++		shutdown_vote = !atomic_read(&rmnet_ipa3_ctx->is_ssr) ||
++			ipa3_uc_loaded_check();
++		if (shutdown_vote)
++			ipa3_proxy_clk_vote(false);
++		/* The shutdown vote now protects cleanup, even if a late
++		 * handshake races us for the previous powerup vote.
++		 */
++		if (atomic_xchg(&ipa3_ssr_powerup_vote, 0))
++			ipa3_proxy_clk_unvote();
+ 		/* send SSR before-shutdown notification to IPACM */
+ 		notify_data = data;
+ 		if (notify_data->crashed)
+ 			ipa3_handle_modem_minidump();
++		mutex_lock(&ipa3_publish_lock);
++		ipa3_wan_ioctl_stop_qmi_messages();
++		ipa_stop_polling_stats();
++		ipa3_qmi_stop_workqueues();
++		ipa3_mpss_down = true;
++		ipa3_recovery_pending = true;
++		ipa3_mpss_generation++;
+ 		ipa3_set_modem_up(false);
+ 		rmnet_ipa_send_ssr_notification(false);
++		mutex_unlock(&ipa3_publish_lock);
+ 		atomic_set(&rmnet_ipa3_ctx->is_ssr, 1);
+ 		ipa3_q6_pre_shutdown_cleanup();
+-		if (IPA_NETDEV())
+-			netif_device_detach(IPA_NETDEV());
+-		ipa3_qmi_stop_workqueues();
+-		ipa3_wan_ioctl_stop_qmi_messages();
+-		ipa_stop_polling_stats();
+-		if (atomic_read(&rmnet_ipa3_ctx->is_initialized))
+-			platform_driver_unregister(&rmnet_ipa_driver);
++		/* A driver can still be registered after a failed warm
++		 * probe. Drop that registration so the next boot probes.
++		 */
++		wwan_unregister_driver();
+ 		if (ipa3_ctx->ipa_mhi_proxy)
+ 			imp_handle_modem_shutdown();
+ 		if (atomic_read(&rmnet_ipa3_ctx->is_ssr) &&
+@@ -4120,17 +4299,33 @@
+ 	case SUBSYS_AFTER_SHUTDOWN:
+ #endif
+ 		IPAWANINFO("IPA Received MPSS AFTER_SHUTDOWN\n");
+-		ipa3_proxy_clk_unvote();
++		/* An aborted powerup goes straight here. In that case the
++		 * normal unvote below retires the powerup vote itself.
++		 */
++		atomic_set(&ipa3_ssr_powerup_vote, 0);
++		if (shutdown_vote) {
++			shutdown_vote = false;
++			ipa3_proxy_clk_unvote();
++		}
  		/* Clean up netdev resources in AFTER_SHUTDOWN for remoteproc
  		 * enabled targets. */
  #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
@@ -501,8 +3006,9 @@
 +			 * so the netdev must stay or it never comes back.
 +			 */
 +			IPAWANINFO("AFTER_SHUTDOWN w/o BEFORE_SHUTDOWN: keep rmnet_ipa0\n");
-+		} else if (IPA_NETDEV()) {
++		} else if (atomic_read(&rmnet_ipa3_ctx->is_ssr) && IPA_NETDEV()) {
 +			IPAWANINFO("rmnet_ipa unregister_netdev\n");
++			ipa3_wwan_napi_off();
  			unregister_netdev(IPA_NETDEV());
 -		ipa3_wwan_deregister_netdev_pm_client();
 -		if (IPA_NETDEV())
@@ -514,3 +3020,618 @@
  #endif
  		if (atomic_read(&rmnet_ipa3_ctx->is_ssr) &&
  			ipa3_ctx_get_type(IPA_HW_TYPE) < IPA_HW_v4_0)
+@@ -4152,7 +4347,18 @@
+ 			ipa3_q6_pre_powerup_cleanup();
+ 		}
+ 		/* hold a proxy vote for the modem. */
+-		ipa3_proxy_clk_vote(atomic_read(&rmnet_ipa3_ctx->is_ssr));
++		shutdown_vote = true;
++		if (!atomic_read(&rmnet_ipa3_ctx->is_ssr)) {
++			ipa3_proxy_clk_vote(false);
++		} else if (ipa3_uc_loaded_check()) {
++			/* Sample uC once, matching ipa3_proxy_clk_vote(true).
++			 * Before uC load there is no extra vote to retire.
++			 */
++			ipa3_proxy_clk_vote(false);
++			atomic_set(&ipa3_ssr_powerup_vote, 1);
++		} else {
++			shutdown_vote = false;
++		}
+ 		ipa3_reset_freeze_vote();
+ 		IPAWANINFO("IPA BEFORE_POWERUP handling is complete\n");
+ 		break;
+@@ -4162,9 +4368,15 @@
+ 	case SUBSYS_AFTER_POWERUP:
+ #endif
+ 		IPAWANINFO("IPA received MPSS AFTER_POWERUP\n");
++		/* BEFORE_POWERUP can go straight to AFTER_SHUTDOWN on
++		 * failure. Only a completed powerup admits a new probe.
++		 */
++		mutex_lock(&ipa3_publish_lock);
++		ipa3_mpss_down = false;
++		mutex_unlock(&ipa3_publish_lock);
+ 		if (!atomic_read(&rmnet_ipa3_ctx->is_initialized) &&
+-		       atomic_read(&rmnet_ipa3_ctx->is_ssr))
+-			platform_driver_register(&rmnet_ipa_driver);
++		    atomic_read(&rmnet_ipa3_ctx->is_ssr))
++			wwan_register_driver();
+ 		ipa3_odl_pipe_open_from_ssr();
+ 		IPAWANINFO("IPA AFTER_POWERUP handling is complete\n");
+ 		break;
+@@ -4266,8 +4478,17 @@
+ 	struct ipa_get_data_stats_req_msg_v01 req;
+ 	struct ipa_get_data_stats_resp_msg_v01 *resp;
+ 	struct ipa_msg_meta msg_meta;
++	unsigned int generation;
+ 	int rc;
+ 
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return;
++	}
++	generation = ipa3_mpss_generation;
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	resp = kzalloc(sizeof(struct ipa_get_data_stats_resp_msg_v01),
+ 		       GFP_KERNEL);
+ 	if (!resp)
+@@ -4288,7 +4509,14 @@
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = IPA_TETHERING_STATS_UPDATE_STATS;
+ 	msg_meta.msg_len = sizeof(struct ipa_get_data_stats_resp_msg_v01);
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down || generation != ipa3_mpss_generation) {
++		mutex_unlock(&ipa3_publish_lock);
++		kfree(resp);
++		return;
++	}
+ 	rc = ipa_send_msg(&msg_meta, resp, rmnet_ipa_free_msg);
++	mutex_unlock(&ipa3_publish_lock);
+ 	if (rc) {
+ 		IPAWANERR("ipa_send_msg failed: %d\n", rc);
+ 		kfree(resp);
+@@ -4308,9 +4536,11 @@
+ 	rmnet_ipa_get_stats_and_update();
+ 
+ 	/* Schedule again only if there's an active polling interval */
++	mutex_lock(&ipa3_publish_lock);
+ 	if (ipa3_rmnet_ctx.polling_interval != 0)
+ 		schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work,
+ 			msecs_to_jiffies(ipa3_rmnet_ctx.polling_interval*1000));
++	mutex_unlock(&ipa3_publish_lock);
+ }
+ 
+ /**
+@@ -4324,8 +4554,17 @@
+ 	struct ipa_get_apn_data_stats_req_msg_v01 req;
+ 	struct ipa_get_apn_data_stats_resp_msg_v01 *resp;
+ 	struct ipa_msg_meta msg_meta;
++	unsigned int generation;
+ 	int rc;
+ 
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return;
++	}
++	generation = ipa3_mpss_generation;
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	resp = kzalloc(sizeof(struct ipa_get_apn_data_stats_resp_msg_v01),
+ 		       GFP_KERNEL);
+ 	if (!resp)
+@@ -4348,7 +4587,14 @@
+ 	memset(&msg_meta, 0, sizeof(struct ipa_msg_meta));
+ 	msg_meta.msg_type = IPA_TETHERING_STATS_UPDATE_NETWORK_STATS;
+ 	msg_meta.msg_len = sizeof(struct ipa_get_apn_data_stats_resp_msg_v01);
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down || generation != ipa3_mpss_generation) {
++		mutex_unlock(&ipa3_publish_lock);
++		kfree(resp);
++		return;
++	}
+ 	rc = ipa_send_msg(&msg_meta, resp, rmnet_ipa_free_msg);
++	mutex_unlock(&ipa3_publish_lock);
+ 	if (rc) {
+ 		IPAWANERR("ipa_send_msg failed: %d\n", rc);
+ 		kfree(resp);
+@@ -4392,6 +4638,7 @@
+  *
+  * Return codes:
+  * 0: Success
++ * -EAGAIN: Modem shutdown or driver removal closed polling
+  */
+ int rmnet_ipa3_poll_tethering_stats(struct wan_ioctl_poll_tethering_stats *data)
+ {
+@@ -4399,11 +4646,18 @@
+ 	memset(&stop_req, 0,
+ 		sizeof(struct ipa_stop_data_usage_quota_req_msg_v01));
+ 
++	/* The ioctl admission check precedes a usercopy that can sleep. */
++	mutex_lock(&ipa3_publish_lock);
++	if (!ipa3_tether_poll_open) {
++		mutex_unlock(&ipa3_publish_lock);
++		return -EAGAIN;
++	}
+ 	ipa3_rmnet_ctx.polling_interval = data->polling_interval_secs;
++	mutex_unlock(&ipa3_publish_lock);
+ 
+ 	cancel_delayed_work_sync(&ipa_tether_stats_poll_wakequeue_work);
+ 
+-	if (ipa3_rmnet_ctx.polling_interval == 0) {
++	if (data->polling_interval_secs == 0) {
+ 		/* stop quota */
+ #ifdef IPA_DATA_WARNING_QUOTA
+ 		stop_req.is_quota_limit_valid = true;
+@@ -4416,7 +4670,11 @@
+ 		return 0;
+ 	}
+ 
+-	schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work, 0);
++	/* A shutdown or a later stop request may have cleared the interval. */
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_rmnet_ctx.polling_interval != 0)
++		schedule_delayed_work(&ipa_tether_stats_poll_wakequeue_work, 0);
++	mutex_unlock(&ipa3_publish_lock);
+ 	return 0;
+ }
+ 
+@@ -4948,7 +5206,6 @@
+ {
+ 
+ 	int rc = 0, index = 0, i = 0;
+-	struct ipa_quota_stats_all *con_stats;
+ 	enum ipa_client_type wlan_client;
+ 	int ep_idx, wlan_ep_idx, usb_ep_idx, max_wigig_clnts;
+ 
+@@ -4963,7 +5220,8 @@
+ 
+ 	/* query DL stats */
+ 	IPAWANDBG("reset the pipe stats? (%d)\n", reset);
+-	con_stats = kzalloc(sizeof(*con_stats), GFP_KERNEL);
++	struct ipa_quota_stats_all *con_stats __free(kfree) =
++		kzalloc(sizeof(*con_stats), GFP_KERNEL);
+ 	if (!con_stats) {
+ 		IPAWANERR("no memory\n");
+ 		return -ENOMEM;
+@@ -4974,7 +5232,6 @@
+ 			con_stats, reset);
+ 		if (rc) {
+ 			IPAERR("MHI_PRIME_TETH_PROD query failed %d,\n", rc);
+-			kfree(con_stats);
+ 			return rc;
+ 		}
+ 	} else {
+@@ -4982,12 +5239,11 @@
+ 			con_stats, reset);
+ 		if (rc) {
+ 			IPAERR("IPA_CLIENT_Q6_WAN_PROD query failed %d,\n", rc);
+-			kfree(con_stats);
+ 			return rc;
+ 		}
+ 	}
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		wlan_client = IPA_CLIENT_WLAN2_CONS;
+ 	else
+ 		wlan_client = IPA_CLIENT_WLAN1_CONS;
+@@ -5082,11 +5338,10 @@
+ 				con_stats, reset);
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_Q6_DL_NLO_DATA_PROD query failed %d,\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		wlan_client = IPA_CLIENT_WLAN2_CONS;
+ 	else
+ 		wlan_client = IPA_CLIENT_WLAN1_CONS;
+@@ -5173,11 +5428,10 @@
+ 				con_stats, reset);
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_Q6_DL_NLO_DATA_PROD query failed %d,\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		wlan_client = IPA_CLIENT_WLAN2_CONS;
+ 	else
+ 		wlan_client = IPA_CLIENT_WLAN1_CONS;
+@@ -5261,7 +5515,6 @@
+ 	rc = ipa_query_teth_stats(IPA_CLIENT_USB_PROD, con_stats, reset);
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_USB_PROD query failed %d\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+@@ -5319,7 +5572,7 @@
+ 	/* query WLAN UL stats */
+ 	memset(con_stats, 0, sizeof(struct ipa_quota_stats_all));
+ 
+-	if (ipa3_ctx->ipa_wdi3_over_gsi)
++	if (ipa3_teth_use_wlan2())
+ 		rc = ipa_query_teth_stats(IPA_CLIENT_WLAN2_PROD,
+ 			con_stats, reset);
+ 	else
+@@ -5328,7 +5581,6 @@
+ 
+ 	if (rc) {
+ 		IPAERR("IPA_CLIENT_WLAN_PROD query failed %d\n", rc);
+-		kfree(con_stats);
+ 		return rc;
+ 	}
+ 
+@@ -5390,7 +5642,6 @@
+ 									reset);
+ 		if (rc) {
+ 			IPAERR("IPA_CLIENT_WIGIG_PROD query failed %d\n", rc);
+-			kfree(con_stats);
+ 			return rc;
+ 		}
+ 
+@@ -5448,7 +5699,6 @@
+ 		(unsigned long) data->ipv6_tx_packets,
+ 		(unsigned long) data->ipv4_tx_bytes,
+ 		(unsigned long) data->ipv6_tx_bytes);
+-	kfree(con_stats);
+ 	return rc;
+ }
+ 
+@@ -5823,7 +6073,7 @@
+ 
+ /**
+  * ipa3_q6_handshake_complete() - Perform operations once Q6 is up
+- * @ssr_bootup - Indicates whether this is a cold boot-up or post-SSR.
++ * @ssr_bootup - A previous Q6 handshake completed successfully.
+  *
+  * This function is invoked once the handshake between the IPA AP driver
+  * and IPA Q6 driver is complete. At this point, it is possible to perform
+@@ -5832,31 +6082,47 @@
+  */
+ void ipa3_q6_handshake_complete(bool ssr_bootup)
+ {
+-	/* It is required to recover the network stats after SSR recovery */
+-	if (ssr_bootup) {
+-		/*
+-		 * In case the uC is required to be loaded by the Modem,
+-		 * the proxy vote will be removed only when uC loading is
+-		 * complete and indication is received by the AP. After SSR,
+-		 * uC is already loaded. Therefore, proxy vote can be removed
+-		 * once Modem init is complete.
+-		 */
++	mutex_lock(&ipa3_publish_lock);
++	if (ipa3_mpss_down) {
++		mutex_unlock(&ipa3_publish_lock);
++		return;
++	}
++
++	if (atomic_xchg(&ipa3_ssr_powerup_vote, 0))
+ 		ipa3_proxy_clk_unvote();
+ 
+-		/* send SSR power-up notification to IPACM */
++	/* A failed cold INIT leaves no previous handshake. Pair the
++	 * shutdown notification with the first successful recovery even
++	 * in that case. Claim it before dropping the lock for stats.
++	 */
++	if (ssr_bootup || ipa3_recovery_pending) {
++		ipa3_recovery_pending = false;
+ 		rmnet_ipa_send_ssr_notification(true);
++	}
+ 
+-		/*
+-		 * It is required to recover the network stats after
+-		 * SSR recovery
+-		 */
++	/* Only an earlier successful session has APN usage to restore. */
++	if (ssr_bootup) {
++		mutex_unlock(&ipa3_publish_lock);
+ 		rmnet_ipa_get_network_stats_and_update();
++		mutex_lock(&ipa3_publish_lock);
++		if (ipa3_mpss_down) {
++			mutex_unlock(&ipa3_publish_lock);
++			return;
++		}
+ 	}
+ 
+-	if (ipa3_ctx->ipa_mhi_proxy)
++	if (ipa3_ctx->ipa_mhi_proxy) {
++		mutex_unlock(&ipa3_publish_lock);
+ 		imp_handle_modem_ready();
+-
++		mutex_lock(&ipa3_publish_lock);
++		if (ipa3_mpss_down) {
++			mutex_unlock(&ipa3_publish_lock);
++			return;
++		}
++	}
+ 	ipa3_set_modem_up(true);
++	mutex_unlock(&ipa3_publish_lock);
++
+ 	if (ipa3_ctx->ipa_config_is_mhi)
+ 		ipa_send_mhi_endp_ind_to_modem();
+ 
+@@ -6621,9 +6887,11 @@
+ 
+ int ipa3_wwan_platform_driver_register(void)
+ {
+-	int rc = platform_driver_register(&rmnet_ipa_driver);
+-	if (rc)
+-		IPAWANERR_RL("rmnet_ipa driver register fail rc=%d\n", rc);
++	int rc;
++
++	mutex_lock(&wwan_lifecycle_lock);
++	rc = wwan_register_driver();
++	mutex_unlock(&wwan_lifecycle_lock);
+ 
+ 	/* We are here, network stack initialization is finished */
+ 	ipa_net_initialized = true;
+@@ -6777,7 +7045,32 @@
+ 	return ret;
+ }
+ 
+-int ipa3_wwan_init(void)
++static void wwan_free_context(void)
++{
++	/* Final teardown has drained callbacks. Do not carry a previous
++	 * SSR into ordinary registration of a fresh context.
++	 */
++	mutex_lock(&ipa3_publish_lock);
++	ipa3_mpss_down = false;
++	ipa3_recovery_pending = false;
++	mutex_unlock(&ipa3_publish_lock);
++
++	if (rmnet_ipa3_ctx->wan_resources) {
++		ipa3_wan_ioctl_deinit();
++		ipa3_q6_deregister_pm();
++	}
++	rmnet_ipa_debugfs_remove();
++	ipa3_qmi_cleanup();
++	mutex_destroy(&rmnet_ipa3_ctx->clock_vote.mutex);
++	mutex_destroy(&rmnet_ipa3_ctx->per_client_stats_guard);
++	mutex_destroy(&rmnet_ipa3_ctx->add_mux_channel_lock);
++	mutex_destroy(&rmnet_ipa3_ctx->pipe_handle_guard);
++	mutex_destroy(&rmnet_ipa3_ctx->ioctl_guard);
++	kfree(rmnet_ipa3_ctx);
++	rmnet_ipa3_ctx = NULL;
++}
++
++static int wwan_init_context(void)
+ {
+ 	int i, j;
+ 	struct ipa_tether_device_info *teth_ptr = NULL;
+@@ -6881,7 +7174,17 @@
+ 		rmnet_ipa3_ctx->lcl_mdm_subsys_notify_handle = NULL;
+ 	}
+ fail_dbgfs_rm:
+-	rmnet_ipa_debugfs_remove();
++	wwan_free_context();
++	return rc;
++}
++
++int ipa3_wwan_init(void)
++{
++	int rc;
++
++	mutex_lock(&wwan_lifecycle_lock);
++	rc = wwan_init_context();
++	mutex_unlock(&wwan_lifecycle_lock);
+ 	return rc;
+ }
+ 
+@@ -6889,7 +7192,12 @@
+ {
+ 	int ret;
+ 
+-	platform_driver_unregister(&rmnet_ipa_driver);
++	mutex_lock(&wwan_lifecycle_lock);
++	if (!rmnet_ipa3_ctx) {
++		wwan_unregister_driver();
++		goto out;
++	}
++
+ 	if (rmnet_ipa3_ctx->lcl_mdm_subsys_notify_handle) {
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
+ 		ret = qcom_unregister_ssr_notifier(
+@@ -6920,14 +7228,26 @@
+ 			"Failed to unregister subsys %s notifier ret=%d\n",
+ 			SUBSYS_REMOTE_MODEM, ret);
+ 	}
+-	rmnet_ipa_debugfs_remove();
+-	ipa3_qmi_cleanup();
+-	mutex_destroy(&rmnet_ipa3_ctx->per_client_stats_guard);
+-	mutex_destroy(&rmnet_ipa3_ctx->add_mux_channel_lock);
+-	mutex_destroy(&rmnet_ipa3_ctx->pipe_handle_guard);
+-	mutex_destroy(&rmnet_ipa3_ctx->ioctl_guard);
+-	kfree(rmnet_ipa3_ctx);
+-	rmnet_ipa3_ctx = NULL;
++	wwan_unregister_driver();
++	/* Remove closed polling, so nothing can arm it again. Wait for a
++	 * running poll before its QMI lock and this module go away. It takes
++	 * none of the locks held here.
++	 */
++	cancel_delayed_work_sync(&ipa_tether_stats_poll_wakequeue_work);
++	ipa3_qmi_service_exit();
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
++	/* Final teardown has no ensuing SSR AFTER_SHUTDOWN to free the netdev. */
++	if (IPA_NETDEV()) {
++		ipa3_wwan_napi_off();
++		unregister_netdev(IPA_NETDEV());
++		ipa3_wwan_deregister_netdev_pm_client();
++		free_netdev(IPA_NETDEV());
++		rmnet_ipa3_ctx->wwan_priv = NULL;
++	}
++#endif
++	wwan_free_context();
++out:
++	mutex_unlock(&wwan_lifecycle_lock);
+ }
+ EXPORT_SYMBOL(ipa3_wwan_cleanup);
+ 
+@@ -6938,10 +7258,14 @@
+ 
+ static int ipa3_rmnet_poll(struct napi_struct *napi, int budget)
+ {
+-	int rcvd_pkts = 0;
++	int rcvd_pkts;
++
++	/* RX-only NAPI: a zero budget permits TX completions only. */
++	if (budget <= 0)
++		return 0;
+ 
+ 	rcvd_pkts = ipa3_rx_poll(rmnet_ipa3_ctx->ipa3_to_apps_hdl,
+-					NAPI_WEIGHT);
++					budget);
+ 	IPAWANDBG_LOW("rcvd packets: %d\n", rcvd_pkts);
+ 	return rcvd_pkts;
+ }
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa_fd_ioctl.c
+@@ -21,7 +21,8 @@
+ 
+ static unsigned int dev_num = 1;
+ static struct cdev ipa3_wan_ioctl_cdev;
+-static unsigned int ipa3_process_ioctl = 1;
++/* Probe publishes QMI admission after the netdev and both PM clients. */
++static unsigned int ipa3_process_ioctl;
+ static struct class *class;
+ static dev_t device;
+ 
+@@ -38,7 +39,7 @@
+ 
+ 	rmv_offload_req__msg_size =
+ 		sizeof(struct ipa_remove_offload_connection_req_msg_v01);
+-	if (!ipa3_process_ioctl) {
++	if (!smp_load_acquire(&ipa3_process_ioctl)) {
+ 
+ 		if ((cmd == WAN_IOC_SET_LAN_CLIENT_INFO) ||
+ 			(cmd == WAN_IOC_CLEAR_LAN_CLIENT_INFO)) {
+@@ -696,8 +697,6 @@
+ 		goto cdev_add_err;
+ 	}
+ 
+-	ipa3_process_ioctl = 1;
+-
+ 	IPADBG_BOOTUP("IPA %s major(%d) initial ok :>>>>\n",
+ 	DRIVER_NAME, wan_ioctl_major);
+ 	return 0;
+@@ -714,16 +713,17 @@
+ 
+ void ipa3_wan_ioctl_stop_qmi_messages(void)
+ {
+-	ipa3_process_ioctl = 0;
++	smp_store_release(&ipa3_process_ioctl, 0);
+ }
+ 
+ void ipa3_wan_ioctl_enable_qmi_messages(void)
+ {
+-	ipa3_process_ioctl = 1;
++	smp_store_release(&ipa3_process_ioctl, 1);
+ }
+ 
+ void ipa3_wan_ioctl_deinit(void)
+ {
++	ipa3_wan_ioctl_stop_qmi_messages();
+ 	cdev_del(&ipa3_wan_ioctl_cdev);
+ 	device_destroy(class, device);
+ 	class_destroy(class);
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ll_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ll_ipa.c
+@@ -77,6 +77,8 @@
+ 	u32 apps_to_ipa3_low_lat_data_hdl;
+ 	u32 ipa3_to_apps_low_lat_data_hdl;
+ 	spinlock_t tx_lock;
++	/* Direct senders and the worker own PM until they publish TX results. */
++	unsigned int submitters;
+ 	struct ipa3_rmnet_ll_cb_info cb_info;
+ 	atomic_t under_flow_controlled_state;
+ 	u32 free_credit_thrshld;
+@@ -717,6 +719,7 @@
+ 		kfree_skb(skb);
+ 		return -EPERM;
+ 	}
++	rmnet_ll_ipa3_ctx->submitters++;
+ 	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ 
+ 	len = skb->len;
+@@ -733,6 +736,11 @@
+ 			rmnet_ll_ipa3_ctx->stats.tx_pkt_dropped++;
+ 			rmnet_ll_ipa3_ctx->stats.tx_byte_dropped +=
+ 				skb->len;
++			rmnet_ll_ipa3_ctx->submitters--;
++			if (!rmnet_ll_ipa3_ctx->submitters &&
++			    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
++				ipa_pm_deferred_deactivate(
++					rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 			spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock,
+ 				flags);
+ 			kfree_skb(skb);
+@@ -756,9 +764,9 @@
+ 	rmnet_ll_ipa3_ctx->stats.tx_byte_sent += len;
+ 
+ out:
+-	if (atomic_read(
+-		&rmnet_ll_ipa3_ctx->stats.outstanding_pkts)
+-		== 0)
++	rmnet_ll_ipa3_ctx->submitters--;
++	if (!rmnet_ll_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ 	return (free_desc > 0) ? free_desc : 0;
+@@ -772,7 +780,10 @@
+ 	struct sk_buff *skb;
+ 	int len = 0;
+ 
+-	/* calling from WQ */
++	/* Reserve PM ownership before the sleepable activation. */
++	spin_lock_irqsave(&rmnet_ll_ipa3_ctx->tx_lock, flags);
++	rmnet_ll_ipa3_ctx->submitters++;
++	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ 	ret = ipa_pm_activate_sync(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 	if (ret) {
+ 		IPAERR("[%s] fatal: ipa pm activate failed %d\n",
+@@ -780,7 +791,7 @@
+ 		queue_delayed_work(rmnet_ll_ipa3_ctx->wq,
+ 			&rmnet_ll_wakeup_work,
+ 			msecs_to_jiffies(1));
+-		return;
++		goto out;
+ 	}
+ 
+ 	spin_lock_irqsave(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+@@ -827,12 +838,12 @@
+ 		&rmnet_ll_wakeup_work,
+ 		msecs_to_jiffies(1));
+ out:
+-	if (atomic_read(
+-		&rmnet_ll_ipa3_ctx->stats.outstanding_pkts)
+-		== 0) {
++	spin_lock_irqsave(&rmnet_ll_ipa3_ctx->tx_lock, flags);
++	rmnet_ll_ipa3_ctx->submitters--;
++	if (!rmnet_ll_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+-	}
+-
++	spin_unlock_irqrestore(&rmnet_ll_ipa3_ctx->tx_lock, flags);
+ }
+ 
+ /**
+@@ -870,8 +881,8 @@
+ 		flags);
+ 	atomic_dec(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts);
+ 
+-	if (atomic_read(
+-		&rmnet_ll_ipa3_ctx->stats.outstanding_pkts) == 0)
++	if (!rmnet_ll_ipa3_ctx->submitters &&
++	    !atomic_read(&rmnet_ll_ipa3_ctx->stats.outstanding_pkts))
+ 		ipa_pm_deferred_deactivate(rmnet_ll_ipa3_ctx->rmnet_ll_pm_hdl);
+ 
+ 	if (atomic_read(

@@ -1,0 +1,96 @@
+--- a/core/hdd/src/wlan_hdd_ext_scan.c
++++ b/core/hdd/src/wlan_hdd_ext_scan.c
+@@ -321,6 +321,7 @@
+ 	tSirWifiScanResult *ap;
+ 	uint32_t i, j, nl_buf_len;
+ 	bool ignore_cached_results = false;
++	int ret = -EINVAL;
+ 
+ 	/* ENTER() intentionally not used in a frequently invoked API */
+ 
+@@ -333,11 +334,12 @@
+ 
+ 	context = &ext_scan_context;
+ 	spin_lock(&context->context_lock);
+-	ignore_cached_results = context->ignore_cached_results;
++	ignore_cached_results = context->ignore_cached_results ||
++				context->request_id != data->request_id;
+ 	spin_unlock(&context->context_lock);
+ 
+ 	if (ignore_cached_results) {
+-		hdd_err("Ignore the cached results received after timeout");
++		hdd_err("Ignoring inactive or mismatched cached scan results");
+ 		return;
+ 	}
+ 
+@@ -393,6 +395,7 @@
+ 	skb = cfg80211_vendor_cmd_alloc_reply_skb(hdd_ctx->wiphy, nl_buf_len);
+ 
+ 	if (!skb) {
++		ret = -ENOMEM;
+ 		hdd_err("cfg80211_vendor_cmd_alloc_reply_skb failed");
+ 		goto fail;
+ 	}
+@@ -511,22 +514,22 @@
+ 		nla_nest_end(skb, nla_results);
+ 	}
+ 
+-	cfg80211_vendor_cmd_reply(skb);
+-
+-	if (!data->more_data) {
+-		spin_lock(&context->context_lock);
+-		context->response_status = 0;
+-		complete(&context->response_event);
+-		spin_unlock(&context->context_lock);
+-	}
+-	return;
++	ret = cfg80211_vendor_cmd_reply(skb);
++	if (!ret && data->more_data)
++		return;
++	goto finish;
+ 
+ fail:
+ 	if (skb)
+ 		kfree_skb(skb);
+-
++finish:
+ 	spin_lock(&context->context_lock);
+-	context->response_status = -EINVAL;
++	if (!context->ignore_cached_results &&
++	    context->request_id == data->request_id) {
++		context->ignore_cached_results = true;
++		context->response_status = ret;
++		complete(&context->response_event);
++	}
+ 	spin_unlock(&context->context_lock);
+ }
+ 
+@@ -1783,6 +1786,10 @@
+ 	status = sme_get_cached_results(hdd_ctx->mac_handle, &params);
+ 	if (!QDF_IS_STATUS_SUCCESS(status)) {
+ 		hdd_err("sme_get_cached_results failed(err=%d)", status);
++		spin_lock(&context->context_lock);
++		if (context->request_id == params.request_id)
++			context->ignore_cached_results = true;
++		spin_unlock(&context->context_lock);
+ 		return -EINVAL;
+ 	}
+ 
+@@ -1792,7 +1799,8 @@
+ 		hdd_err("Target response timed out");
+ 		retval = -ETIMEDOUT;
+ 		spin_lock(&context->context_lock);
+-		context->ignore_cached_results = true;
++		if (context->request_id == params.request_id)
++			context->ignore_cached_results = true;
+ 		spin_unlock(&context->context_lock);
+ 	} else {
+ 		spin_lock(&context->context_lock);
+@@ -4055,6 +4063,7 @@
+  */
+ void wlan_hdd_cfg80211_extscan_init(struct hdd_context *hdd_ctx)
+ {
++	ext_scan_context.ignore_cached_results = true;
+ 	init_completion(&ext_scan_context.response_event);
+ 	spin_lock_init(&ext_scan_context.context_lock);
+ }

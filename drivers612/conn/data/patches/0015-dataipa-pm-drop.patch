@@ -1,0 +1,228 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c b/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
+index 26f2fb93..cd0f19d2 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa_pm.c
+@@ -156,6 +156,7 @@ struct ipa_pm_client {
+ 	struct delayed_work deactivate_work;
+ 	struct completion complete;
+ 	struct wakeup_source *wlock;
++	unsigned long timer_seq; /* protected by state_lock */
+ };
+ 
+ /*
+@@ -400,25 +401,45 @@ static void clock_scaling_func(struct work_struct *work)
+ 	do_clk_scaling();
+ }
+ 
+-/*
+- * Publish the mask and wake source with the state. Once state_lock is
+- * released another TX can already own both. Only the counted clock vote
+- * can be dropped later, as clock gating may sleep.
++/* Keep the old APPS vote awake through clock gating without carrying a
++ * client pointer across publication of DEACTIVATED. IPA_WS is counted.
+  */
+-static void ipa_pm_deactivate_locked(struct ipa_pm_client *client)
++struct ipa_pm_drop {
++	bool vote;
++	bool bridge;
++	char name[IPA_PM_MAX_EX_CL];
++};
++
++static void ipa_pm_deactivate_locked(struct ipa_pm_client *client,
++				     struct ipa_pm_drop *drop)
+ {
+ 	lockdep_assert_held(&client->state_lock);
++	drop->vote = !client->skip_clk_vote;
++	drop->bridge = drop->vote && client->group == IPA_PM_GROUP_APPS;
++	if (drop->vote)
++		memcpy(drop->name, client->name, sizeof(drop->name));
++	if (drop->bridge)
++		ipa3_inc_acquire_wakelock();
+ 	client->state = IPA_PM_DEACTIVATED;
+ 	deactivate_client(client->hdl);
+ 	if (client->group == IPA_PM_GROUP_APPS)
+ 		__pm_relax(client->wlock);
+ }
+ 
++static void ipa_pm_finish_drop(struct ipa_pm_drop *drop)
++{
++	if (drop->vote)
++		IPA_ACTIVE_CLIENTS_DEC_SPECIAL(drop->name);
++	if (drop->bridge)
++		ipa3_dec_release_wakelock();
++}
++
+ /**
+  * activate_work_func - activate a client and vote for clock on a work queue
+  */
+ static void activate_work_func(struct work_struct *work)
+ {
++	struct ipa_pm_drop drop;
+ 	struct ipa_pm_client *client;
+ 	bool dec_clk = false;
+ 	unsigned long flags;
+@@ -436,19 +457,17 @@ static void activate_work_func(struct work_struct *work)
+ 		client->state = IPA_PM_ACTIVATED;
+ 		activate_client(client->hdl);
+ 	} else if (client->state == IPA_PM_DEACTIVATE_IN_PROGRESS) {
+-		ipa_pm_deactivate_locked(client);
++		ipa_pm_deactivate_locked(client, &drop);
+ 		dec_clk = true;
+ 	} else {
+ 		IPA_PM_ERR("unexpected state %d\n", client->state);
+ 		WARN_ON(1);
+ 	}
+-	spin_unlock_irqrestore(&client->state_lock, flags);
+-
+ 	complete_all(&client->complete);
++	spin_unlock_irqrestore(&client->state_lock, flags);
+ 
+ 	if (dec_clk) {
+-		if (!client->skip_clk_vote)
+-			IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
++		ipa_pm_finish_drop(&drop);
+ 		return;
+ 	}
+ 
+@@ -468,6 +487,7 @@ static void activate_work_func(struct work_struct *work)
+  */
+ static void delayed_deferred_deactivate_work_func(struct work_struct *work)
+ {
++	struct ipa_pm_drop drop;
+ 	struct delayed_work *dwork;
+ 	struct ipa_pm_client *client;
+ 	unsigned long flags;
+@@ -493,16 +513,16 @@ static void delayed_deferred_deactivate_work_func(struct work_struct *work)
+ 			ipa3_ctx->ipa3_hw_mode == IPA_HW_MODE_EMULATION)
+ 			delay *= 5;
+ 
++		client->timer_seq++;
+ 		queue_delayed_work(ipa_pm_ctx->wq, &client->deactivate_work,
+ 			msecs_to_jiffies(delay));
+ 		client->state = IPA_PM_ACTIVATED_PENDING_DEACTIVATION;
+ 		goto bail;
+ 	case IPA_PM_ACTIVATED_PENDING_DEACTIVATION:
+-		ipa_pm_deactivate_locked(client);
++		ipa_pm_deactivate_locked(client, &drop);
+ 		IPA_PM_DBG_STATE(client->hdl, client->name, client->state);
+ 		spin_unlock_irqrestore(&client->state_lock, flags);
+-		if (!client->skip_clk_vote)
+-			IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
++		ipa_pm_finish_drop(&drop);
+ 		do_clk_scaling();
+ 		return;
+ 	default:
+@@ -977,6 +997,7 @@ static int ipa_pm_activate_helper(struct ipa_pm_client *client, bool sync)
+ 	IPA_ACTIVE_CLIENTS_PREP_SPECIAL(log_info, client->name);
+ 	if (!client->skip_clk_vote) {
+ 		if (sync) {
++			reinit_completion(&client->complete);
+ 			client->state = IPA_PM_ACTIVATE_IN_PROGRESS;
+ 			spin_unlock_irqrestore(&client->state_lock, flags);
+ 			IPA_ACTIVE_CLIENTS_INC_SPECIAL(client->name);
+@@ -992,6 +1013,8 @@ static int ipa_pm_activate_helper(struct ipa_pm_client *client, bool sync)
+ 		if (client->group == IPA_PM_GROUP_APPS)
+ 			__pm_stay_awake(client->wlock);
+ 		activate_client(client->hdl);
++		if (sync && !client->skip_clk_vote)
++			complete_all(&client->complete);
+ 		spin_unlock_irqrestore(&client->state_lock, flags);
+ 		if (sync)
+ 			do_clk_scaling();
+@@ -1099,6 +1122,7 @@ int ipa_pm_deferred_deactivate(u32 hdl)
+ 			delay *= 5;
+ 
+ 		client->state = IPA_PM_ACTIVATED_PENDING_DEACTIVATION;
++		client->timer_seq++;
+ 		queue_delayed_work(ipa_pm_ctx->wq, &client->deactivate_work,
+ 			msecs_to_jiffies(delay));
+ 		break;
+@@ -1133,6 +1157,7 @@ EXPORT_SYMBOL(ipa_pm_deferred_deactivate);
+  */
+ int ipa_pm_deactivate_all_deferred(void)
+ {
++	struct ipa_pm_drop drop;
+ 	int i;
+ 	bool run_algorithm = false;
+ 	struct ipa_pm_client *client;
+@@ -1169,12 +1194,11 @@ int ipa_pm_deactivate_all_deferred(void)
+ 			client->state ==
+ 				IPA_PM_ACTIVATED_PENDING_RESCHEDULE) {
+ 			run_algorithm = true;
+-			ipa_pm_deactivate_locked(client);
++			ipa_pm_deactivate_locked(client, &drop);
+ 			IPA_PM_DBG_STATE(client->hdl, client->name,
+ 				client->state);
+ 			spin_unlock_irqrestore(&client->state_lock, flags);
+-			if (!client->skip_clk_vote)
+-				IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
++			ipa_pm_finish_drop(&drop);
+ 		} else /* if activated or deactivated, we do nothing */
+ 			spin_unlock_irqrestore(&client->state_lock, flags);
+ 	}
+@@ -1194,8 +1218,9 @@ int ipa_pm_deactivate_all_deferred(void)
+  */
+ int ipa_pm_deactivate_sync(u32 hdl)
+ {
++	struct ipa_pm_drop drop;
+ 	struct ipa_pm_client *client;
+-	unsigned long flags;
++	unsigned long flags, seq;
+ 
+ 	if (ipa_pm_ctx == NULL) {
+ 		IPA_PM_ERR("PM_ctx is null\n");
+@@ -1208,35 +1233,33 @@ int ipa_pm_deactivate_sync(u32 hdl)
+ 	}
+ 	client = ipa_pm_ctx->clients[hdl];
+ 
+-	cancel_delayed_work_sync(&client->deactivate_work);
+-
+-	if (IPA_PM_STATE_IN_PROGRESS(client->state))
+-		wait_for_completion(&client->complete);
+-
++	/* Drain the timer before publication. A second cancellation after
++	 * unlock would also cancel a new owner's deferred release.
++	 */
+ 	spin_lock_irqsave(&client->state_lock, flags);
+-	IPA_PM_DBG_STATE(hdl, client->name, client->state);
+-
++	for (;;) {
++		seq = client->timer_seq;
++		spin_unlock_irqrestore(&client->state_lock, flags);
++		cancel_delayed_work_sync(&client->deactivate_work);
++		spin_lock_irqsave(&client->state_lock, flags);
++		if (IPA_PM_STATE_IN_PROGRESS(client->state)) {
++			spin_unlock_irqrestore(&client->state_lock, flags);
++			wait_for_completion(&client->complete);
++			spin_lock_irqsave(&client->state_lock, flags);
++			continue;
++		}
++		if (seq == client->timer_seq)
++			break;
++	}
+ 	if (client->state == IPA_PM_DEACTIVATED) {
+ 		spin_unlock_irqrestore(&client->state_lock, flags);
+ 		return 0;
+ 	}
+ 
+-	spin_unlock_irqrestore(&client->state_lock, flags);
+-
+-	/* else case (Deactivates all Activated cases)*/
+-	if (!client->skip_clk_vote) {
+-		IPA_ACTIVE_CLIENTS_DEC_SPECIAL(client->name);
+-		if (client->group == IPA_PM_GROUP_APPS)
+-			__pm_relax(client->wlock);
+-	}
+-
+-	spin_lock_irqsave(&client->state_lock, flags);
+-	client->state = IPA_PM_DEACTIVATED;
+-	deactivate_client(hdl);
++	ipa_pm_deactivate_locked(client, &drop);
+ 	IPA_PM_DBG_STATE(hdl, client->name, client->state);
+ 	spin_unlock_irqrestore(&client->state_lock, flags);
+-	/*Check any delayed work queue scheduled*/
+-	cancel_delayed_work_sync(&client->deactivate_work);
++	ipa_pm_finish_drop(&drop);
+ 	do_clk_scaling();
+ 
+ 	return 0;

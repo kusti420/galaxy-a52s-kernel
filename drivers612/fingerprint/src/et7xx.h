@@ -173,6 +173,7 @@ struct et7xx_data {
 	struct pinctrl_state *pins_poweron;
 	struct pinctrl_state *pins_poweroff;
 	bool ldo_enabled;
+	bool wake_pending; /* Sleep asserted while the rail vote is retained. */
 	struct spi_clk_setting *clk_setting;
 	struct boosting_config *boosting;
 	struct debug_logger *logger;

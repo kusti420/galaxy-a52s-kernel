@@ -1,0 +1,71 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index 05e681c8..4ced2d52 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -194,6 +194,7 @@ struct rmnet_ipa3_context {
+ 	u32 apps_to_ipa3_hdl;
+ 	u32 ipa3_to_apps_hdl;
+ 	struct mutex pipe_handle_guard;
++	bool pipes_closing;
+ 	struct mutex add_mux_channel_lock;
+ 	u32 pm_hdl;
+ 	u32 q6_pm_hdl;
+@@ -1584,7 +1585,7 @@ static int handle3_ingress_format(struct net_device *dev,
+ 		ipa3_rmnet_res.wan_rx_desc_size * IPA_FIFO_ELEMENT_SIZE;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++	if (rmnet_ipa3_ctx->pipes_closing) {
+ 		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 		return -ENODEV;
+ 	}
+@@ -1719,7 +1720,7 @@ static int handle3_egress_format(struct net_device *dev,
+ 	ipa_wan_ep_cfg->ext_ioctl_v2 = false;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++	if (rmnet_ipa3_ctx->pipes_closing) {
+ 		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 		return -ENODEV;
+ 	}
+@@ -1938,7 +1939,7 @@ static int ipa_setup_cons_pipes(struct net_device *dev, bool copy_to_user_needed
+ 	bool rmnet_config;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++	if (rmnet_ipa3_ctx->pipes_closing) {
+ 		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 		return -ENODEV;
+ 	}
+@@ -2325,7 +2326,7 @@ static int ipa_setup_prod_pipes(struct net_device *dev, bool copy_to_user_needed
+ 	bool rmnet_config;
+ 
+ 	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
+-	if (!atomic_read(&rmnet_ipa3_ctx->is_initialized)) {
++	if (rmnet_ipa3_ctx->pipes_closing) {
+ 		mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 		return -ENODEV;
+ 	}
+@@ -3853,6 +3854,12 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
+ 	 */
+ 	if (ipa3_rmnet_res.ipa_napi_enable)
+ 		napi_enable(&(rmnet_ipa3_ctx->wwan_priv->napi));
++	/* Registration exposes ioctl and cached open before is_initialized
++	 * publishes a complete probe. Only teardown closes admission.
++	 */
++	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	rmnet_ipa3_ctx->pipes_closing = false;
++	mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 	ret = register_netdev(dev);
+ 	if (ret) {
+ 		ipa3_wwan_napi_off();
+@@ -3976,6 +3983,9 @@ static int ipa3_wwan_remove(struct platform_device *pdev)
+ 	 * after this store. unregister_netdev may call stop with NAPI off.
+ 	 */
+ 	atomic_set(&rmnet_ipa3_ctx->is_initialized, 0);
++	mutex_lock(&rmnet_ipa3_ctx->pipe_handle_guard);
++	rmnet_ipa3_ctx->pipes_closing = true;
++	mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 	ipa_teardown_pipes();
+ 	/* Clean up netdev resources in BEFORE_SHUTDOWN for non remoteproc
+ 	 * targets. */

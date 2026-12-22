@@ -1,0 +1,115 @@
+--- a/hif/src/ipcie/if_ipci.c
++++ b/hif/src/ipcie/if_ipci.c
+@@ -1047,6 +1047,7 @@
+ 	struct hif_ipci_softc *ipci_scn = HIF_GET_IPCI_SOFTC(scn);
+ 	uint32_t start_time = 0, curr_time = 0;
+ 	uint32_t count = 0;
++	int ret;
+ 
+ 	if (pld_is_pci_ep_awake(scn->qdf_dev->dev) == -ENOTSUPP)
+ 		return 0;
+@@ -1078,10 +1079,12 @@
+ 		return 0;
+ 	}
+ 
+-	if (pld_prevent_l1(scn->qdf_dev->dev)) {
++	ret = pld_prevent_l1(scn->qdf_dev->dev);
++	if (ret) {
+ 		hif_err_rl("pld prevent l1 failed");
+ 		ipci_scn->prevent_l1_fail++;
+-		return 0;
++		/* ICNSS owns the legacy power slot during SSR. */
++		return ret == -EBUSY ? ret : 0;
+ 	}
+ 
+ 	count = 0;
+--- a/hal/wifi3.0/hal_srng.c
++++ b/hal/wifi3.0/hal_srng.c
+@@ -605,12 +605,13 @@
+  * hal_process_reg_write_q_elem() - process a regiter write queue element
+  * @hal: hal_soc pointer
+  * @q_elem: pointer to hal regiter write queue element
++ * @cancel: retire without accessing the restarting target
+  *
+- * Return: The value which was written to the address
++ * Return: Value written or zero if cancelled
+  */
+ static uint32_t
+ hal_process_reg_write_q_elem(struct hal_soc *hal,
+-			     struct hal_reg_write_q_elem *q_elem)
++			     struct hal_reg_write_q_elem *q_elem, bool cancel)
+ {
+ 	struct hal_srng *srng = q_elem->srng;
+ 	uint32_t write_val;
+@@ -619,6 +620,11 @@
+ 
+ 	srng->reg_write_in_progress = false;
+ 	srng->wstats.dequeues++;
++	if (cancel) {
++		q_elem->valid = 0;
++		SRNG_UNLOCK(&srng->lock);
++		return 0;
++	}
+ 
+ 	if (srng->ring_dir == HAL_SRNG_SRC_RING) {
+ 		q_elem->dequeue_val = srng->u.src_ring.hp;
+@@ -732,6 +738,8 @@
+ static void hal_reg_write_work(void *arg)
+ {
+ 	int32_t q_depth, write_val;
++	int ret;
++	bool cancel = false;
+ 	struct hal_soc *hal = arg;
+ 	struct hal_reg_write_q_elem *q_elem;
+ 	uint64_t delta_us;
+@@ -752,9 +760,15 @@
+ 	if (q_depth > hal->stats.wstats.max_q_depth)
+ 		hal->stats.wstats.max_q_depth =  q_depth;
+ 
+-	if (hif_prevent_link_low_power_states(hal->hif_handle)) {
++	ret = hif_prevent_link_low_power_states(hal->hif_handle);
++	if (ret) {
+ 		hal->stats.wstats.prevent_l1_fails++;
+-		return;
++#ifdef HIF_IPCI
++		/* Retire stale work under the ring lock without an EP vote. */
++		cancel = ret == -EBUSY;
++#endif
++		if (!cancel)
++			return;
+ 	}
+ 
+ 	while (true) {
+@@ -772,11 +786,13 @@
+ 		hal->stats.wstats.dequeues++;
+ 		qdf_atomic_dec(&hal->stats.wstats.q_depth);
+ 
+-		if (hal_reg_write_need_delay(q_elem))
++		if (!cancel && hal_reg_write_need_delay(q_elem))
+ 			hal_verbose_debug("Delay reg writer for srng 0x%x, addr 0x%pK",
+ 					  q_elem->srng->ring_id, q_elem->addr);
+ 
+-		write_val = hal_process_reg_write_q_elem(hal, q_elem);
++		write_val = hal_process_reg_write_q_elem(hal, q_elem, cancel);
++		if (cancel)
++			goto next_entry;
+ 		hal_verbose_debug("read_idx %u srng 0x%x, addr 0x%pK dequeue_val %u sched delay %llu us",
+ 				  hal->read_idx, ring_id, addr, write_val, delta_us);
+ 
+@@ -785,13 +801,15 @@
+ 					   q_elem->enqueue_time,
+ 					   q_elem->dequeue_time);
+ 
++next_entry:
+ 		num_processed++;
+ 		hal->read_idx = (hal->read_idx + 1) &
+ 					(HAL_REG_WRITE_QUEUE_LEN - 1);
+ 		q_elem = &hal->reg_write_queue[(hal->read_idx)];
+ 	}
+ 
+-	hif_allow_link_low_power_states(hal->hif_handle);
++	if (!cancel)
++		hif_allow_link_low_power_states(hal->hif_handle);
+ 	/*
+ 	 * Decrement active_work_cnt by the number of elements dequeued after
+ 	 * hif_allow_link_low_power_states.

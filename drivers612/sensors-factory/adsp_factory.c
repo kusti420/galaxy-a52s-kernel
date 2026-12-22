@@ -177,6 +177,10 @@ int adsp_factory_register(unsigned int type,
 	ret = sensors_register(&data->sensor_device[type], data,
 		data->sensor_attr[type], dev_name);
 
+	if (ret) {
+		data->sensor_device[type] = NULL;
+		return ret;
+	}
 	data->sysfs_created[type] = true;
 	pr_info("[FACTORY] %s - type:%u ptr:%pK\n",
 		__func__, type, data->sensor_device[type]);
@@ -199,20 +203,31 @@ int adsp_factory_unregister(unsigned int type)
 	return 0;
 }
 
+static bool request_raw_data(int sensor)
+{
+	unsigned int mask = 1U << sensor;
+	unsigned int *ready = &data->ready_flag[MSG_TYPE_GET_RAW_DATA];
+	int cnt;
+
+	if (adsp_unicast(NULL, 0, sensor, 0, MSG_TYPE_GET_RAW_DATA))
+		return false;
+
+	/* Check the response after the last permitted sleep as well. */
+	for (cnt = 0; ; cnt++) {
+		if (READ_ONCE(*ready) & mask) {
+			*ready &= ~mask;
+			return true;
+		}
+		if (cnt == TIMEOUT_CNT)
+			return false;
+		usleep_range(500, 550);
+	}
+}
+
 int get_prox_raw_data(int *raw_data, int *offset)
 {
-	uint8_t cnt = 0;
-
 	mutex_lock(&data->prox_factory_mutex);
-	adsp_unicast(NULL, 0, MSG_PROX, 0, MSG_TYPE_GET_RAW_DATA);
-
-	while (!(data->ready_flag[MSG_TYPE_GET_RAW_DATA] & 1 << MSG_PROX) &&
-		cnt++ < TIMEOUT_CNT)
-		usleep_range(500, 550);
-
-	data->ready_flag[MSG_TYPE_GET_RAW_DATA] &= ~(1 << MSG_PROX);
-
-	if (cnt >= TIMEOUT_CNT) {
+	if (!request_raw_data(MSG_PROX)) {
 		pr_err("[FACTORY] %s: Timeout!!!\n", __func__);
 		mutex_unlock(&data->prox_factory_mutex);
 		return -1;
@@ -227,17 +242,7 @@ int get_prox_raw_data(int *raw_data, int *offset)
 
 int get_accel_raw_data(int32_t *raw_data)
 {
-	uint8_t cnt = 0;
-
-	adsp_unicast(NULL, 0, MSG_ACCEL, 0, MSG_TYPE_GET_RAW_DATA);
-
-	while (!(data->ready_flag[MSG_TYPE_GET_RAW_DATA] & 1 << MSG_ACCEL) &&
-		cnt++ < TIMEOUT_CNT)
-		usleep_range(500, 550);
-
-	data->ready_flag[MSG_TYPE_GET_RAW_DATA] &= ~(1 << MSG_ACCEL);
-
-	if (cnt >= TIMEOUT_CNT) {
+	if (!request_raw_data(MSG_ACCEL)) {
 		pr_err("[FACTORY] %s: Timeout!!!\n", __func__);
 		return -1;
 	}
@@ -250,17 +255,7 @@ int get_accel_raw_data(int32_t *raw_data)
 #ifdef CONFIG_SEC_FACTORY
 int get_mag_raw_data(int32_t *raw_data)
 {
-	uint8_t cnt = 0;
-
-	adsp_unicast(NULL, 0, MSG_MAG, 0, MSG_TYPE_GET_RAW_DATA);
-
-	while (!(data->ready_flag[MSG_TYPE_GET_RAW_DATA] & 1 << MSG_MAG) &&
-		cnt++ < TIMEOUT_CNT)
-		usleep_range(500, 550);
-
-	data->ready_flag[MSG_TYPE_GET_RAW_DATA] &= ~(1 << MSG_MAG);
-
-	if (cnt >= TIMEOUT_CNT) {
+	if (!request_raw_data(MSG_MAG)) {
 		pr_err("[FACTORY] %s: Timeout!!!\n", __func__);
 		return -1;
 	}

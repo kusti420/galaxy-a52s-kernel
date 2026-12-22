@@ -1,0 +1,60 @@
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -10311,6 +10311,48 @@
+ 		return false;
+ }
+ 
++#if defined(CONFIG_PM) && (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++/**
++ * hdd_set_default_wowlan_config() - Set the default WoWLAN trigger
++ * @wiphy: registered wiphy
++ *
++ * Samsung's 5.4 driver does the same. Without a wowlan_config cfg80211
++ * (wiphy_suspend) disconnects at every system suspend. Set it only after a
++ * successful registration: wiphy_register() can fail through
++ * wiphy_unregister(), which frees the config without clearing the pointer.
++ * From here on cfg80211 owns it: set_wowlan replaces it and
++ * wiphy_unregister() frees it.
++ *
++ * Return: None
++ */
++static void hdd_set_default_wowlan_config(struct wiphy *wiphy)
++{
++	struct cfg80211_wowlan *config;
++
++	if (!wiphy->wowlan)
++		return;
++
++	config = kzalloc(sizeof(*config), GFP_KERNEL);
++	if (!config)
++		return;
++
++	config->magic_pkt = true;
++
++	wiphy_lock(wiphy);
++	if (!wiphy->wowlan_config) {
++		wiphy->wowlan_config = config;
++		config = NULL;
++	}
++	wiphy_unlock(wiphy);
++
++	kfree(config);
++}
++#else
++static inline void hdd_set_default_wowlan_config(struct wiphy *wiphy)
++{
++}
++#endif
++
+ static int hdd_wiphy_init(struct hdd_context *hdd_ctx)
+ {
+ 	struct wiphy *wiphy;
+@@ -10369,6 +10411,8 @@
+ 		hdd_err("wiphy registration failed");
+ 		return ret_val;
+ 	}
++
++	hdd_set_default_wowlan_config(wiphy);
+ 
+ 	/* Check the kernel version for upstream commit aced43ce780dc5 that
+ 	 * has support for processing user cell_base hints when wiphy is

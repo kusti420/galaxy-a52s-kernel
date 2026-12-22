@@ -4054,7 +4054,10 @@ ssize_t rear_flash_store(struct device *dev,
 #elif defined(CONFIG_LEDS_KTD2692)
 	ktd2692_store(buf);
 #elif defined(CONFIG_LEDS_SM5714)
-	sm5714_store(buf);
+	ssize_t ret = sm5714_store(buf);
+
+	if (ret < 0)
+		return ret;
 #elif IS_ENABLED(CONFIG_LEDS_S2MU106_FLASH)
 	s2mu106_store(dev,attr,buf,count);
 #elif IS_ENABLED(CONFIG_LEDS_QTI_FLASH)

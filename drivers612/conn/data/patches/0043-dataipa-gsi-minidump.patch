@@ -1,0 +1,40 @@
+diff --git a/drivers/platform/msm/gsi/gsi.c b/drivers/platform/msm/gsi/gsi.c
+index c8b18939..d8adaea1 100644
+--- a/drivers/platform/msm/gsi/gsi.c
++++ b/drivers/platform/msm/gsi/gsi.c
+@@ -5996,6 +5996,14 @@ static struct notifier_block qcom_va_md_gsi_notif_blk = {
+         .notifier_call = qcom_va_md_gsi_notif_handler,
+         .priority = INT_MAX,
+ };
++
++static void gsi_unregister_minidump(void *data)
++{
++	int ret = qcom_va_md_unregister("gsi_mini", data);
++
++	if (ret)
++		pr_err("gsi mini unregister failed = %d\n", ret);
++}
+ #endif
+ 
+ static int msm_gsi_probe(struct platform_device *pdev)
+@@ -6035,10 +6043,17 @@ static int msm_gsi_probe(struct platform_device *pdev)
+ #if IS_ENABLED(CONFIG_QCOM_VA_MINIDUMP)
+ 	result = qcom_va_md_register("gsi_mini", &qcom_va_md_gsi_notif_blk);
+ 
+-	if(result)
++	if (result) {
+ 		GSIERR("gsi mini qcom_va_md_register failed = %d\n", result);
+-	else
+-		GSIDBG("gsi mini qcom_va_md_register success\n");
++	} else {
++		/* Retire the callback before devres releases gsi_ctx. */
++		result = devm_add_action_or_reset(dev, gsi_unregister_minidump,
++						  &qcom_va_md_gsi_notif_blk);
++		if (result)
++			GSIERR("gsi mini cleanup setup failed = %d\n", result);
++		else
++			GSIDBG("gsi mini qcom_va_md_register success\n");
++	}
+ #endif
+ 
+ 	return 0;

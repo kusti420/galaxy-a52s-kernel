@@ -22,6 +22,7 @@ struct adc_list {
 	const char *name;
 	struct iio_channel *channel;
 	bool is_used;
+	bool has_value;
 	int prev_value;
 };
 static DEFINE_MUTEX(adclock);
@@ -74,6 +75,7 @@ int adc_read_type(struct device *dev, int channel, int batt_adc_type)
 
 	if (batt_adc_list[channel].is_used) {
 		do {
+			adc = -1;
 			switch (batt_adc_type) {
 			case SEC_BATTERY_ADC_RAW:
 				ret = iio_read_channel_raw(batt_adc_list[channel].channel, &adc);
@@ -84,17 +86,18 @@ int adc_read_type(struct device *dev, int channel, int batt_adc_type)
 				break;
 			}
 
-			retry_cnt--;
-		} while ((retry_cnt > 0) && (adc < 0));
-	} else {
-		ret = 0;
-	}
+			if (ret >= 0 && adc >= 0) {
+				batt_adc_list[channel].prev_value = adc;
+				batt_adc_list[channel].has_value = true;
+				break;
+			}
+		} while (--retry_cnt);
 
-	if (retry_cnt <= 0) {
-		pr_err("%s: Error in ADC\n", __func__);
-		adc = batt_adc_list[channel].prev_value;
-	} else {
-		batt_adc_list[channel].prev_value = adc;
+		if (!retry_cnt) {
+			pr_err("%s: Error in ADC\n", __func__);
+			adc = batt_adc_list[channel].has_value ?
+				batt_adc_list[channel].prev_value : -1;
+		}
 	}
 
 	pr_debug("%s: [%d] ADC (type:%s) = %d\n", __func__, channel,
@@ -118,6 +121,8 @@ int sec_bat_get_adc_data(struct device *dev, int adc_ch, int count, int batt_adc
 		mutex_lock(&adclock);
 		adc_data = adc_read_type(dev, adc_ch, batt_adc_type);
 		mutex_unlock(&adclock);
+		if (adc_data < 0)
+			return adc_data;
 
 		if (i != 0) {
 			if (adc_data > adc_max)
@@ -376,6 +381,7 @@ void adc_init(struct platform_device *pdev, struct sec_battery_info *battery)
 
 	for (i = 0; i < SEC_BAT_ADC_CHANNEL_NUM; i++) {
 		temp_adc = iio_channel_get(&pdev->dev, batt_adc_list[i].name);
+		batt_adc_list[i].has_value = false;
 		batt_adc_list[i].channel = temp_adc;
 		batt_adc_list[i].is_used = !IS_ERR_OR_NULL(temp_adc);
 		if (batt_adc_list[i].is_used)

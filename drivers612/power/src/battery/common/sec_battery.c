@@ -1729,6 +1729,19 @@ __visible_for_testing bool sec_bat_get_cable_type(struct sec_battery_info *batte
 }
 EXPORT_SYMBOL_KUNIT(sec_bat_get_cable_type);
 
+/*
+ * psy_do_property zeroes its result on error. Keep the last reading (or
+ * the existing boot default) until the gauge can supply a real sample.
+ */
+void sec_bat_update_capacity(struct sec_battery_info *battery)
+{
+	union power_supply_propval value = {0, };
+
+	if (psy_do_property(battery->pdata->fuelgauge_name, get,
+			POWER_SUPPLY_PROP_CAPACITY, value) >= 0)
+		battery->capacity = value.intval;
+}
+
 void sec_bat_set_charging_status(struct sec_battery_info *battery, int status)
 {
 	union power_supply_propval value = {0, };
@@ -1752,10 +1765,7 @@ void sec_bat_set_charging_status(struct sec_battery_info *battery, int status)
 			psy_do_property(battery->pdata->fuelgauge_name, set,
 				POWER_SUPPLY_PROP_CHARGE_FULL, value);
 
-			/* To get SOC value (NOT raw SOC), need to reset value */
-			value.intval = 0;
-			psy_do_property(battery->pdata->fuelgauge_name, get, POWER_SUPPLY_PROP_CAPACITY, value);
-			battery->capacity = value.intval;
+			sec_bat_update_capacity(battery);
 		}
 		battery->expired_time = battery->pdata->expired_time;
 		battery->prev_safety_time = 0;
@@ -2171,6 +2181,7 @@ static bool sec_bat_voltage_check(struct sec_battery_info *battery)
 			((battery->charging_mode != SEC_BATTERY_CHARGING_NONE &&
 			battery->charger_mode == SEC_BAT_CHG_MODE_CHARGING) ||
 			(battery->current_event & SEC_BAT_CURRENT_EVENT_HIGH_TEMP_SWELLING))) {
+		bool have_soc;
 		int voltage_now = battery->voltage_now;
 		int voltage_ref = battery->pdata->recharge_condition_vcell - 50;
 #if defined(CONFIG_ENABLE_FULL_BY_SOC)
@@ -2198,13 +2209,13 @@ static bool sec_bat_voltage_check(struct sec_battery_info *battery)
 #endif
 
 		value.intval = 0;
-		psy_do_property(battery->pdata->fuelgauge_name, get,
-			POWER_SUPPLY_PROP_CAPACITY, value);
+		have_soc = psy_do_property(battery->pdata->fuelgauge_name, get,
+			POWER_SUPPLY_PROP_CAPACITY, value) >= 0;
 
 		pr_info("%s: chg mode (%d), voltage_ref(%d), voltage_now(%d), soc_ref(%d), capacity(%d)\n",
 			__func__, battery->charging_mode, voltage_ref, voltage_now, soc_ref, value.intval);
 
-		if (value.intval < soc_ref && voltage_now < voltage_ref) {
+		if (have_soc && value.intval < soc_ref && voltage_now < voltage_ref) {
 			sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_CHARGING);
 			battery->is_recharging = false;
 			battery->charging_mode = SEC_BATTERY_CHARGING_1ST;
@@ -3371,14 +3382,14 @@ void sec_bat_get_battery_info(struct sec_battery_info *battery)
 	char str[1024] = {0, };
 
 	value.intval = SEC_BATTERY_VOLTAGE_MV;
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-		POWER_SUPPLY_PROP_VOLTAGE_NOW, value);
-	battery->voltage_now = value.intval;
+	if (psy_do_property(battery->pdata->fuelgauge_name, get,
+			POWER_SUPPLY_PROP_VOLTAGE_NOW, value) >= 0)
+		battery->voltage_now = value.intval;
 
 	value.intval = SEC_BATTERY_VOLTAGE_MV;
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-		POWER_SUPPLY_PROP_VOLTAGE_AVG, value);
-	battery->voltage_avg = value.intval;
+	if (psy_do_property(battery->pdata->fuelgauge_name, get,
+			POWER_SUPPLY_PROP_VOLTAGE_AVG, value) >= 0)
+		battery->voltage_avg = value.intval;
 
 	/* Do not call it to reduce time after cable_work, this function call FG full log */
 	if (!(battery->current_event & SEC_BAT_CURRENT_EVENT_SKIP_HEATING_CONTROL)) {
@@ -3453,14 +3464,14 @@ void sec_bat_get_battery_info(struct sec_battery_info *battery)
 #endif
 
 	value.intval = SEC_BATTERY_CURRENT_MA;
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-		POWER_SUPPLY_PROP_CURRENT_NOW, value);
-	battery->current_now = value.intval;
+	if (psy_do_property(battery->pdata->fuelgauge_name, get,
+			POWER_SUPPLY_PROP_CURRENT_NOW, value) >= 0)
+		battery->current_now = value.intval;
 
 	value.intval = SEC_BATTERY_CURRENT_MA;
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-		POWER_SUPPLY_PROP_CURRENT_AVG, value);
-	battery->current_avg = value.intval;
+	if (psy_do_property(battery->pdata->fuelgauge_name, get,
+			POWER_SUPPLY_PROP_CURRENT_AVG, value) >= 0)
+		battery->current_avg = value.intval;
 
 #if IS_ENABLED(CONFIG_FUELGAUGE_MAX77705)
 	value.intval = SEC_BATTERY_ISYS_AVG_MA;
@@ -3500,13 +3511,7 @@ void sec_bat_get_battery_info(struct sec_battery_info *battery)
 
 	sec_bat_get_temperature_info(battery);
 
-	/* To get SOC value (NOT raw SOC), need to reset value */
-	value.intval = 0;
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-			POWER_SUPPLY_PROP_CAPACITY, value);
-	/* if the battery status was full, and SOC wasn't 100% yet,
-		then ignore FG SOC, and report (previous SOC +1)% */
-	battery->capacity = value.intval;
+	sec_bat_update_capacity(battery);
 
 	/* voltage information */
 #if IS_ENABLED(CONFIG_DUAL_BATTERY)
@@ -4180,9 +4185,7 @@ static bool sb_check_skip_monitor(struct sec_battery_info *battery)
 			psy_do_property(battery->pdata->fuelgauge_name, get, POWER_SUPPLY_PROP_VOLTAGE_NOW, val);
 			battery->voltage_now = val.intval;
 
-			val.intval = 0;
-			psy_do_property(battery->pdata->fuelgauge_name, get, POWER_SUPPLY_PROP_CAPACITY, val);
-			battery->capacity = val.intval;
+			sec_bat_update_capacity(battery);
 
 			sec_bat_get_temperature_info(battery);
 			sec_bat_cisd_check(battery);
@@ -4902,6 +4905,13 @@ static void cw_check_pd_wire_type(struct sec_battery_info *battery)
 
 }
 
+static bool cw_no_charge_source(struct sec_battery_info *battery, int type)
+{
+	return is_nocharge_type(type) ||
+		((battery->pdata->cable_check_type & SEC_BATTERY_CABLE_CHECK_NOINCOMPATIBLECHARGE) &&
+		 type == SEC_BATTERY_CABLE_UNKNOWN);
+}
+
 static bool cw_check_skip_condition(struct sec_battery_info *battery, int current_cable_type)
 {
 	static bool first_run = true;
@@ -5278,6 +5288,7 @@ static void cw_usb_suspend(struct sec_battery_info *battery)
 	sec_vote_refresh(battery->chgen_vote);
 	battery->is_recharging = false;
 	battery->cable_type = SEC_BATTERY_CABLE_NONE;
+	sb_oneui_pass_through_cable_removed(battery);
 	battery->charging_mode = SEC_BATTERY_CHARGING_NONE;
 	sec_bat_set_health(battery, POWER_SUPPLY_HEALTH_GOOD);
 	battery->is_sysovlo = false;
@@ -5459,8 +5470,14 @@ __visible_for_testing void sec_bat_cable_work(struct work_struct *work)
 	cw_check_pd_wire_type(battery);
 
 	/* check cable work skip condition */
-	if (cw_check_skip_condition(battery, current_cable_type))
+	if (cw_check_skip_condition(battery, current_cable_type)) {
+		/* A notifier may already have published the cable type. */
+		if (cw_no_charge_source(battery, current_cable_type))
+			sb_oneui_pass_through_cable_removed(battery);
+		else
+			sb_oneui_pass_through_cable_connected();
 		goto end_of_cable_work;
+	}
 
 	/* to clear this value when cable type switched without detach */
 	prev_cable_type = battery->cable_type;
@@ -5476,9 +5493,7 @@ __visible_for_testing void sec_bat_cable_work(struct work_struct *work)
 	if (battery->pdata->check_cable_result_callback)
 		battery->pdata->check_cable_result_callback(battery->cable_type);
 
-	if (is_nocharge_type(battery->cable_type) ||
-		((battery->pdata->cable_check_type & SEC_BATTERY_CABLE_CHECK_NOINCOMPATIBLECHARGE) &&
-		battery->cable_type == SEC_BATTERY_CABLE_UNKNOWN)) {
+	if (cw_no_charge_source(battery, battery->cable_type)) {
 		pr_info("%s: prev_cable_type(%d)\n", __func__, prev_cable_type);
 		cw_nocharge_type(battery);
 	} else if (is_slate_mode(battery)) {
@@ -5490,22 +5505,26 @@ __visible_for_testing void sec_bat_cable_work(struct work_struct *work)
 		battery->prev_usb_conf = USB_CURRENT_NONE;
 		monitor_work_delay = 3000;
 		goto run_monitor_work;
-	} else if (!battery->is_recharging &&
-		(is_nocharge_type(prev_cable_type) || is_wireless_fake_type(prev_cable_type))) {
-		pr_info("%s: c: %d, ov: %d, at: %d, cm: %d, tz: %d\n", __func__,
-				battery->cable_type, battery->is_vbatovlo, battery->is_abnormal_temp,
-				battery->charger_mode, battery->thermal_zone);
-		clear_afc_evt =
-			is_afc_evt_clear(battery->cable_type, battery->wire_status, battery->wc_status, battery->sink_status.rp_currentlvl);
-		if (!clear_afc_evt)
-			sec_bat_check_afc_input_current(battery);
+	} else {
+		sb_oneui_pass_through_cable_connected();
 
-		cw_prev_cable_is_nocharge(battery);
+		if (!battery->is_recharging &&
+			(is_nocharge_type(prev_cable_type) || is_wireless_fake_type(prev_cable_type))) {
+			pr_info("%s: c: %d, ov: %d, at: %d, cm: %d, tz: %d\n", __func__,
+					battery->cable_type, battery->is_vbatovlo, battery->is_abnormal_temp,
+					battery->charger_mode, battery->thermal_zone);
+			clear_afc_evt =
+				is_afc_evt_clear(battery->cable_type, battery->wire_status, battery->wc_status, battery->sink_status.rp_currentlvl);
+			if (!clear_afc_evt)
+				sec_bat_check_afc_input_current(battery);
 
-		sec_vote_refresh(battery->iv_vote);
-	} else if (is_hv_wire_type(battery->cable_type) && (battery->current_event & SEC_BAT_CURRENT_EVENT_AFC)) {
-		clear_afc_evt =
-			is_afc_evt_clear(battery->cable_type, battery->wire_status, battery->wc_status, battery->sink_status.rp_currentlvl);
+			cw_prev_cable_is_nocharge(battery);
+
+			sec_vote_refresh(battery->iv_vote);
+		} else if (is_hv_wire_type(battery->cable_type) && (battery->current_event & SEC_BAT_CURRENT_EVENT_AFC)) {
+			clear_afc_evt =
+				is_afc_evt_clear(battery->cable_type, battery->wire_status, battery->wc_status, battery->sink_status.rp_currentlvl);
+		}
 	}
 
 #if defined(CONFIG_STEP_CHARGING)
@@ -6554,9 +6573,9 @@ static int sec_bat_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 #ifdef CONFIG_SEC_FACTORY
 		value.intval = SEC_BATTERY_VOLTAGE_MV;
-		psy_do_property(battery->pdata->fuelgauge_name, get,
-				POWER_SUPPLY_PROP_VOLTAGE_NOW, value);
-		battery->voltage_now = value.intval;
+		if (psy_do_property(battery->pdata->fuelgauge_name, get,
+				POWER_SUPPLY_PROP_VOLTAGE_NOW, value) >= 0)
+			battery->voltage_now = value.intval;
 		dev_err(battery->dev,
 			"%s: voltage now(%d)\n", __func__, battery->voltage_now);
 #endif
@@ -6566,9 +6585,9 @@ static int sec_bat_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_VOLTAGE_AVG:
 #ifdef CONFIG_SEC_FACTORY
 		value.intval = SEC_BATTERY_VOLTAGE_MV;
-		psy_do_property(battery->pdata->fuelgauge_name, get,
-				POWER_SUPPLY_PROP_VOLTAGE_AVG, value);
-		battery->voltage_avg = value.intval;
+		if (psy_do_property(battery->pdata->fuelgauge_name, get,
+				POWER_SUPPLY_PROP_VOLTAGE_AVG, value) >= 0)
+			battery->voltage_avg = value.intval;
 		dev_err(battery->dev,
 			"%s: voltage avg(%d)\n", __func__, battery->voltage_avg);
 #endif
@@ -8913,15 +8932,12 @@ static void sec_batt_dev_init_work(struct work_struct *work)
 
 	/* initialize battery voltage*/
 	value.intval = SEC_BATTERY_VOLTAGE_MV;
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-		POWER_SUPPLY_PROP_VOLTAGE_NOW, value);
-	battery->voltage_now = value.intval;
+	if (psy_do_property(battery->pdata->fuelgauge_name, get,
+			POWER_SUPPLY_PROP_VOLTAGE_NOW, value) >= 0)
+		battery->voltage_now = value.intval;
 
 	/* initialize battery level*/
-	value.intval = 0;
-	psy_do_property(battery->pdata->fuelgauge_name, get,
-		POWER_SUPPLY_PROP_CAPACITY, value);
-	battery->capacity = value.intval;
+	sec_bat_update_capacity(battery);
 
 	sec_bat_check_spsn_open(battery);
 

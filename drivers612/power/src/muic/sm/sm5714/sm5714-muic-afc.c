@@ -784,7 +784,7 @@ int sm5714_afc_ta_accept(struct sm5714_muic_data *muic_data)
 int sm5714_afc_multi_byte(struct sm5714_muic_data *muic_data)
 {
 	struct i2c_client *i2c = muic_data->i2c;
-	int multi_byte[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	u8 multi_byte[16];
 	int i = 0;
 	int ret = 0;
 	int voltage_find = 0;
@@ -793,7 +793,9 @@ int sm5714_afc_multi_byte(struct sm5714_muic_data *muic_data)
 	pr_info("[%s:%s] AFC_MULTI_BYTE\n", MUIC_DEV_NAME, __func__);
 
 	/* ENAFC set '0' */
-	sm5714_set_afc_ctrl_reg(muic_data, AFCCTRL_ENAFC, 0);
+	ret = sm5714_update_reg(i2c, SM5714_MUIC_REG_AFCCNTL, 0, BIT(AFCCTRL_ENAFC));
+	if (ret < 0)
+		return ret;
 
 	afc_rx_num = sm5714_i2c_read_byte(i2c, SM5714_MUIC_REG_AFC_RX_NUM);
 	pr_info("[%s:%s] afc_rx_num=%d\n", MUIC_DEV_NAME, __func__, afc_rx_num);
@@ -801,11 +803,12 @@ int sm5714_afc_multi_byte(struct sm5714_muic_data *muic_data)
 	/* read AFC_RXD1 ~ RXD15 */
 	voltage_find = 0;
 	for (i = 0 ; i < 16 ; i++) {
-		multi_byte[i] = sm5714_i2c_read_byte(i2c,
-				SM5714_MUIC_REG_AFC_RXD1 + i);
-		if (multi_byte[i] < 0) {
+		ret = sm5714_read_reg(i2c, SM5714_MUIC_REG_AFC_RXD1 + i,
+				      &multi_byte[i]);
+		if (ret < 0) {
 			pr_err("[%s:%s] err read AFC_RXD%d %d\n",
-				MUIC_DEV_NAME, __func__, i+1, multi_byte[i]);
+				MUIC_DEV_NAME, __func__, i + 1, ret);
+			return ret;
 		}
 		pr_info("[%s:%s] AFC_RXD%d [0x%02x]\n", MUIC_DEV_NAME, __func__,
 				i+1, multi_byte[i]);
@@ -823,15 +826,14 @@ int sm5714_afc_multi_byte(struct sm5714_muic_data *muic_data)
 
 	ret = sm5714_i2c_write_byte(i2c, SM5714_MUIC_REG_AFCTXD,
 			multi_byte[voltage_find]);
-	if (ret < 0)
+	if (ret < 0) {
 		pr_err("[%s:%s] err write AFC_TXD(%d)\n",
 				MUIC_DEV_NAME, __func__, ret);
+		return ret;
+	}
 
-	/* ENAFC set '1' */
-	sm5714_set_afc_ctrl_reg(muic_data, AFCCTRL_ENAFC, 1);
-	pr_info("[%s:%s] AFCCTRL_ENAFC 1\n", MUIC_DEV_NAME, __func__);
-
-	return 0;
+	return sm5714_update_reg(i2c, SM5714_MUIC_REG_AFCCNTL,
+				 BIT(AFCCTRL_ENAFC), BIT(AFCCTRL_ENAFC));
 }
 
 int sm5714_afc_error(struct sm5714_muic_data *muic_data)

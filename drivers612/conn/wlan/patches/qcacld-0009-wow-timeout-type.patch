@@ -1,0 +1,11 @@
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -852,7 +852,7 @@
+ 			hif_display_ctrl_traffic_pipes_state(hif_ctx);
+ 			hif_display_latest_desc_hist(hif_ctx);
+ 		}
+-		pmo_err("Failed to receive WoW Enable Ack from FW");
++		pmo_err("Failed to receive WoW Enable Ack from FW (suspend type %d)", type);
+ 		pmo_err("Credits:%d; Pending_Cmds: %d",
+ 			pmo_tgt_psoc_get_host_credits(psoc),
+ 			pmo_tgt_psoc_get_pending_cmnds(psoc));

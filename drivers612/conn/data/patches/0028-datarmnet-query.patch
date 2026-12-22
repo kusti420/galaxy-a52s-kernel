@@ -1,0 +1,137 @@
+diff --git a/core/dfc.h b/core/dfc.h
+index fc7605ea..41c1a604 100644
+--- a/core/dfc.h
++++ b/core/dfc.h
+@@ -267,6 +267,33 @@ TRACE_EVENT(dfc_tx_link_status_ind,
+ 		__entry->mid, __entry->bid)
+ );
+ 
++TRACE_EVENT(dfc_query,
++
++	TP_PROTO(u32 tx_id, u8 mux, int bearer, int result, bool response),
++
++	TP_ARGS(tx_id, mux, bearer, result, response),
++
++	TP_STRUCT__entry(
++		__field(u32, tx_id)
++		__field(u8, mux)
++		__field(int, bearer)
++		__field(int, result)
++		__field(bool, response)
++	),
++
++	TP_fast_assign(
++		__entry->tx_id = tx_id;
++		__entry->mux = mux;
++		__entry->bearer = bearer;
++		__entry->result = result;
++		__entry->response = response;
++	),
++
++	TP_printk("tx_id=%u mux=%u bearer=%d result=%d response=%d",
++		  __entry->tx_id, __entry->mux, __entry->bearer,
++		  __entry->result, __entry->response)
++);
++
+ TRACE_EVENT(dfc_qmap,
+ 
+ 	TP_PROTO(const void *data, size_t len, bool in, u8 chn),
+diff --git a/core/dfc_qmap.c b/core/dfc_qmap.c
+index 0c2ff86d..2ec3972a 100644
+--- a/core/dfc_qmap.c
++++ b/core/dfc_qmap.c
+@@ -195,16 +195,35 @@ done:
+ 	return QMAP_CMD_ACK;
+ }
+ 
++/* rmnet_qmap_cmd_handler already validated the common header. */
++static void dfc_trace_query_reply(struct sk_buff *skb, int result)
++{
++	struct qmap_cmd_hdr *hdr = (struct qmap_cmd_hdr *)skb->data;
++	struct qmap_dfc_query_resp *resp = (void *)skb->data;
++	int bearer = -1;
++
++	if (!trace_dfc_query_enabled())
++		return;
++
++	if (skb_headlen(skb) >= sizeof(*resp))
++		bearer = resp->bearer_id;
++
++	trace_dfc_query(ntohl(hdr->tx_id), hdr->mux_id, bearer, result, true);
++}
++
+ static int dfc_qmap_handle_query_resp(struct dfc_qmi_data *dfc,
+ 				      struct sk_buff *skb)
+ {
+ 	struct qmap_dfc_query_resp *cmd;
+ 
+-	if (skb->len < sizeof(struct qmap_dfc_query_resp))
++	if (skb->len < sizeof(struct qmap_dfc_query_resp)) {
++		dfc_trace_query_reply(skb, -EMSGSIZE);
+ 		return QMAP_CMD_DONE;
++	}
+ 
+ 	cmd = (struct qmap_dfc_query_resp *)skb->data;
+ 
++	dfc_trace_query_reply(skb, cmd->invalid ? -ENODATA : 0);
+ 	if (cmd->invalid)
+ 		return QMAP_CMD_DONE;
+ 
+@@ -294,8 +313,10 @@ int dfc_qmap_cmd_handler(struct sk_buff *skb)
+ 	cmd = (struct qmap_cmd_hdr *)skb->data;
+ 
+ 	if (cmd->cmd_name == QMAP_DFC_QUERY) {
+-		if (cmd->cmd_type != QMAP_CMD_ACK)
++		if (cmd->cmd_type != QMAP_CMD_ACK) {
++			dfc_trace_query_reply(skb, -EPROTO);
+ 			return rc;
++		}
+ 	} else if (cmd->cmd_type != QMAP_CMD_REQUEST) {
+ 		if (cmd->cmd_type == QMAP_CMD_ACK &&
+ 		    cmd->cmd_name == QMAP_DFC_CONFIG)
+@@ -304,8 +325,11 @@ int dfc_qmap_cmd_handler(struct sk_buff *skb)
+ 	}
+ 
+ 	dfc = rcu_dereference(qmap_dfc_data);
+-	if (!dfc || READ_ONCE(dfc->restart_state))
++	if (!dfc || READ_ONCE(dfc->restart_state)) {
++		if (cmd->cmd_name == QMAP_DFC_QUERY)
++			dfc_trace_query_reply(skb, -ESHUTDOWN);
+ 		return rc;
++	}
+ 
+ 	/* Re-send DFC config once if needed */
+ 	if (unlikely(!dfc_config_acked)) {
+@@ -370,10 +394,14 @@ static void dfc_qmap_send_query(u8 mux_id, u8 bearer_id)
+ 	struct sk_buff *skb;
+ 	struct qmap_dfc_query *dfc_query;
+ 	unsigned int len = sizeof(struct qmap_dfc_query);
++	u32 tx_id;
++	int rc;
+ 
+ 	skb = alloc_skb(len, GFP_ATOMIC);
+-	if (!skb)
++	if (!skb) {
++		trace_dfc_query(0, mux_id, bearer_id, -ENOMEM, false);
+ 		return;
++	}
+ 
+ 	skb->protocol = htons(ETH_P_MAP);
+ 	dfc_query = (struct qmap_dfc_query *)skb_put(skb, len);
+@@ -384,12 +412,14 @@ static void dfc_qmap_send_query(u8 mux_id, u8 bearer_id)
+ 	dfc_query->hdr.pkt_len = htons(len - QMAP_HDR_LEN);
+ 	dfc_query->hdr.cmd_name = QMAP_DFC_QUERY;
+ 	dfc_query->hdr.cmd_type = QMAP_CMD_REQUEST;
+-	dfc_query->hdr.tx_id = htonl(rmnet_qmap_next_txid());
++	tx_id = rmnet_qmap_next_txid();
++	dfc_query->hdr.tx_id = htonl(tx_id);
+ 
+ 	dfc_query->cmd_ver = QMAP_DFC_VER;
+ 	dfc_query->bearer_id = bearer_id;
+ 
+-	rmnet_qmap_send(skb, RMNET_CH_CTL, false);
++	rc = rmnet_qmap_send(skb, RMNET_CH_CTL, false);
++	trace_dfc_query(tx_id, mux_id, bearer_id, rc, false);
+ }
+ 
+ static void dfc_qmap_send_end_marker_cnf(struct qos_info *qos,

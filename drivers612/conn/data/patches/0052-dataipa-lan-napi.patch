@@ -1,0 +1,37 @@
+diff --git a/drivers/platform/msm/ipa/ipa_v3/ipa.c b/drivers/platform/msm/ipa/ipa_v3/ipa.c
+index 8ba4fe7a..3471a69c 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/ipa.c
+@@ -8791,6 +8791,9 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
+ 		result = ipa3_uc_register_ready_cb(&xr_uc_loaded_cb);
+ 		if (result) {
+ 			IPAERR("Failed to register uc ready cb\n");
++			mutex_lock(&ipa3_ctx->lock);
++			ipa3_ctx->ipa_initialization_complete = false;
++			mutex_unlock(&ipa3_ctx->lock);
+ 			goto fail_teth_bridge_driver_init;
+ 		}
+ 	}
+@@ -8811,8 +8814,10 @@ static int ipa3_post_init(const struct ipa3_plat_drv_res *resource_p,
+ 
+ fail_teth_bridge_driver_init:
+ 	ipa3_teardown_apps_pipes();
+-fail_alloc_gsi_channel:
+ fail_setup_apps_pipes:
++	/* GSI allocation failure precedes the LAN NAPI enable. */
++	ipa3_disable_napi_lan_rx();
++fail_alloc_gsi_channel:
+ 	gsi_deregister_device(ipa3_ctx->gsi_dev_hdl, false);
+ fail_register_device:
+ 	ipa3_destroy_flt_tbl_idrs();
+@@ -12918,6 +12923,10 @@ EXPORT_SYMBOL(ipa_get_lan_rx_napi);
+ static void ipa3_deepsleep_suspend(void)
+ {
+ 	IPADBG("Entry\n");
++	/* A failed setup has already unwound its pipes and LAN NAPI. */
++	if (!ipa3_ctx->ipa_initialization_complete)
++		return;
++
+ 	if (ipa3_ctx->deepsleep) {
+ 		IPAERR("Already in deepsleep mode\n");
+ 		return;

@@ -1,0 +1,21 @@
+a52sxq: let the caller release the WWAN pipe guard on ordering errors
+
+ipa_setup_cons_pipes owns the guard and releases it on -EFAULT. Keep the helper lock-neutral whether the coalescing endpoint is unavailable or not ready.
+
+diff --git a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+index ad213917..70992f66 100644
+--- a/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
++++ b/drivers/platform/msm/ipa/ipa_v3/rmnet_ipa.c
+@@ -1847,12 +1847,10 @@ static int ipa3_setup_apps_wan_cons_pipes(
+ 		if (dev->features & NETIF_F_GRO_HW) {
+ 			if (coal_ep_idx == IPA_EP_NOT_ALLOCATED) {
+ 				IPAWANERR("Trying to setup def WAN before coals");
+-				mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 				return -EFAULT;
+ 			}
+ 			else if (!ipa3_ctx->ep[coal_ep_idx].valid) {
+ 				IPAWANERR("Trying to setup def WAN before coals.");
+-				mutex_unlock(&rmnet_ipa3_ctx->pipe_handle_guard);
+ 				return -EFAULT;
+ 			}
+ 		}

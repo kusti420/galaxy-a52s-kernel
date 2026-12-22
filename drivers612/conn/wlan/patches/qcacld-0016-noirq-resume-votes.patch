@@ -1,0 +1,10 @@
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -1483,6 +1483,7 @@
+ 		pmo_debug("Host wakeup received");
+ 		pmo_tgt_update_target_suspend_flag(psoc, false);
+ 		pmo_tgt_update_target_suspend_acked_flag(psoc, false);
++		hif_allow_ep_vote_access(pmo_core_psoc_get_hif_handle(psoc));
+ 	}
+ out:
+ 	pmo_exit();

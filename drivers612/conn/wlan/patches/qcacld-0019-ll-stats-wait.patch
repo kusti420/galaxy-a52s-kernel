@@ -1,0 +1,114 @@
+--- a/core/hdd/src/wlan_hdd_stats.c
++++ b/core/hdd/src/wlan_hdd_stats.c
+@@ -1914,12 +1914,11 @@
+ static QDF_STATUS
+ wlan_hdd_set_ll_stats_request_pending(struct hdd_adapter *adapter)
+ {
+-	if (qdf_atomic_read(&adapter->hdd_stats.is_ll_stats_req_pending)) {
++	if (atomic_cmpxchg(&adapter->hdd_stats.is_ll_stats_req_pending, 0, 1)) {
+ 		hdd_nofl_debug("Previous ll_stats request is in progress");
+ 		return QDF_STATUS_E_ALREADY;
+ 	}
+ 
+-	qdf_atomic_set(&adapter->hdd_stats.is_ll_stats_req_pending, 1);
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
+@@ -2065,6 +2064,8 @@
+ 				      tSirLLStatsGetReq *req)
+ {
+ 	int ret = 0;
++	bool recover = false;
++	bool station_pending;
+ 	struct hdd_ll_stats_priv *priv;
+ 	struct hdd_ll_stats *stats = NULL;
+ 	struct osif_request *request;
+@@ -2085,7 +2086,8 @@
+ 		return qdf_status_to_os_return(status);
+ 
+ 	status = wlan_hdd_set_station_stats_request_pending(adapter);
+-	if (QDF_IS_STATUS_ERROR(status))
++	station_pending = QDF_IS_STATUS_SUCCESS(status);
++	if (!station_pending)
+ 		hdd_nofl_debug("Requesting LL_STATS only");
+ 
+ 	/*
+@@ -2105,9 +2107,8 @@
+ 	request = osif_request_alloc(&params);
+ 	if (!request) {
+ 		hdd_err("Request Allocation Failure");
+-		wlan_hdd_reset_station_stats_request_pending(hdd_ctx->psoc,
+-							     adapter);
+-		return -ENOMEM;
++		ret = -ENOMEM;
++		goto exit;
+ 	}
+ 
+ 	cookie = osif_request_cookie(request);
+@@ -2128,14 +2129,25 @@
+ 	}
+ 	ret = osif_request_wait_for_response(request);
+ 	if (ret) {
+-		adapter->ll_stats_failure_count++;
+-		hdd_err("Target response timed out request id %d request bitmap 0x%x ll_stats failure count %d",
+-			priv->request_id, priv->request_bitmap,
+-			adapter->ll_stats_failure_count);
++		if (ret == -ETIMEDOUT) {
++			adapter->ll_stats_failure_count++;
++			hdd_err("Target response timed out request id %d request bitmap 0x%x ll_stats failure count %d",
++				priv->request_id, priv->request_bitmap,
++				adapter->ll_stats_failure_count);
++			if (adapter->ll_stats_failure_count >=
++			    HDD_MAX_ALLOWED_LL_STATS_FAILURE) {
++				adapter->ll_stats_failure_count = 0;
++				recover = true;
++			}
++		} else {
++			hdd_err("LL stats wait failed id %d status %d",
++				priv->request_id, ret);
++		}
+ 		qdf_spin_lock(&priv->ll_stats_lock);
+ 		priv->request_bitmap = 0;
+ 		qdf_spin_unlock(&priv->ll_stats_lock);
+ 		sme_radio_tx_mem_free();
++		/* Preserve the vendor error ABI and partial-radio cleanup. */
+ 		ret = -ETIMEDOUT;
+ 	} else {
+ 		hdd_update_station_stats_cached_timestamp(adapter);
+@@ -2157,16 +2169,16 @@
+ 	}
+ 	qdf_list_destroy(&priv->ll_stats_q);
+ exit:
++	if (station_pending)
++		wlan_hdd_reset_station_stats_request_pending(hdd_ctx->psoc,
++							     adapter);
++	if (request)
++		osif_request_put(request);
+ 	qdf_atomic_set(&adapter->hdd_stats.is_ll_stats_req_pending, 0);
+-	wlan_hdd_reset_station_stats_request_pending(hdd_ctx->psoc, adapter);
+ 	hdd_exit();
+-	osif_request_put(request);
+-
+-	if (adapter->ll_stats_failure_count >=
+-					HDD_MAX_ALLOWED_LL_STATS_FAILURE) {
++
++	if (recover)
+ 		cds_trigger_recovery(QDF_STATS_REQ_TIMEDOUT);
+-		adapter->ll_stats_failure_count = 0;
+-	}
+ 
+ 	return ret;
+ }
+--- a/core/hdd/src/wlan_hdd_oemdata.c
++++ b/core/hdd/src/wlan_hdd_oemdata.c
+@@ -1341,7 +1341,9 @@
+ 		}
+ 		ret = osif_request_wait_for_response(request);
+ 		if (ret) {
+-			hdd_err("Timedout while retrieving oem get data");
++			hdd_err("OEM data wait failed status %d len %u vdev %u",
++				ret, (unsigned int)oem_data.data_len,
++				(unsigned int)oem_data.vdev_id);
+ 			goto err;
+ 		}
+ 

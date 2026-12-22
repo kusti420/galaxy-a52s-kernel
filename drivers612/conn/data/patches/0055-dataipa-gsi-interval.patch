@@ -1,0 +1,117 @@
+diff --git a/drivers/platform/msm/gsi/gsi.c b/drivers/platform/msm/gsi/gsi.c
+index d8adaea1..89cab1a0 100644
+--- a/drivers/platform/msm/gsi/gsi.c
++++ b/drivers/platform/msm/gsi/gsi.c
+@@ -3053,7 +3053,6 @@ int gsi_alloc_channel(struct gsi_chan_props *props, unsigned long dev_hdl,
+ 	ctx->user_data = user_data;
+ 	*chan_hdl = props->ch_id;
+ 	ctx->allocated = true;
+-	ctx->stats.dp.last_timestamp = jiffies_to_msecs(jiffies);
+ 	atomic_inc(&gsi_ctx->num_chan);
+ 
+ 	if (props->prot == GSI_CHAN_PROT_GCI) {
+@@ -3971,11 +3970,12 @@ EXPORT_SYMBOL(gsi_dealloc_channel);
+ 
+ void gsi_update_ch_dp_stats(struct gsi_chan_ctx *ctx, uint16_t used)
+ {
+-	unsigned long now = jiffies_to_msecs(jiffies);
++	unsigned long now = jiffies;
+ 	unsigned long elapsed;
+ 
+ 	if (used == 0) {
+-		elapsed = now - ctx->stats.dp.last_timestamp;
++		/* Convert the interval, never a wrapping 32-bit ms stamp. */
++		elapsed = jiffies64_to_msecs(now - ctx->stats.dp.last_jiffies);
+ 		if (ctx->stats.dp.empty_time < elapsed)
+ 			ctx->stats.dp.empty_time = elapsed;
+ 	}
+@@ -3986,7 +3986,7 @@ void gsi_update_ch_dp_stats(struct gsi_chan_ctx *ctx, uint16_t used)
+ 		++ctx->stats.dp.ch_below_hi;
+ 	else
+ 		++ctx->stats.dp.ch_above_hi;
+-	ctx->stats.dp.last_timestamp = now;
++	ctx->stats.dp.last_jiffies = now;
+ }
+ 
+ static void __gsi_query_channel_free_re(struct gsi_chan_ctx *ctx,
+diff --git a/drivers/platform/msm/gsi/gsi.h b/drivers/platform/msm/gsi/gsi.h
+index d802fe79..32bad724 100644
+--- a/drivers/platform/msm/gsi/gsi.h
++++ b/drivers/platform/msm/gsi/gsi.h
+@@ -1412,7 +1412,7 @@ struct gsi_chan_dp_stats {
+ 	unsigned long ch_below_hi;
+ 	unsigned long ch_above_hi;
+ 	unsigned long empty_time;
+-	unsigned long last_timestamp;
++	unsigned long last_jiffies;
+ };
+ 
+ struct gsi_chan_stats {
+diff --git a/drivers/platform/msm/gsi/gsi_dbg.c b/drivers/platform/msm/gsi/gsi_dbg.c
+index bc277c70..dbc1497b 100644
+--- a/drivers/platform/msm/gsi/gsi_dbg.c
++++ b/drivers/platform/msm/gsi/gsi_dbg.c
+@@ -7,6 +7,8 @@
+ #include <linux/completion.h>
+ #include <linux/debugfs.h>
+ #include <linux/dma-mapping.h>
++#include <linux/jiffies.h>
++#include <linux/mutex.h>
+ #include <linux/random.h>
+ #include <linux/uaccess.h>
+ #include <linux/msm_gsi.h>
+@@ -22,6 +24,8 @@
+ #define PRT_STAT(fmt, args...) \
+ 		pr_err(fmt, ## args)
+ 
++/* Serialize observation boundaries with the polling worker. */
++static DEFINE_MUTEX(dp_sample_lock);
+ static struct dentry *dent;
+ static char dbg_buff[GSI_MAX_MSG_LEN];
+ static void *gsi_ipc_logbuf_low;
+@@ -364,11 +368,16 @@ static ssize_t gsi_enable_dp_stats(struct file *file,
+ 		goto error;
+ 	}
+ 
++	mutex_lock(&dp_sample_lock);
+ 	if (gsi_ctx->chan[ch_id].enable_dp_stats == enable) {
++		mutex_unlock(&dp_sample_lock);
+ 		TERR("ch_%d: already enabled/disabled\n", ch_id);
+ 		return -EINVAL;
+ 	}
++	if (enable)
++		gsi_ctx->chan[ch_id].stats.dp.last_jiffies = jiffies;
+ 	gsi_ctx->chan[ch_id].enable_dp_stats = enable;
++	mutex_unlock(&dp_sample_lock);
+ 
+ 	if (enable)
+ 		gsi_ctx->num_ch_dp_stats++;
+@@ -509,11 +518,13 @@ static void gsi_wq_update_dp_stats(struct work_struct *work)
+ {
+ 	int ch_id;
+ 
++	mutex_lock(&dp_sample_lock);
+ 	for (ch_id = 0; ch_id < gsi_ctx->max_ch; ch_id++) {
+ 		if (gsi_ctx->chan[ch_id].allocated &&
+ 		    gsi_ctx->chan[ch_id].enable_dp_stats)
+ 			gsi_dbg_update_ch_dp_stats(&gsi_ctx->chan[ch_id]);
+ 	}
++	mutex_unlock(&dp_sample_lock);
+ 
+ 	queue_delayed_work(gsi_ctx->dp_stat_wq, &gsi_update_dp_stats_work,
+ 		msecs_to_jiffies(10));
+@@ -541,9 +552,13 @@ static ssize_t gsi_rst_stats(struct file *file,
+ 		max = ch_id + 1;
+ 	}
+ 
+-	for (ch_id = min; ch_id < max; ch_id++)
++	mutex_lock(&dp_sample_lock);
++	for (ch_id = min; ch_id < max; ch_id++) {
+ 		memset(&gsi_ctx->chan[ch_id].stats, 0,
+ 			sizeof(gsi_ctx->chan[ch_id].stats));
++		gsi_ctx->chan[ch_id].stats.dp.last_jiffies = jiffies;
++	}
++	mutex_unlock(&dp_sample_lock);
+ 
+ 	return count;
+ error:

@@ -1,0 +1,41 @@
+--- a/umac/regulatory/dispatcher/inc/wlan_reg_ucfg_api.h
++++ b/umac/regulatory/dispatcher/inc/wlan_reg_ucfg_api.h
+@@ -99,9 +99,9 @@
+  * ucfg_reg_restore_cached_channels() - Restore disabled cached channels
+  * @pdev: The physical dev to cache the channels for
+  *
+- * Return: Void
+- */
+-void ucfg_reg_restore_cached_channels(struct wlan_objmgr_pdev *pdev);
++ * Return: Status of channel restoration
++ */
++QDF_STATUS ucfg_reg_restore_cached_channels(struct wlan_objmgr_pdev *pdev);
+ #else
+ static inline
+ void ucfg_reg_disable_cached_channels(struct wlan_objmgr_pdev *pdev)
+@@ -109,8 +109,9 @@
+ }
+ 
+ static inline
+-void ucfg_reg_restore_cached_channels(struct wlan_objmgr_pdev *pdev)
++QDF_STATUS ucfg_reg_restore_cached_channels(struct wlan_objmgr_pdev *pdev)
+ {
++	return QDF_STATUS_SUCCESS;
+ }
+ #endif
+ 
+--- a/umac/regulatory/dispatcher/src/wlan_reg_ucfg_api.c
++++ b/umac/regulatory/dispatcher/src/wlan_reg_ucfg_api.c
+@@ -354,9 +354,9 @@
+ }
+ #endif /* CONFIG_CHAN_FREQ_API */
+ 
+-void ucfg_reg_restore_cached_channels(struct wlan_objmgr_pdev *pdev)
+-{
+-	reg_restore_cached_channels(pdev);
++QDF_STATUS ucfg_reg_restore_cached_channels(struct wlan_objmgr_pdev *pdev)
++{
++	return reg_restore_cached_channels(pdev);
+ }
+ 
+ void ucfg_reg_disable_cached_channels(struct wlan_objmgr_pdev *pdev)
