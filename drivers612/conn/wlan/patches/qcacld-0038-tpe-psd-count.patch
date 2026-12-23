@@ -1,0 +1,19 @@
+qcacld: limit the TPE PSD power count to the size of the element
+
+The count field of a Transmit Power Envelope is 3 bits. Values 5 to 7 are
+reserved but were turned into 16 to 64 power levels, while the element holds 8
+and the vdev table 16. Same limit as the 5.4 driver change 6b75511c7. The
+non-PSD branch already has its limit.
+
+diff --git a/core/mac/src/pe/lim/lim_process_sme_req_messages.c b/core/mac/src/pe/lim/lim_process_sme_req_messages.c
+--- a/core/mac/src/pe/lim/lim_process_sme_req_messages.c
++++ b/core/mac/src/pe/lim/lim_process_sme_req_messages.c
+@@ -5223,6 +5223,8 @@
+ 		vdev_mlme->reg_tpc_obj.is_psd_power = true;
+ 		num_octets =
+ 			lim_get_num_tpe_octets(single_tpe.max_tx_pwr_count);
++		if (num_octets > QDF_ARRAY_SIZE(single_tpe.tx_power))
++			num_octets = QDF_ARRAY_SIZE(single_tpe.tx_power);
+ 		vdev_mlme->reg_tpc_obj.num_pwr_levels = num_octets;
+ 
+ 		ch_params.ch_width = session->ch_width;

@@ -1,0 +1,365 @@
+wlan: print one report per stall of overdue Tx descriptors
+
+The 60 s check in the suspend path prints one rate-limited line per scan,
+which in practice shows only the lowest overdue id. Add one compact report
+when overdue descriptors first appear, and again each time their number has
+doubled (counts, oldest and newest, per vdev, peers' time since last Tx
+completion, ring head/tail from host memory), and one line when they are gone
+or the driver is torn down. Print only.
+
+diff --git a/dp/wifi3.0/dp_main.c b/dp/wifi3.0/dp_main.c
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -5653,6 +5653,30 @@ static void dp_soc_print_inactive_objects(struct dp_soc *soc)
+ 	QDF_BUG(0);
+ }
+ 
++#ifdef DP_TX_TRACKING
++/**
++ * dp_tx_stall_end() - print the end of a reported Tx stall, if one is open
++ * @soc: DP SOC context
++ * @why: how the end was noticed
++ */
++static void dp_tx_stall_end(struct dp_soc *soc, const char *why)
++{
++	if (!soc->tx_stall_max)
++		return;
++
++	dp_err("tx stall end (%s): seen_ms=%u max_overdue=%u", why,
++	       (uint32_t)qdf_system_ticks_to_msecs(qdf_system_ticks() -
++						   soc->tx_stall_start),
++	       soc->tx_stall_max);
++	soc->tx_stall_max = 0;
++	soc->tx_stall_reported = 0;
++}
++#else
++static inline void dp_tx_stall_end(struct dp_soc *soc, const char *why)
++{
++}
++#endif
++
+ /**
+  * dp_soc_deinit() - Deinitialize txrx SOC
+  * @txrx_soc: Opaque DP SOC handle
+@@ -5666,6 +5690,8 @@ static void dp_soc_deinit(void *txrx_soc)
+ 
+ 	qdf_atomic_set(&soc->cmn_init_done, 0);
+ 
++	dp_tx_stall_end(soc, "driver teardown");
++
+ 	soc->arch_ops.txrx_soc_deinit(soc);
+ 
+ 	/* free peer tables & AST tables allocated during peer_map_attach */
+@@ -12232,6 +12258,237 @@ static bool dp_tx_comp_delay_check(uint64_t timestamp)
+ 	return false;
+ }
+ 
++#define DP_TX_STALL_MAX_IDS 4
++
++struct dp_tx_stall_desc {
++	uint32_t id;
++	uint32_t age_ms;
++	uint32_t prio;
++	int ring;
++	uint16_t len;
++	uint16_t flags;
++	uint8_t pool;
++	uint8_t vdev_id;
++};
++
++struct dp_tx_stall_scan {
++	uint32_t overdue;
++	uint32_t in_use;
++	uint32_t freed_no_vdev;
++	struct dp_tx_stall_desc oldest;
++	struct dp_tx_stall_desc newest;
++	uint8_t num_vdevs;
++	uint8_t vdev_id[DP_TX_STALL_MAX_IDS];
++	uint32_t vdev_overdue[DP_TX_STALL_MAX_IDS];
++	uint32_t other_overdue;
++};
++
++struct dp_tx_stall_peers {
++	uint8_t num;
++	uint8_t vdev_id[DP_TX_STALL_MAX_IDS];
++	uint16_t peer_id[DP_TX_STALL_MAX_IDS];
++	int comp_ms[DP_TX_STALL_MAX_IDS];
++};
++
++/* Same two clocks as dp_tx_comp_delay_check() */
++static uint32_t dp_tx_stall_age_ms(uint64_t timestamp)
++{
++	if (dp_tx_pkt_tracepoints_enabled())
++		return qdf_ktime_to_ms(qdf_ktime_real_get()) - timestamp;
++
++	return qdf_system_ticks_to_msecs(qdf_system_ticks() - timestamp);
++}
++
++/*
++ * Copy one overdue descriptor. No lock protects a descriptor in flight (the
++ * scan holds none either), so take the values and then drop them if the
++ * descriptor was completed meanwhile. The nbuf is only read, never kept.
++ */
++static void dp_tx_stall_add(struct dp_soc *soc, struct dp_tx_desc_s *tx_desc,
++			    uint8_t pool, struct dp_tx_stall_scan *scan)
++{
++	struct dp_tx_stall_desc d = {0};
++	uint64_t timestamp = tx_desc->timestamp;
++	qdf_nbuf_t nbuf = tx_desc->nbuf;
++	struct dp_vdev *vdev;
++	uint8_t i;
++
++	d.id = tx_desc->id;
++	d.pool = pool;
++	d.vdev_id = tx_desc->vdev_id;
++	d.len = tx_desc->length;
++	d.flags = tx_desc->flags;
++	d.ring = -1;
++
++	if (nbuf) {
++		d.prio = qdf_nbuf_get_priority(nbuf);
++#ifndef QCA_OL_TX_MULTIQ_SUPPORT
++		vdev = dp_vdev_get_ref_by_id(soc, d.vdev_id, DP_MOD_ID_CDP);
++		if (vdev) {
++			struct dp_tx_queue queue = {0};
++
++			dp_tx_get_queue(vdev, nbuf, &queue);
++			d.ring = queue.ring_id;
++			dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
++		}
++#endif
++	}
++
++	qdf_mb();
++	if (!timestamp || tx_desc->magic != DP_TX_MAGIC_PATTERN_INUSE ||
++	    tx_desc->timestamp != timestamp)
++		return;
++
++	d.age_ms = dp_tx_stall_age_ms(timestamp);
++	if (!scan->overdue || d.age_ms > scan->oldest.age_ms)
++		scan->oldest = d;
++	if (!scan->overdue || d.age_ms < scan->newest.age_ms)
++		scan->newest = d;
++	scan->overdue++;
++
++	for (i = 0; i < scan->num_vdevs; i++)
++		if (scan->vdev_id[i] == d.vdev_id)
++			break;
++	if (i == DP_TX_STALL_MAX_IDS) {
++		scan->other_overdue++;
++		return;
++	}
++	if (i == scan->num_vdevs) {
++		scan->vdev_id[i] = d.vdev_id;
++		scan->num_vdevs++;
++	}
++	scan->vdev_overdue[i]++;
++}
++
++static void dp_tx_stall_peer(struct dp_soc *soc, struct dp_peer *peer,
++			     void *arg)
++{
++	struct dp_tx_stall_peers *p = arg;
++	unsigned long ts = peer->stats.tx.last_tx_ts;
++
++	if (p->num >= DP_TX_STALL_MAX_IDS)
++		return;
++
++	p->vdev_id[p->num] = peer->vdev->vdev_id;
++	p->peer_id[p->num] = peer->peer_id;
++	p->comp_ms[p->num] = ts ?
++		(int)qdf_system_ticks_to_msecs(qdf_system_ticks() - ts) : -1;
++	p->num++;
++}
++
++static void dp_tx_stall_vdev_peers(struct dp_soc *soc, uint8_t vdev_id,
++				   struct dp_tx_stall_peers *p)
++{
++	struct dp_vdev *vdev;
++
++	vdev = dp_vdev_get_ref_by_id(soc, vdev_id, DP_MOD_ID_CDP);
++	if (!vdev)
++		return;
++
++	dp_vdev_iterate_peer(vdev, dp_tx_stall_peer, p, DP_MOD_ID_CDP);
++	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
++}
++
++static void dp_tx_stall_print_desc(const char *which,
++				   const struct dp_tx_stall_desc *d)
++{
++	dp_err("tx stall %s: id=%u pool=%u vdev=%u prio=%u tcl=%d len=%u flags=0x%x age_ms=%u",
++	       which, d->id, d->pool, d->vdev_id, d->prio, d->ring, d->len,
++	       d->flags, d->age_ms);
++}
++
++/*
++ * Only host memory is read: hal_get_sw_hptp() returns the driver's own
++ * pointer and the copy the hardware writes to DDR, never a register.
++ */
++static void dp_tx_stall_print_rings(struct dp_soc *soc)
++{
++	char buf[256];
++	uint32_t tp, hp;
++	int len = 0;
++	uint8_t i;
++
++	buf[0] = '\0';
++	for (i = 0; i < soc->num_tcl_data_rings; i++) {
++		if (!soc->tcl_data_ring[i].hal_srng)
++			continue;
++		hal_get_sw_hptp(soc->hal_soc, soc->tcl_data_ring[i].hal_srng,
++				&tp, &hp);
++		len += scnprintf(buf + len, sizeof(buf) - len,
++				     " tcl%u=%u/%u", i, hp, tp);
++	}
++	for (i = 0; i < MAX_TCL_DATA_RINGS; i++) {
++		if (!soc->tx_comp_ring[i].hal_srng)
++			continue;
++		hal_get_sw_hptp(soc->hal_soc, soc->tx_comp_ring[i].hal_srng,
++				&tp, &hp);
++		len += scnprintf(buf + len, sizeof(buf) - len,
++				     " comp%u=%u/%u", i, hp, tp);
++	}
++
++	dp_err("tx stall rings head/tail:%s", buf);
++}
++
++/*
++ * One report when overdue descriptors appear, again each time their number has
++ * doubled (at most 14 for the largest pool), one line when they are gone.
++ */
++static void dp_tx_stall_report(struct dp_soc *soc,
++			       const struct dp_tx_stall_scan *scan)
++{
++	struct dp_tx_stall_peers p = {0};
++	char buf[192];
++	int len = 0;
++	uint8_t i, j;
++
++	if (!scan->overdue) {
++		dp_tx_stall_end(soc, "no overdue");
++		return;
++	}
++
++	if (!soc->tx_stall_max)
++		soc->tx_stall_start = qdf_system_ticks();
++	if (scan->overdue > soc->tx_stall_max)
++		soc->tx_stall_max = scan->overdue;
++	if (scan->overdue < 2 * soc->tx_stall_reported)
++		return;
++
++	dp_err("tx stall %s: overdue=%u in_use=%u freed_no_vdev=%u",
++	       soc->tx_stall_reported ? "grows" : "start",
++	       scan->overdue, scan->in_use, scan->freed_no_vdev);
++	soc->tx_stall_reported = scan->overdue;
++	dp_tx_stall_print_desc("oldest", &scan->oldest);
++	dp_tx_stall_print_desc("newest", &scan->newest);
++
++	buf[0] = '\0';
++	for (i = 0; i < scan->num_vdevs; i++)
++		len += scnprintf(buf + len, sizeof(buf) - len, " v%u=%u",
++				     scan->vdev_id[i], scan->vdev_overdue[i]);
++	dp_err("tx stall overdue per vdev:%s other=%u", buf,
++	       scan->other_overdue);
++
++	/* Peers of the stalled vdevs first, then of the others */
++	for (i = 0; i < scan->num_vdevs; i++)
++		dp_tx_stall_vdev_peers(soc, scan->vdev_id[i], &p);
++	for (i = 0; i < MAX_VDEV_CNT && p.num < DP_TX_STALL_MAX_IDS; i++) {
++		for (j = 0; j < scan->num_vdevs; j++)
++			if (scan->vdev_id[j] == i)
++				break;
++		if (j == scan->num_vdevs)
++			dp_tx_stall_vdev_peers(soc, i, &p);
++	}
++
++	len = 0;
++	buf[0] = '\0';
++	for (i = 0; i < p.num; i++)
++		len += scnprintf(buf + len, sizeof(buf) - len,
++				     " v%u/p%u=%d", p.vdev_id[i], p.peer_id[i],
++				     p.comp_ms[i]);
++	dp_err("tx stall peers, ms since tx completion:%s", buf);
++
++	dp_tx_stall_print_rings(soc);
++}
++
+ /**
+  * dp_find_missing_tx_comp() - check for leaked descriptor in tx path
+  * @soc - DP SOC context
+@@ -12249,6 +12506,7 @@ static void dp_find_missing_tx_comp(struct dp_soc *soc)
+ 	uint16_t num_desc_per_page;
+ 	struct dp_tx_desc_s *tx_desc = NULL;
+ 	struct dp_tx_desc_pool_s *tx_desc_pool = NULL;
++	struct dp_tx_stall_scan scan = {0};
+ 
+ 	for (i = 0; i < MAX_TXDESC_POOLS; i++) {
+ 		tx_desc_pool = &soc->tx_desc[i];
+@@ -12273,6 +12531,7 @@ static void dp_find_missing_tx_comp(struct dp_soc *soc)
+ 				continue;
+ 			} else if (tx_desc->magic ==
+ 				   DP_TX_MAGIC_PATTERN_INUSE) {
++				scan.in_use++;
+ 				if (dp_tx_comp_delay_check(
+ 							tx_desc->timestamp)) {
+ 					dp_err_rl("Tx completion not rcvd for id: %u",
+@@ -12286,6 +12545,14 @@ static void dp_find_missing_tx_comp(struct dp_soc *soc)
+ 						dp_tx_desc_release(tx_desc, i);
+ 						DP_STATS_INC(soc,
+ 							     tx.tx_comp_force_freed, 1);
++						scan.freed_no_vdev++;
++					} else {
++						/*
++						 * after the stock vdev check:
++						 * do not delay that one
++						 */
++						dp_tx_stall_add(soc, tx_desc, i,
++								&scan);
+ 					}
+ 				}
+ 			} else {
+@@ -12294,6 +12561,8 @@ static void dp_find_missing_tx_comp(struct dp_soc *soc)
+ 			}
+ 		}
+ 	}
++
++	dp_tx_stall_report(soc, &scan);
+ }
+ #else
+ static inline void dp_find_missing_tx_comp(struct dp_soc *soc)
+@@ -12341,6 +12610,8 @@ static QDF_STATUS dp_runtime_suspend(struct cdp_soc_t *soc_hdl, uint8_t pdev_id)
+ 		return QDF_STATUS_E_AGAIN;
+ 	}
+ 
++	dp_tx_stall_end(soc, "no tx pending");
++
+ 	if (dp_runtime_get_refcount(soc)) {
+ 		dp_init_info("refcount: %d", dp_runtime_get_refcount(soc));
+ 
+@@ -12976,6 +13247,8 @@ static QDF_STATUS dp_bus_suspend(struct cdp_soc_t *soc_hdl, uint8_t pdev_id)
+ 		timeout = timeout - drain_wait_delay;
+ 	}
+ 
++	dp_tx_stall_end(soc, "no tx pending");
++
+ 	if (soc->intr_mode == DP_INTR_POLL)
+ 		qdf_timer_stop(&soc->int_timer);
+ 
+diff --git a/dp/wifi3.0/dp_types.h b/dp/wifi3.0/dp_types.h
+--- a/dp/wifi3.0/dp_types.h
++++ b/dp/wifi3.0/dp_types.h
+@@ -1939,6 +1939,13 @@ struct dp_soc {
+ 	/* Number of TCL data rings */
+ 	uint8_t num_tcl_data_rings;
+ 
++#ifdef DP_TX_TRACKING
++	/* Overdue Tx stall: highest count (0: none), count last reported, start */
++	uint32_t tx_stall_max;
++	uint32_t tx_stall_reported;
++	qdf_time_t tx_stall_start;
++#endif
++
+ 	/* TCL CMD_CREDIT ring */
+ 	bool init_tcl_cmd_cred_ring;
+ 

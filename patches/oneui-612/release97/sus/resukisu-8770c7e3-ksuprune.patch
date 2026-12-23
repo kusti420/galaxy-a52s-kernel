@@ -1,0 +1,308 @@
+diff --git a/kernel/core/init.c b/kernel/core/init.c
+index 15e34108..24f1b97b 100644
+--- a/kernel/core/init.c
++++ b/kernel/core/init.c
+@@ -269,6 +269,7 @@ int __init kernelsu_init(void)
+         ksu_file_wrapper_init();
+ 
+         ksu_boot_completed = true;
++        ksu_framework_mark_completed();
+         track_throne(TRACK_THRONE_FORCE_SYNCHRONOUS);
+ 
+         if (!getenforce()) {
+diff --git a/kernel/manager/throne_tracker.c b/kernel/manager/throne_tracker.c
+index d487fc8d..72ec146f 100644
+--- a/kernel/manager/throne_tracker.c
++++ b/kernel/manager/throne_tracker.c
+@@ -269,6 +269,7 @@ void do_track_throne(void *data)
+     loff_t pos = 0;
+     loff_t line_start = 0;
+     char buf[KSU_MAX_PACKAGE_NAME];
++    ssize_t count;
+ 
+     // init uid list head
+     INIT_LIST_HEAD(&uid_list);
+@@ -291,7 +292,7 @@ void do_track_throne(void *data)
+ 
+     for (;;) {
+         struct uid_data *data = NULL;
+-        ssize_t count = ksu_kernel_read_compat(fp, &chr, sizeof(chr), &pos);
++        count = ksu_kernel_read_compat(fp, &chr, sizeof(chr), &pos);
+         const char *delim = " ";
+         char *package = NULL;
+         char *tmp = NULL;
+@@ -305,30 +306,34 @@ void do_track_throne(void *data)
+ 
+         count = ksu_kernel_read_compat(fp, buf, sizeof(buf) - 1, &line_start);
+         if (count <= 0) {
+-            break;
++            goto bad_list;
+         }
+         buf[count] = '\0';
++        // every field must come from this line
++        tmp = strchr(buf, '\n');
++        if (tmp)
++            *tmp = '\0';
+ 
+         data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
+         if (!data) {
+-            filp_close(fp, 0);
+-            goto out;
++            goto bad_list;
+         }
+ 
+         tmp = buf;
+ 
+         package = strsep(&tmp, delim);
+         uid = strsep(&tmp, delim);
+-        if (!uid || !package) {
+-            pr_err("update_uid: package or uid is NULL!\n");
++        // package, uid and at least one more field
++        if (!uid || !tmp || !*package) {
++            pr_err("update_uid: incomplete line!\n");
+             kfree(data);
+-            break;
++            goto bad_list;
+         }
+ 
+         if (kstrtou32(uid, 10, &res)) {
+             pr_err("update_uid: uid parse err\n");
+             kfree(data);
+-            break;
++            goto bad_list;
+         }
+         data->uid = res;
+         strncpy(data->package, package, KSU_MAX_PACKAGE_NAME);
+@@ -338,6 +343,12 @@ void do_track_throne(void *data)
+         line_start = pos;
+     }
+ 
++    // A list is only usable if it was read to its end (a dying writer gets -EINTR
++    // part way through), ends with a complete line and names at least one package.
++    // Anything else says nothing about which apps are installed: change nothing.
++    if (count != 0 || chr != '\n' || list_empty(&uid_list))
++        goto bad_list;
++
+     filp_close(fp, 0);
+ 
+     if (flags & TRACK_THRONE_PRUNE_ONLY)
+@@ -353,6 +364,10 @@ void do_track_throne(void *data)
+ prune:
+     // then prune the allowlist
+     ksu_prune_allowlist(is_uid_exist, &uid_list);
++    goto out;
++bad_list:
++    pr_warn("packages.list unusable (read result %zd), allowlist and managers kept\n", count);
++    filp_close(fp, 0);
+ out:
+     // free uid_list
+     list_for_each_entry_safe (np, n, &uid_list, list) {
+@@ -365,6 +380,8 @@ out:
+ void track_throne(unsigned int flags)
+ {
+     struct track_throne_struct *tts = kzalloc(sizeof(struct track_throne_struct), GFP_KERNEL);
++    if (!tts)
++        return;
+     tts->flags = flags;
+ 
+     if (flags & TRACK_THRONE_FORCE_SYNCHRONOUS) {
+diff --git a/kernel/policy/allowlist.c b/kernel/policy/allowlist.c
+index 55377ab6..bc72919d 100644
+--- a/kernel/policy/allowlist.c
++++ b/kernel/policy/allowlist.c
+@@ -580,8 +580,8 @@ void ksu_prune_allowlist(bool (*is_uid_valid)(uid_t, char *, void *), void *data
+     int i;
+     bool modified = false;
+ 
+-    if (!ksu_boot_completed) {
+-        pr_info("boot not completed, skip prune\n");
++    if (!ksu_framework_completed()) {
++        pr_info("framework has not completed boot, skip prune\n");
+         return;
+     }
+ 
+diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
+index acc6356c..2305adb8 100644
+--- a/kernel/runtime/boot_event.c
++++ b/kernel/runtime/boot_event.c
+@@ -1,5 +1,12 @@
+ #include "feature/selinux_hide.h"
+ #include <linux/err.h>
++#include <linux/mutex.h>
++#include <linux/pid.h>
++#include <linux/sched.h>
++#include <linux/version.h>
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
++#include <linux/sched/signal.h>
++#endif
+ #include <linux/fs.h>
+ #include <linux/namei.h>
+ #include <linux/printk.h>
+@@ -11,10 +18,60 @@
+ #include "runtime/ksud.h"
+ #include "manager/manager_observer.h"
+ #include "manager/throne_tracker.h"
++#include "selinux/selinux.h"
+ 
+ bool ksu_module_mounted __read_mostly = false;
+ bool ksu_boot_completed __read_mostly = false;
+ 
++/*
++ * ksu_boot_completed says that the device booted once. Whether the framework that
++ * is running now has completed its boot is a different fact: it can be stopped and
++ * started without a reboot. It is owned here as the identity of the system_server
++ * that was running when userspace last reported boot-completed. A new, dying or
++ * missing system_server does not match it, so there is no "framework down" event
++ * that could be missed.
++ */
++static DEFINE_MUTEX(ksu_framework_lock);
++static struct pid *ksu_completed_system_server;
++
++static struct pid *ksu_get_system_server(void)
++{
++    struct task_struct *p;
++    struct pid *pid = NULL;
++
++    rcu_read_lock();
++    for_each_process (p) {
++        if (!is_system_server(__task_cred(p)) || (p->flags & PF_EXITING) || __fatal_signal_pending(p))
++            continue;
++        pid = get_task_pid(p, PIDTYPE_PID);
++        break;
++    }
++    rcu_read_unlock();
++    return pid;
++}
++
++void ksu_framework_mark_completed(void)
++{
++    struct pid *pid = ksu_get_system_server();
++
++    mutex_lock(&ksu_framework_lock);
++    put_pid(ksu_completed_system_server);
++    ksu_completed_system_server = pid;
++    mutex_unlock(&ksu_framework_lock);
++}
++
++bool ksu_framework_completed(void)
++{
++    struct pid *pid = ksu_get_system_server();
++    bool completed;
++
++    mutex_lock(&ksu_framework_lock);
++    completed = pid && pid == ksu_completed_system_server;
++    mutex_unlock(&ksu_framework_lock);
++    put_pid(pid);
++    return completed;
++}
++
+ void on_post_fs_data(void)
+ {
+     static bool done = false;
+diff --git a/kernel/runtime/ksud_boot.h b/kernel/runtime/ksud_boot.h
+index c12c520a..75752527 100644
+--- a/kernel/runtime/ksud_boot.h
++++ b/kernel/runtime/ksud_boot.h
+@@ -6,6 +6,8 @@
+ void on_post_fs_data(void);
+ void on_module_mounted(void);
+ void on_boot_completed(void);
++void ksu_framework_mark_completed(void);
++bool ksu_framework_completed(void);
+ 
+ bool ksu_is_safe_mode(void);
+ 
+diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
+index bf9ba1f6..f3a660c7 100644
+--- a/kernel/selinux/selinux.c
++++ b/kernel/selinux/selinux.c
+@@ -21,6 +21,7 @@
+  */
+ static u32 cached_su_sid __read_mostly = 0;
+ static u32 cached_zygote_sid __read_mostly = 0;
++static u32 cached_system_server_sid __read_mostly = 0;
+ static u32 cached_init_sid __read_mostly = 0;
+ u32 ksu_file_sid __read_mostly = 0;
+ 
+@@ -142,6 +143,12 @@ void cache_sid(void)
+         pr_info("Cached su SID: %u\n", cached_su_sid);
+     }
+ 
++    err = security_secctx_to_secid(SYSTEM_SERVER_CONTEXT, strlen(SYSTEM_SERVER_CONTEXT), &cached_system_server_sid);
++    if (err) {
++        pr_warn("Failed to cache system_server SID: %d\n", err);
++        cached_system_server_sid = 0;
++    }
++
+     err = security_secctx_to_secid(ZYGOTE_CONTEXT, strlen(ZYGOTE_CONTEXT), &cached_zygote_sid);
+     if (err) {
+         pr_warn("Failed to cache zygote SID: %d\n", err);
+@@ -247,6 +254,11 @@ bool is_ksu_domain(void)
+     return is_task_ksu_domain(current_cred());
+ }
+ 
++bool is_system_server(const struct cred *cred)
++{
++    return is_sid_match(cred, cached_system_server_sid, SYSTEM_SERVER_CONTEXT);
++}
++
+ bool is_zygote(const struct cred *cred)
+ {
+     return is_sid_match(cred, cached_zygote_sid, ZYGOTE_CONTEXT);
+diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
+index 905c8f2f..1637c886 100644
+--- a/kernel/selinux/selinux.h
++++ b/kernel/selinux/selinux.h
+@@ -15,6 +15,7 @@
+ #define KERNEL_SU_CONTEXT "u:r:" KERNEL_SU_DOMAIN ":s0"
+ #define KSU_FILE_CONTEXT "u:object_r:" KERNEL_SU_FILE ":s0"
+ #define ZYGOTE_CONTEXT "u:r:zygote:s0"
++#define SYSTEM_SERVER_CONTEXT "u:r:system_server:s0"
+ #define ZYGOTE_NEXT_DOMAIN "u:r:zygote_next:s0"
+ #define INIT_CONTEXT "u:r:init:s0"
+ 
+@@ -31,6 +32,7 @@ bool is_task_ksu_domain(const struct cred *cred);
+ bool is_ksu_domain(void);
+ 
+ bool is_zygote(const struct cred *cred);
++bool is_system_server(const struct cred *cred);
+ 
+ #ifdef CONFIG_KSU_SUSFS
+ bool is_zygote_next(const struct cred *cred);
+diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
+index 1edc0640..f1939f26 100644
+--- a/kernel/supercall/dispatch.c
++++ b/kernel/supercall/dispatch.c
+@@ -26,6 +26,7 @@
+ #include "hook/tp_marker.h"
+ #endif
+ #include "feature/dynamic_manager.h"
++#include "manager/throne_tracker.h"
+ #include "policy/app_profile.h"
+ 
+ #ifdef CONFIG_KSU_TOOLKIT_SUPPORT
+@@ -160,10 +161,14 @@ static int do_report_event(void __user *arg)
+     }
+     case EVENT_BOOT_COMPLETED: {
+         static bool boot_complete_lock = false;
++
++        // Reported again after every framework restart.
++        ksu_framework_mark_completed();
+         if (!boot_complete_lock) {
+             boot_complete_lock = true;
+             if (ksu_late_loaded) {
+                 pr_info("boot_complete skipped (late load)\n");
++                track_throne(0);
+             } else {
+                 pr_info("boot_complete triggered\n");
+                 on_boot_completed();
+@@ -171,6 +176,9 @@ static int do_report_event(void __user *arg)
+                 susfs_start_sdcard_monitor_fn();
+ #endif
+             }
++        } else {
++            // catch up with what changed while pruning was not allowed
++            track_throne(0);
+         }
+         break;
+     }

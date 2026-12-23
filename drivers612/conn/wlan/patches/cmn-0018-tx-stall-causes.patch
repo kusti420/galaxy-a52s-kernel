@@ -1,0 +1,122 @@
+wlan: tell lost Tx completions from held ones in the stall report
+
+The stall report names the overdue packets but not where they are. Add the
+completions the host received and discarded, the head and tail of the rings on
+which the host returns link descriptors or commands the reorder queues, Tx head
+writes that are still waiting in the host, and the receive error counters of
+the link descriptor paths. Print only, in the same report and at its end.
+
+diff --git a/dp/wifi3.0/dp_main.c b/dp/wifi3.0/dp_main.c
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -5655,6 +5655,26 @@
+ 
+ #ifdef DP_TX_TRACKING
+ /**
++ * dp_tx_stall_print_lost() - completions the host received but did not use
++ * @soc: DP SOC context
++ *
++ * Totals since driver start. If they stay the same during a stall, the missing
++ * completions never reached the host.
++ *
++ * Return: none
++ */
++static void dp_tx_stall_print_lost(struct dp_soc *soc)
++{
++	dp_err("tx stall lost: bad_src=%u wbm_err=%u not_wbm=%u exception=%u forced=%u hp_oos=%u near_full=%u",
++	       soc->stats.tx.invalid_release_source,
++	       soc->stats.tx.wbm_internal_error[WBM_INT_ERROR_ALL],
++	       soc->stats.tx.non_wbm_internal_err,
++	       soc->stats.tx.tx_comp_exception,
++	       soc->stats.tx.tx_comp_force_freed,
++	       soc->stats.tx.hp_oos2, soc->stats.tx.near_full);
++}
++
++/**
+  * dp_tx_stall_end() - print the end of a reported Tx stall, if one is open
+  * @soc: DP SOC context
+  * @why: how the end was noticed
+@@ -5668,6 +5688,7 @@
+ 	       (uint32_t)qdf_system_ticks_to_msecs(qdf_system_ticks() -
+ 						   soc->tx_stall_start),
+ 	       soc->tx_stall_max);
++	dp_tx_stall_print_lost(soc);
+ 	soc->tx_stall_max = 0;
+ 	soc->tx_stall_reported = 0;
+ }
+@@ -12430,6 +12451,66 @@
+ }
+ 
+ /*
++ * The paths by which the host returns receive link descriptors or touches the
++ * firmware's queues, and Tx head writes still waiting in the host. Only host
++ * memory is read.
++ */
++static void dp_tx_stall_print_links(struct dp_soc *soc)
++{
++	const struct {
++		const char *name;
++		hal_ring_handle_t ring;
++	} rings[] = {
++		{"rel", soc->wbm_desc_rel_ring.hal_srng},
++		{"reinject", soc->reo_reinject_ring.hal_srng},
++		{"cmd", soc->reo_cmd_ring.hal_srng},
++	};
++	uint32_t tp, hp, flush = 0, queued = 0;
++	char buf[128];
++	int len = 0;
++	uint8_t i;
++
++	buf[0] = '\0';
++	for (i = 0; i < QDF_ARRAY_SIZE(rings); i++) {
++		if (!rings[i].ring)
++			continue;
++		hal_get_sw_hptp(soc->hal_soc, rings[i].ring, &tp, &hp);
++		len += scnprintf(buf + len, sizeof(buf) - len, " %s=%u/%u",
++				     rings[i].name, hp, tp);
++	}
++
++	for (i = 0; i < soc->num_tcl_data_rings; i++) {
++		struct hal_srng *srng =
++			(struct hal_srng *)soc->tcl_data_ring[i].hal_srng;
++
++		if (!srng)
++			continue;
++		if (qdf_atomic_test_bit(HAL_SRNG_FLUSH_EVENT,
++					&srng->srng_event))
++			flush |= 1 << i;
++#ifdef FEATURE_HAL_DELAYED_REG_WRITE
++		if (srng->reg_write_in_progress)
++			queued |= 1 << i;
++#endif
++	}
++	dp_err("tx stall links head/tail:%s tcl_flush=0x%x tcl_queued=0x%x",
++	       buf, flush, queued);
++
++	dp_err("tx stall rx errors: err_pkts=%u ring_fail=%u ring_full=%u bad_rbm=%u bad_link=%u bad_cookie=%u stale=%u dup=%u/%u/%u cmd_fail=%u",
++	       soc->stats.rx.err_ring_pkts,
++	       soc->stats.rx.err.hal_ring_access_fail,
++	       soc->stats.rx.err.hal_ring_access_full_fail,
++	       soc->stats.rx.err.invalid_rbm,
++	       soc->stats.rx.err.invalid_link_cookie,
++	       soc->stats.rx.err.invalid_cookie,
++	       soc->stats.rx.err.stale_cookie,
++	       soc->stats.rx.err.hal_reo_dest_dup,
++	       soc->stats.rx.err.hal_wbm_rel_dup,
++	       soc->stats.rx.err.hal_rxdma_err_dup,
++	       soc->stats.rx.err.reo_cmd_send_fail);
++}
++
++/*
+  * One report when overdue descriptors appear, again each time their number has
+  * doubled (at most 14 for the largest pool), one line when they are gone.
+  */
+@@ -12487,6 +12568,8 @@
+ 	dp_err("tx stall peers, ms since tx completion:%s", buf);
+ 
+ 	dp_tx_stall_print_rings(soc);
++	dp_tx_stall_print_lost(soc);
++	dp_tx_stall_print_links(soc);
+ }
+ 
+ /**
