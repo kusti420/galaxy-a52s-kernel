@@ -261,7 +261,8 @@ if [ "$MODEM" = 1 ]; then
 	DEV54=${DEV54:-$TOP/research/blob-uapi-evidence/dev_lZ.txt}                 # ls -lZ /dev of a 5.4 boot
 fi
 IGNORE_UNUSED=${IGNORE_UNUSED:-1}
-MKDTBOIMG=${ANDROID_TREE:-$HOME/android}/system/libufdt/utils/src/mkdtboimg.py
+MKDTBOIMG=${MKDTBOIMG:-$(command -v mkdtboimg || true)}
+[ -f "$MKDTBOIMG" ] || { echo "mkdtboimg (libufdt) not found: set MKDTBOIMG" >&2; exit 1; }
 BOOT_PART=100663296; VENDOR_BOOT_PART=100663296; DTBO_PART=25165824   # BoardConfigCommon.mk
 O=$HERE/out/$NAME; W=$O/work
 rm -rf "$O"; mkdir -p "$W" "$O/rollback"
@@ -1201,9 +1202,12 @@ fdtoverlay -i "$D" -o "$W/merged-by-abl.dtb" "$W/realboot.dtbo" || fail "dtbo do
 [ "$(fdtget "$W/merged-by-abl.dtb" /soc a52sxq,realboot)" = "$NAME" ] || fail "marker not applied"
 "$HERE/tools/ufdt-host/check.sh" "$D" "$W/realboot.dtbo" 16384 >> "$R" 2>&1 || fail "ABL libufdt emulation: merged tree does not fit with 16 KiB to spare (tools/ufdt-host/check.sh)"
 say "ABL libufdt emulation: overlay merge fits ($(tail -1 "$R"))"
-python3 -I "$MKDTBOIMG" create "$W/dtbo-raw.img" --page_size=4096 "$W/realboot.dtbo" > /dev/null
+bash "$HERE/tools/board-table.sh" "$W" "$MKDTBOIMG" || fail "r01/r02 overlay table"
+fdtoverlay -i "$D" -o "$W/merged-r01.dtb" "$W/r01.dtbo" || fail "r01 overlay does not apply"
+cmp "$W/merged-by-abl.dtb" "$W/merged-r01.dtb" || fail "r01 changed merged hardware description"
+"$HERE/tools/ufdt-host/check.sh" "$D" "$W/r01.dtbo" 16384 >> "$R" 2>&1 || fail "r01 libufdt margin"
 python3 -I "$MKDTBOIMG" dump "$W/dtbo-raw.img" > "$W/dtbo-table.txt"
-say "dtbo: 1 entry, board-id <0x22 2> (rev >= 2), applies on the base (fdtoverlay; the ABL's libufdt was never run offline)"
+say "dtbo: r02 and r01 entries, identical merged trees, libufdt host check passed"
 
 # ---------------------------------------------------------------- 5. command line
 say "== 5. command line"

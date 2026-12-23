@@ -9,7 +9,8 @@ grep -qx 'SUBLEVEL = 97' "$s/Makefile"
 mkdir -p "$o"
 seed=$dir/base/$fl.config
 if [[ ! -s $o/.config ]]; then cp "$seed" "$o/.config"; fi
-a=$HOME/git/android/prebuilts
+a=${ANDROID_PREBUILTS:-${ANDROID_TREE:-$HOME/git/android}/prebuilts}
+[ -d "$a/clang" ] || { echo "no Android prebuilts in $a: set ANDROID_TREE" >&2; exit 1; }
 c=$a/clang/host/linux-x86/clang-r547379
 r=$HOME/.rustup/toolchains/1.82.0-x86_64-unknown-linux-gnu/bin/rustc
 export KBUILD_GENDWARFKSYMS_STABLE=1 KBUILD_BUILD_USER=android-build KBUILD_BUILD_HOST=localhost LIBCLANG_PATH=$c/lib

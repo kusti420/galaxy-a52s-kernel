@@ -819,6 +819,8 @@ static inline int poll_on_early_response(struct smq_invoke_ctx *ctx)
 	preempt_disable();
 	for (ii = 0, jj = 0; ii < FASTRPC_POLL_TIME; ii++, jj++) {
 		if (*poll == FASTRPC_EARLY_WAKEUP_POLL) {
+			/* read what the DSP wrote before the poll word after it */
+			dma_rmb();
 			err = 0;
 			break;
 		}
@@ -2263,6 +2265,11 @@ static void fastrpc_ctx_put_dma_handles(struct smq_invoke_ctx *ctx,
 /*
  * The DSP returned a DMA handle fd with response seq. Only its own hold ends
  * here, users and invokes in flight keep theirs. Caller holds map_mutex.
+ *
+ * Limit: seq tells when the last message of the invoke came, not when the DSP
+ * wrote the list. If A lists the fd as returned, C then takes and keeps it, and
+ * the final message of A comes before A is collected, A has the newer number
+ * and the hold of C ends here too. It stays if A is collected first.
  */
 static void fastrpc_return_dma_handle(struct fastrpc_file *fl, uint64_t seq,
 		int fd)

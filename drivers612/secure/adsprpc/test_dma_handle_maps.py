@@ -147,6 +147,7 @@ static void list_del_init(struct list_head *n)
 #define preempt_enable() ((void)0)
 #define udelay(n) ((void)0)
 #define rmb() ((void)0)
+#define dma_rmb() ((void)0)
 #define wake_up_interruptible(q) ((void)0)
 /* nothing else runs: a wait that is not over yet never ends */
 #define wait_event_interruptible(q, c) (assert(c), 0)
@@ -724,7 +725,10 @@ static void polled_returns_own_handle(void)
 	send_ok(a); assert(!answer(a->ctxid, 0, EARLY_RESPONSE));
 	fdlist(a)[0] = 5; polled(a); assert(!collect(a)); assert(mapped() == 0);
 }
-/* no final response: the early number must not end the newer hold of B */
+/*
+ * No final response before the collection: the early number does not end the
+ * newer hold of B. This is no general promise, see final_after_poll_counts.
+ */
 static void polled_without_final_keeps_newer_hold(void)
 {
 	struct smq_invoke_ctx *a = start(0, NULL), *b = start(1, FDS(5));
@@ -739,6 +743,11 @@ static void polled_without_final_keeps_newer_hold(void)
 	assert(mapped() == 1);
 	return_fd(5); assert(mapped() == 0);
 }
+/*
+ * The final message comes before A is collected, so its number counts. The driver
+ * cannot tell whether A listed the fd before or after B took it: if before, the
+ * hold of B ends here although the DSP still has the fd.
+ */
 static void final_after_poll_counts(void)
 {
 	struct smq_invoke_ctx *a = start(0, NULL), *b = start(1, FDS(5));
@@ -959,5 +968,11 @@ with tempfile.TemporaryDirectory() as tmp:
                   *([] if not r.returncode else why[:1]))
             failed += bool(r.returncode)
             count += 1
+    # the host cannot reorder like the DSP link, so this one looks at the source
+    good = re.search(r'if \(\*poll == FASTRPC_EARLY_WAKEUP_POLL\) \{(?:\s|/\*.*?\*/)*dma_rmb\(\);[^{}]*\bbreak;',
+                     function('poll_on_early_response'), re.S)
+    print('ok  ' if good else 'FAIL', 'poll_word_before_other_dsp_memory', 'source order')
+    failed += not good
+    count += 1
     print(f'{count} cases, {failed} failed')
 sys.exit(1 if failed else 0)

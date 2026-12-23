@@ -7,8 +7,8 @@
  * overlay only has to satisfy the Samsung ABL:
  *  - it always applies one dtbo entry and picks it by qcom,msm-id + qcom,board-id = <0x22 N>
  *    with N <= the hardware revision (research/bootloader-acceptance.md). N = 2 matches the
- *    revisions 2 and up (both test phones are rev 3/4); older boards are rejected, which is
- *    the safe failure (Download mode) instead of booting the r02 tree on r00/r01 hardware;
+ *    revisions 2 and up. tools/board-table.sh adds the r01 metadata variant
+ *    after this entry. No entry matches the different r00 hardware.
  *  - its libufdt needs /__fixups__ in the overlay: one fragment with a label target.
  * Root properties copied from the stock r02 entry (boarddt/out/build/r02.dtbo).
  * The marker string is replaced by build-realboot.sh with the build name.

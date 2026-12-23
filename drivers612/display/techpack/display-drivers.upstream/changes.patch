@@ -822,7 +822,15 @@
  }
 --- a/msm/sde_dbg.c
 +++ b/msm/sde_dbg.c
-@@ -23,6 +23,9 @@
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
+ 
++#include <linux/moduleparam.h>
+ #include <linux/delay.h>
+ #include <linux/spinlock.h>
+ #include <linux/ktime.h>
+@@ -23,9 +24,18 @@
  #include "sde/sde_kms.h"
  #include "sde/sde_hw_util.h"
  
@@ -832,7 +840,16 @@
  #define SDE_DBG_BASE_MAX		10
  
  #define DEFAULT_PANIC		1
-@@ -1243,8 +1246,12 @@
++
++#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG) && !IS_ENABLED(CONFIG_SEC_DEBUG)
++static bool sde_panic_on_err;
++module_param(sde_panic_on_err, bool, 0400);
++MODULE_PARM_DESC(sde_panic_on_err, "panic after a display error dump (lab use, default off)");
++#endif
+ #define DEFAULT_BASE_REG_CNT	DEFAULT_MDSS_HW_BLOCK_SIZE
+ #define GROUP_BYTES		4
+ #define ROW_BYTES		16
+@@ -1243,8 +1253,12 @@
  			if (!sde_evtlog_dump_to_buffer(evtlog, buf, SDE_EVTLOG_BUF_MAX,
  					update_last_entry, false))
  				break;
@@ -845,7 +862,16 @@
  			update_last_entry = false;
  		}
  	}
-@@ -1343,6 +1350,10 @@
+@@ -1289,6 +1303,8 @@
+ 		rc = pm_runtime_resume_and_get(dbg_base->dev);
+ 		if (rc < 0) {
+ 			pr_err("failed to enable power resource %d\n", rc);
++			/* the next dump, now that this one does not panic, would wait forever */
++			mutex_unlock(&dbg_base->mutex);
+ 			return;
+ 		}
+ 	}
+@@ -1343,6 +1359,10 @@
  	if (!skip_power)
  		pm_runtime_put_sync(dbg_base->dev);
  
@@ -856,7 +882,7 @@
  	if (do_panic && dbg_base->panic_on_err && (!in_dump))
  		panic(name);
  
-@@ -1551,6 +1562,46 @@
+@@ -1551,6 +1571,46 @@
  	va_end(args);
  }
  
@@ -903,7 +929,7 @@
  #if IS_ENABLED(CONFIG_DEBUG_FS)
  /*
   * sde_dbg_debugfs_open - debugfs open handler for evtlog dump
-@@ -2525,7 +2576,11 @@
+@@ -2525,7 +2585,11 @@
  	priv->debug_root = debugfs_root;
  
  	debugfs_create_file("dbg_ctrl", 0600, debugfs_root, NULL, &sde_dbg_ctrl_fops);
@@ -915,7 +941,7 @@
  	debugfs_create_file("recovery_reg", 0400, debugfs_root, NULL, &sde_recovery_reg_fops);
  
  	debugfs_create_u32("enable", 0600, debugfs_root, &(sde_dbg_base.evtlog->enable));
-@@ -2669,7 +2724,14 @@
+@@ -2669,7 +2733,21 @@
  	INIT_WORK(&sde_dbg_base.dump_work, _sde_dump_work);
  	sde_dbg_base.work_panic = false;
  	sde_dbg_base.coredump_reading = false;
@@ -924,6 +950,13 @@
 +		sde_dbg_base.panic_on_err = DEFAULT_PANIC;
 +	else
 +		sde_dbg_base.panic_on_err = 0;
++#elif IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
++	/*
++	 * Without sec_debug follow a retail (debug level LOW) stock kernel: log the
++	 * dump and let display recovery run. A replacement panel that stays silent
++	 * on DSI or gives no TE must not take the whole phone down.
++	 */
++	sde_dbg_base.panic_on_err = sde_panic_on_err ? DEFAULT_PANIC : 0;
 +#else
  	sde_dbg_base.panic_on_err = DEFAULT_PANIC;
 +#endif
