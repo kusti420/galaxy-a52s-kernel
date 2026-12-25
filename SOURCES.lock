@@ -32,7 +32,7 @@ samsung612/donors/physwizz-a24	https://github.com/physwizz/A24-A15-A16	d5a619eb2
 samsung612/donors/sm8550-modules	https://github.com/LineageOS/android_kernel_samsung_sm8550-modules	a1fdd086620bc0e2f767323c2853bcc9424e3087	reference
 samsung612/donors/sm8650-modules	https://github.com/samsung-sm8650/android_kernel_samsung_sm8650-modules	487d9a6be2528da01a00ce693a3be09d3287906f	reference
 drivers612/conn/bt/donors/bt-kernel	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/bt-kernel.git	d192c9d58be727b7befe987902b1ec0edf304e02	build: conn/bt/donors/bt-kernel
-drivers612/conn/wlan/donors/fw-api	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/fw-api.git	01a175100b2c640abd27cd4c79b08913bc8d1863	build: upstream of drivers612/conn/wlan/work/fw-api
-drivers612/conn/wlan/donors/platform	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/platform.git	f99ee306a72535292776f94c56bd4a580058509f	build: upstream of drivers612/conn/wlan/work/platform
-drivers612/conn/wlan/donors/qcacld-3.0	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qcacld-3.0.git	0798a38ce6c4d87f6b520a86472310ff098b2634	build: upstream of drivers612/conn/wlan/work/qcacld-3.0
-drivers612/conn/wlan/donors/qca-wifi-host-cmn	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qca-wifi-host-cmn.git	d345f3d88f788fbcdb8767a680712f3194d0ec9d	build: upstream of drivers612/conn/wlan/work/qca-wifi-host-cmn
+drivers612/conn/wlan/donors/fw-api	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/fw-api.git	01a175100b2c640abd27cd4c79b08913bc8d1863	build: conn/wlan/donors/fw-api
+drivers612/conn/wlan/donors/platform	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/platform.git	f99ee306a72535292776f94c56bd4a580058509f	build: conn/wlan/donors/platform
+drivers612/conn/wlan/donors/qcacld-3.0	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qcacld-3.0.git	0798a38ce6c4d87f6b520a86472310ff098b2634	build: conn/wlan/donors/qcacld-3.0
+drivers612/conn/wlan/donors/qca-wifi-host-cmn	https://git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qca-wifi-host-cmn.git	d345f3d88f788fbcdb8767a680712f3194d0ec9d	build: conn/wlan/donors/qca-wifi-host-cmn

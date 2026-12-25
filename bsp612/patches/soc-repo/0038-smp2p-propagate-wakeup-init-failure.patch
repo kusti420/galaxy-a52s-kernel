@@ -1,0 +1,62 @@
+--- a/drivers/soc/qcom/smp2p.c
++++ b/drivers/soc/qcom/smp2p.c
+@@ -130,6 +130,7 @@
+  * @ssr_ack_enabled: SMP2P_FEATURE_SSR_ACK feature is supported and was enabled
+  * @ssr_ack: current cached state of the local ack bit
+  * @negotiation_done: whether negotiating finished
++ * @owns_wakeup: this driver initialized the device wakeup policy
+  * @irq_devname: poniter to the smp2p irq devname
+  * @local_pid:	processor id of the inbound edge
+  * @remote_pid:	processor id of the outbound edge
+@@ -155,6 +156,7 @@
+ 	bool ssr_ack;
+ 	bool negotiation_done;
+ 
++	bool owns_wakeup;
+ 	char *irq_devname;
+ 	unsigned local_pid;
+ 	unsigned remote_pid;
+@@ -785,16 +787,26 @@
+ 	 * "sleepstate_see" entry, the modem for its IPA clock vote. User space
+ 	 * can turn it off in power/wakeup.
+ 	 */
+-	device_init_wakeup(&pdev->dev, true);
++	if (!device_can_wakeup(&pdev->dev)) {
++		ret = device_init_wakeup(&pdev->dev, true);
++		if (ret && ret != -EEXIST) {
++			device_set_wakeup_capable(&pdev->dev, false);
++			goto free_irq;
++		}
++		smp2p->owns_wakeup = !ret;
++	}
+ 
+ 	ret = dev_pm_set_wake_irq(&pdev->dev, irq);
+ 	if (ret)
+-		goto set_wake_irq_fail;
+-
+-	return 0;
+-
+-set_wake_irq_fail:
+-	dev_pm_clear_wake_irq(&pdev->dev);
++		goto disable_wakeup;
++
++	return 0;
++
++disable_wakeup:
++	if (smp2p->owns_wakeup)
++		device_init_wakeup(&pdev->dev, false);
++free_irq:
++	devm_free_irq(&pdev->dev, irq, smp2p);
+ 
+ unwind_interfaces:
+ 	list_for_each_entry_safe(entry, next_entry, &smp2p->inbound, node) {
+@@ -828,6 +840,9 @@
+ 	struct smp2p_entry *next_entry;
+ 
+ 	dev_pm_clear_wake_irq(&pdev->dev);
++	if (smp2p->owns_wakeup)
++		device_init_wakeup(&pdev->dev, false);
++	devm_free_irq(&pdev->dev, smp2p->irq, smp2p);
+ 
+ 	list_for_each_entry_safe(entry, next_entry, &smp2p->inbound, node) {
+ 		irq_domain_remove(entry->domain);

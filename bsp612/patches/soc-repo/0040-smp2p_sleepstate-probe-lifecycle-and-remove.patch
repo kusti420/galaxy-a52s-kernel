@@ -1,0 +1,64 @@
+--- a/drivers/soc/qcom/smp2p_sleepstate.c
++++ b/drivers/soc/qcom/smp2p_sleepstate.c
+@@ -74,6 +74,7 @@
+ 	struct qcom_smp2p_sleepstate_private *priv;
+ 	const char *label;
+ 	char ws_name[32];
++	unsigned int bit;
+ 
+ 	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
+ 	if (!priv)
+@@ -81,9 +82,14 @@
+ 
+ 	priv->dev = &pdev->dev;
+ 
+-	priv->smem_state = qcom_smem_state_get(&pdev->dev, 0, &ret);
++	priv->smem_state = devm_qcom_smem_state_get(dev, NULL, &bit);
+ 	if (IS_ERR(priv->smem_state))
+ 		return PTR_ERR(priv->smem_state);
++
++	irq = of_irq_get_byname(node, "smp2p-sleepstate-in");
++	if (irq <= 0)
++		return dev_err_probe(dev, irq ?: -ENXIO,
++				     "failed to get sleepstate IRQ\n");
+ 
+ 	qcom_smem_state_update_bits(priv->smem_state, AWAKE_BIT, AWAKE_BIT);
+ 
+@@ -116,13 +122,6 @@
+ 		goto err_ws;
+ 	}
+ 
+-	irq = of_irq_get_byname(node, "smp2p-sleepstate-in");
+-	if (irq <= 0) {
+-		dev_err(dev, "failed to get irq for smp2p_sleep_state\n");
+-		ret = -EPROBE_DEFER;
+-		goto err;
+-	}
+-
+ 	priv->irq = irq;
+ 
+ 	dev_dbg(dev, "got smp2p-sleepstate-in irq %d\n", irq);
+@@ -143,6 +142,15 @@
+ 	return ret;
+ }
+ 
++static void smp2p_sleepstate_remove(struct platform_device *pdev)
++{
++	struct qcom_smp2p_sleepstate_private *priv = platform_get_drvdata(pdev);
++
++	unregister_pm_notifier(&priv->pm_nb);
++	devm_free_irq(&pdev->dev, priv->irq, priv);
++	wakeup_source_unregister(priv->notify_ws);
++}
++
+ static const struct of_device_id smp2p_slst_match_table[] = {
+ 	{.compatible = "qcom,smp2p-sleepstate"},
+ 	{},
+@@ -150,6 +158,7 @@
+ 
+ static struct platform_driver smp2p_sleepstate_driver = {
+ 	.probe = smp2p_sleepstate_probe,
++	.remove = smp2p_sleepstate_remove,
+ 	.driver = {
+ 		.name = "smp2p_sleepstate",
+ 		.of_match_table = smp2p_slst_match_table,

@@ -21,5 +21,8 @@ from `drivers612/`. zram is the kernel's own driver with `rebuild/board/zram97.p
 the kernel's own with `drivers612/samsung-oneui/usb_accessory/rndis-gki-parser.patch`. The plain
 flavour loads KernelSU as a module, built by `drivers612/realboot/modules/resukisu`.
 
+`wlan.ko`: `drivers612/conn/wlan/build.sh prepare` makes its source from the four trees pinned in
+`SOURCES.lock` (`drivers612/conn/wlan/donors/`) and `drivers612/conn/wlan/patches/`; `build.sh` compiles it.
+
 `a52sxq_dsp_boot.ko` is built with `-DA52_TUNABLES` and a table made from
 `drivers612/busdcvs/busdcvs.conf` (one `{ "/sys/PATH", "VALUE" },` line per setting).
