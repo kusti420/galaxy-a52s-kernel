@@ -1,0 +1,856 @@
+origin	commit	author	title
+Linux	fba2105a157fffcf19825e4eea498346738c9948	Takashi Iwai	ALSA: usb-audio: Add sanity check for OOB writes at silencing
+Linux	8d7a30c50c2e58a6839634ed0acde14466d1dc61	Sonali Pradhan	ALSA: usb-audio: Clamp frame size in implicit-feedback mode
+Linux	d0199ae1666ff9ae2d1d568d64c3430d4c47f0e5	Sonali Pradhan	ALSA: usb-audio: Fix DMA buffer out-of-bounds write when fill_max is set
+Linux	69ee44e1a23be62318189dc4b37fa4ad94053269	Baul Lee	ALSA: usb-audio: fix OOB write on Type II inbound URBs
+Linux	d6854daa67be623860f4e1873fd3d3c275aba4ed	Cássio Gabriel	ALSA: usb-audio: Bound MIDI endpoint descriptor scans
+Linux	0970274613fb463d376211450cab066d34ebfe6a	Baul Lee	ALSA: usb-audio: fix OOB write in snd_usbmidi_akai_output()
+Linux	1035a8f63bae28e498b0e7b5ac91d749844a7158	Marouane El Moufid	ALSA: usb-audio: fix OOB write in snd_usbmidi_novation_output()
+Linux	e4637ce34607f1733a34a57294966d26b263e626	HyeongJun An	ALSA: usb-audio: fix OOB write in snd_usbmidi_us122l_output()
+Linux	a13cdb19fcb223ed41bdab3bab42b98dba87e90b	Baul Lee	HID: core: fix OOB read of field->usage in hid_set_field()
+Linux	28abce951343fcec26e397610868efa4e1395c3f	Jann Horn	HID: core: fix number/pointer type confusion on long items
+Linux	a4bc41504690b7d7064931909874f5b98cd148b6	Philipp Weber	HID: core: quiesce input in hid_hw_stop() to prevent use-after-free
+Linux	c0a8899e02ddebd51e2589835182c239c2e224ae	Lee Jones	HID: wacom: Fix OOB write in wacom_hid_set_device_mode()
+Linux	0e8baa78d872f2db440d8b9ded946ab8dceb89eb	Hui Peng	usb: core: clear both ep_in and ep_out for non-ep0 control endpoints
+Linux	b507828c7b6135ff7a4b69eba6e33502b4839fb9	Jiahao Xu	net: usb: cdc_ncm: don't underflow the NDP room check
+Linux	68c5cb7574c567e83ba95258cb146db95e069a87	Michal Pecio	usb: xhci: Fix bounce buffer overflow
+Qualcomm camera-kernel.lnx.4.4.r1-rel	-	Qualcomm	CVE-2026-66120 (camera, negative AXI path index in ICP bandwidth voting)
+Qualcomm camera-kernel.lnx.4.4.r1-rel	-	Qualcomm	No CVE id confirmed (camera flash: LED count re-read from a user-shared buffer after its bound check)
+Linux	114a116aaa5f0295376cdf12da743c5bce3b20ce	Carlos Llamas	binder: fix UAF in binder_thread_release()
+Linux	3bfdc63936dd4773109b7b8c280c0f3b5ae7d349	Keenan Dong	rtmutex: Use waiter::task instead of current in remove_waiter()
+Linux	40a25d59e85b3c8709ac2424d44f65610467871e	Davidlohr Bueso	locking/rtmutex: Skip remove_waiter() when waiter is not enqueued
+Linux	398e3fa789aa5ffddc8689d8cbc7b31e1824130c	Daehyeon Ko	aio: prevent eventfd/epoll recursion on poll
+Linux	ac4b449b39e605123c12ea10042cafc9b6f39603	Christian Brauner	aio: don't let exit_aio() return before complete() is done
+Linux	210d36d892de5195e6766c45519dfb1e65f3eb83	Davidlohr Bueso	futex: Clear stale exiting pointer in futex_lock_pi() retry path
+Linux	6a320935fa4293e9e599ec9f85dc9eb3be7029f8	Chia-Ming Chang	inotify: fix watch count leak when fsnotify_add_inode_mark_locked() f…
+Linux	31e62c2ebbfdc3fe3dbdf5e02c92a9dc67087a3a	Linus Torvalds	ptrace: slightly saner 'get_dumpable()' logic
+Linux	f223d27a546c1e1f48d38fd67760e78f068fe8c4	Carlos Llamas	binder: fix UAF in binder_free_transaction()
+Linux	6d4514ca9cdf61fec4ec634cf50386f6f7e69748	Keno Fischer	futex: Prevent robust futex exit race some more
+Linux	36ebddca56b9d8993d6dc984fdecc748ee1f5e06	Kyle Zeng	fsnotify: prevent mark additions during connector teardown
+Linux	40bb03d3ea6f6a915218508819ecc4d7a7fa260d	Kyle Zeng	pipe: preserve existing fasync readers on writer setup failure
+Linux	8db6921cc07b74197a3866d62ed262b68aeadcf3	Chris Mason	mm/memory: reject remote COW faults on PFN mappings
+Linux	8ccb6ded6a47b59b4907ed4f8c293cf8122de889	Josef Bacik	mm/filemap: don't lose a folio lock wakeup to a signal
+Linux	79b496ebe382866e3a05090b7dc9ae95e85e65b2	Daehyeon Ko	splice: avoid stale f_pos writeback on error
+Linux	d53b5aa5cfae27e4d236fc0ab9581085d27f7d33	Chris Mason	aio: fix NULL deref when a fault races ring truncation
+Linux	f4c50a4034e62ab75f1d5cdd191dd5f9c77fdff4	Kuan-Ting Chen	xfrm: esp: avoid in-place decrypt on shared skb frags
+Linux	4b77d2792c3e482afa108c08f224ea6fa396d80b	Kyle Zeng	net: protect negative destination advice with RCU
+Linux	4e453375561fc60820e6b9d8ebeb6b3ee177d42e	Eric Dumazet	ipv6: avoid overflows in ip6_datagram_send_ctl()
+Linux	9ca562bb8e66978b53028fa32b1a190708e6a091	Zhengchuan Liang	net: ipv6: flowlabel: defer exclusive option free until RCU teardown
+Linux	48f6a5356a33dd78e7144ae1faef95ffc990aae0	Hyunwoo Kim	net: skbuff: propagate shared-frag marker through frag-transfer helpers
+Linux	f84eca5817390257cef78013d0112481c503b4a3	William Bowling	net: skbuff: preserve shared-frag marker during coalescing
+Linux	f996edd7615e686ada141b7f3395025729ff8ccb	Eric Dumazet	ipv6: fix possible UAF in icmpv6_rcv()
+Linux	791c91dc7a9dfb2457d5e29b8216a6484b9c4b40	Ido Schimmel	ipv6: mcast: Fix use-after-free when processing MLD queries
+Linux	dd433671fef381fdaf7b530c631e6b782d66e224	Qi Tang	ipv6: validate extension header length before copying to cmsg
+Linux	7666dbb1bacc4ba522b96740cba7283d243d16e1	John Walker	wifi: cfg80211: advance loop vars in cfg80211_merge_profile()
+Linux	cb8afea4655ff004fa7feee825d5c79783525383	HE WEI (ギカク)	wifi: cfg80211: bound element ID read when checking non-inheritance
+Linux	d1ad8fb2ac6a1afb71dc22d9ae8efb4dda96c824	Yuejie Shi	ipv6: fix Route Information option length validation
+Linux	b377e1000d963e7182a987082b4b06580bd7ac84	Johannes Berg	wifi: cfg80211: don't filter by BSS type when removing stale entries
+Linux	068843ed0902c552a13860c5ec6b2ca65b57a065	Johannes Berg	wifi: cfg80211: only group hidden BSSes with beacon entries
+Linux	e3f33b0a1d89d738e2b913dab519226eaf76e15b	Eric Dumazet	ipv4: free inet_opt and ireq_opt after an RCU grace period
+Linux	cc45f313d85533d647ce619326302aad6f797c14	Zhao Li	wifi: cfg80211: preserve hidden-group beacon IE ownership
+Qualcomm graphics-kernel	5f90b4a23	Qualcomm	CVE-2025-59600: release the CPU/GPU lock on the perfcounter overflow path (5.4)
+Linux	9b0cb770f5d7b1ff40bea7ca385438ee94570eec	Bart Van Assche	loop: Fix use-after-free issues
+Linux	d9f3e47d3fae0c101d9094bc956ed24e7a0ee801	Mikulas Patocka	dm-verity: disable recursive forward error correction
+Linux	8ec4d9c5a5cf4b61fc087f871465b1f79b393325	Mikulas Patocka	dm-verity: make error counter atomic
+Linux	119f4f04186fa4f33ee6bd39af145cdaff1ff17f	Eric Biggers	dm-verity: correctly handle dm_bufio_client_create() failure
+Linux	148845aa1921d95ef5dc851c76e6a284f6657df6	Ben Cressey	dm-crypt: fix a tiny race condition in crypt_dec_pending
+Linux	44b43ec132f1cf3275ecc182d0c82f50c3c4c3d5	Mikulas Patocka	dm: fix resume-vs-remove race
+Linux	845a2737e0f5ffe5ca8d38de556012b0c9472cdd	Johan Hovold	tty: abort break signalling on hangup
+Linux	56964f6a31238fb41d5830bb42520c5b10ff7d8f	Johan Hovold	tty: tty_port: restore TTY_IO_ERROR on activation failure
+Linux	8df07fe93573e9e548d6645273e9bcb6eb74059e	Johan Hovold	tty: fix saved termios reset race
+Linux	6645856f0df3aeecd45519cb611415b4b89c2223	Karl Mehltretter	tty: clear cdev pointer after cdev_add() failure
+Linux	1ae42513205a38b811afedb6797f9f9c4de37b90	Stanley Jhu	scsi: ufs: bsg: Reject UIC commands with a non-zero result byte
+Linux	e4a9b7640914b248eb7537d4507aa42db080586a	Stanley Jhu	scsi: ufs: core: Clear stale UIC result byte before peer DME retries
+Linux	f8ef441811ec413717f188f63d99182f30f0f08e	Thomas Yen	scsi: ufs: core: Flush exception handling work when RPM level is zero
+Linux	9b3fcf519d370df94a56f3b272d9eddffffa5be8	Palla Raghunath	dm ioctl: don't let data_start run past the buffer
+Linux	2fa49cc884f6496a915c35621ba4da35649bf159	Mikulas Patocka	dm: fix a buffer overflow in ioctl processing
+Linux	c9417c1c5269e2bd0570fbe53e4ec03a8d31f008	Mikulas Patocka	dm: fix reading free memory in do_resume
+Linux	366665416f20527ff7cad548a32d1ddf23195740	Mikulas Patocka	dm_early_create: fix freeing used table on dm_resume failure
+Linux	3195e0daf590683992edb4eed32269e569e04924	Ben Cressey	dm-crypt: reject the lmk IV mode with AEAD ciphers
+Linux	73174b4bb6fcd0e6cf973c9402a0fae2e567ad9f	Chen Cheng	dm snapshot: fix discard writing into the next COW chunk
+Linux	406d576cc457203cf86eac7f17839b2efec81db4	Mikulas Patocka	dm-sysfs: fix misbehavior if kobject_init_and_add fails
+Linux	cc87e26d9cce22061dc21e51e11afef29dbbc36a	Mikulas Patocka	dm-stats: fix a crash if allocation of per-cpu data fails
+Linux	829c4d21148a205eca864429e06530319e1f92d5	Mikulas Patocka	dm-snapshot: fix crash if dm_io_client_create fails
+Linux	fb8a6c18fb9a6561f7a15b58b272442b77a242dd	Michael Liang	dm: clear cloned request bio pointer when last clone bio completes
+Linux	9eb1a393c89a79c4210230d23e7d88d239c61d7b	Thadeu Lima de Souza Cascardo	drm: Fix drm_pending_vblank_event leak in error path for out_fence_ptr
+Linux	4d4be202165e832d74849b4a68e289a2a377039c	Thadeu Lima de Souza Cascardo	drm: Fix drm_crtc_commit leak if signaled when PAGE_FLIP_EVENT is used
+Linux	26b4309a3ab82a0697751cde52eb336c29c19035	Xiao Kan	drm: Account property blob allocations to memcg
+Linux	f8995c2df519f382525ca4bc90553ad2ec611067	Greg Kroah-Hartman	drm/ioc32: stop speculation on the drm_compat_ioctl path
+Linux	3d4c2268bd7243c3780fe32bf24ff876da272acf	Ashutosh Desai	drm/gem: Fix inconsistent plane dimension calculation in drm_gem_fb_i…
+Linux	eb197f7d60f00d0f5b1b3505dfc86a7e36045a3e	Danilo Krummrich	drm: fix race between partial drm_dev_register() failure and ioctl
+Linux	faaa1e1155833e7d4ce7e3cfaf64c0d636b190db	Xiang Mei	drm/edid: fix OOB read in drm_parse_tiled_block()
+Linux	55bd5e685bda455b9b50c835f8c8442d52a344a3	Ashutosh Desai	drm/dp/mst: fix buffer overflows in sideband chunk accumulation
+Linux	6b89ba3dba2f583626fb693e47e951ffb8bf591f	Ashutosh Desai	drm/dp/mst: fix OOB reads on 2-byte fields in sideband reply parsers
+Linux	1a8f537f5a1eeac941f262fe73078d6b08ba83c0	Ashutosh Desai	drm/dp/mst: fix OOB reads in remote DPCD/I2C sideband reply parsers
+Linux	fd485d47437ba1700dd47205a63b9f389a00aa36	Jesse Zhang	drm/ttm: return an error when kmapping a BO without pages
+Linux	bef4f4a88b73e4cc550d25f665b8a9952af22773	Yuchan Nam	media: mc, v4l2: serialize REINIT and REQBUFS with req_queue_mutex
+Linux	0e2ee70291e64a30fe36960c85294726d34a103e	Thadeu Lima de Souza Cascardo	media: uvcvideo: Mark invalid entities with id UVC_INVALID_ENTITY_ID
+Linux	daa379e2b74d6c10ba4e3b56eeca5aa8c8704fca	Wei Jie Law	media: uvcvideo: Fix NULL deref on events for uninitialized controls
+Linux	e7600f5cee5de14065f950807931d6e6d40fb2d7	Hans Verkuil	Revert "media: v4l2-dev: fix error handling in __video_register_devic…
+Linux	ec4215683e47424c9c4762fd3c60f552a3119142	Norbert Szetei	ppp: defer channel free to an RCU grace period to fix pppol2tp RX UAF
+Linux	3e0483e93a8be320f70a1ff68d835f7f015af311	Shawn Lin	mmc: core: Add validation for host-provided max_segs
+Linux	810d467c11f0c85107874d08dfdd11acba6aa0c0	Igor Putko	serial: core: shut down initialized port on removal
+Linux	e2fe6a0efecbef00e3ecc2db64dd5afa8c212b41	Cunhao Lu	serial: 8250_dma: Clear stale RX state on shutdown
+Linux	a424a34b8faddf97b5af41689087e7a230f79ba7	Raul E Rangel	serial: 8250: Fix TX deadlock when using DMA
+Linux	0c6bf45e5a345cc3b9ffbeaf9083ecac3c2293eb	Marco Felsch	serial: 8250: fix possible ISR soft lockup
+Linux	eedf2cf3505c1562a2fb24f8b997056f023d242b	Josef Bacik	serial: samsung: put the previous baud clock
+Linux	7ada442f5ef77f8d53f608a0141a5e88a888ca9f	Josef Bacik	serial: samsung: don't leak the tty on an RX IRQ
+Linux	a3bb136bff5e6a5e48cdd813246c9c4686feaaa9	Tudor Ambarus	tty: serial: samsung: Remove redundant port lock acquisition in rx he…
+Linux	440915499231e9db1c361aa45bb702e8fd3b4a32	Fan Wu	serial: amba-pl011: synchronize DMA teardown
+Linux	90918794a4e2c3b440f8fcf3847765a8b1d81b25	Aleksandr Nogikh	signal: clear JOBCTL_PENDING_MASK for caller in zap_other_threads()
+Linux	d19cdc167e696714509e87d3f7ae765b6e164589	Bradley Morgan	signal: avoid shared siginfo namespace rewrites
+Linux	b6ac0b3f6013c168f22cad97e79967accacb08e1	Jinjiang Tu	mm/rmap: fix missing barrier between anon_vma init and vma->anon_vma …
+Linux	4590752e20aa393cc0d4fe538c0747d14a98c97a	David Hildenbrand (Arm)	mm: disallow ioremap'ing ordinary RAM in generic_access_phys()
+Linux	8861db305103107199b1426f25fde1fb6d465583	Christian Göttsche	selinux: always fill AVC decision in avc_has_perm_noaudit()
+Linux	cb481e59ea6cae3b7796ac1d7a22b6b24c3f3c0b	Jarkko Sakkinen	KEYS: fix overflow in keyctl_pkey_params_get_2()
+Linux	dd3ea3fcba7c75493760cdbccd35f029597e8d5e	성병찬	KEYS: Fix add_key() race with keyring restriction
+Linux	0b157166e612b70f98a332b6c7be7eac6f8e9593	Adrian Martinez	KEYS: Fix key_reject_and_link() race with keyring restriction
+Linux	0a0ec45bf577a9b4d4960567f20d3877ef480de9	Cen Zhang	keys: Check the authorization payload in process keyring searches
+Linux	87bd2ad568e15b90d5f7d4bcd70342d05dad649c	WenTao Liang	posix-cpu-timers: Fix pid refcount leak in do_cpu_nanosleep() error path
+Linux	a93d37a09b863810653f93d371fb197457d59deb	Bryam Vargas	selinux: require every boolean value to be defined
+Linux	9a82dcd98b6e6e11cfd162410967951f12152528	Bryam Vargas	selinux: reject a class permission count below its inherited common
+Linux	fd15b457a86939c38aa12116adabd8ff686c5e51	Shaomin Chen	keys: Pin request_key_auth payload in instantiate paths
+Linux	58565eef0f8d861aae92abfb7658458d661cee17	Michael Bommarito	keys: make keyring key-chunk byte order agree with keyring_diff_objec…
+Linux	63918731f9ae25b5deb022f118e941e6dddfcef4	Michael Bommarito	keys: fix out-of-bounds read in keyring_get_key_chunk()
+Linux	51409aaa01f8602552c336009fd22b226b0cdf1d	Cen Zhang	keys: Avoid the owner account dereference in named keyring lookup
+Linux	094c53d2994975e36d4cab7cf5d9f34c1b0f1916	Jarkko Sakkinen	KEYS: Reject descriptions larger than KEY_MAX_DESC_SIZE
+Linux	408b129aac48b574c0c9d11137a89eefba825d5d	Peter Zijlstra	locking/osq: Fix unlink queue corruption
+Linux	5ee01f1a7343d6a3547b6802ca2d4cdce0edacb1	Qingye Zhao	cgroup: fix race between task migration and iteration
+Linux	6c4b2243cb6c0755159bd567130d5e12e7b10d9f	Al Viro	unshare: fix unshare_fs() handling
+Linux	94894c9c477e53bcea052e075c53f89df3d2a33e	Chen Jinghuang	sched/rt: Skip currently executing CPU in rto_next_cpu()
+Linux	fad217e16fded7f3c09f8637b0f6a224d58b5f2e	David Carlier	tracepoint: balance regfunc() on func_add() failure in tracepoint_add…
+Linux	d1d53aa30ab3b5ae89161c9cc840b3f7489ad386	Nuoqi Gui	bpf: Fix stack slot index in nospec checks
+Linux	ac8719969e6c3c54e939834df812bc41f25453cf	Masami Hiramatsu (Google)	tracing: Check return value of __register_event() in trace_module_add…
+Linux	f27bdc43077e4fcb5557dfc315ee8d91e741f483	Tengda Wu	ring-buffer: Use current_context for safe per-CPU buffer swap
+Linux	a4c6f804b44c5c790269b25e0e61cf4e9f117c86	Yiyang Chen	bpf: Preserve pointer state for commuted arithmetic
+Linux	db6365ced4d5855e321f772b240c0e473bcfcdd5	Pavankumar Kondeti	workqueue: Fix NULL current_pwq deref in flush dependency check
+Linux	980db94e3eeefdd8a1c46f86412c33a7f7806f51	Pavankumar Kondeti	workqueue: Fix NULL current_pwq deref in chained work check
+Linux	1fdc4164e488916402badddbb1f51e9380dabb91	Kyle Zeng	tracing: Reject incomplete event filter expressions
+Linux	86f436567f2516a0083b210bedc933544826a2c3	Bradley Morgan	cpu: hotplug: Bound hotplug states sysfs output
+Linux	fb2b27d214c3b88d926a303267dd83cfdb428b13	Feng Yang	bpf: Propagate btf_add_type() errors in btf_check_all_metas()
+Linux	ef7f38df890f5dcd2ae62f8dbde191d72f3bebae	Steven Rostedt	tracing: Do not register unsupported perf events
+Linux	22c7fa171a02d310e3a3f6ed46a698ca8a0060ed	Hao Sun	bpf: Reject variable offset alu on PTR_TO_FLOW_KEYS
+Linux	43a1e3744548e6fd85873e6fb43e293eb4010694	Linus Torvalds	security/keys: fix missed RCU read section on lookup
+Linux	7a7f70ff7b26519c98b339a3e0cd9ee3c8d17f77	Jarkko Sakkinen	KEYS: Verify the key identity in __key_unlink_begin
+Linux	8ccd731b63a0183ca2b0e18f3ca15864b3f37eda	Cen Zhang (Microsoft)	posix-cpu-timers: Fix pid refcount leak in do_cpu_nanosleep() signal …
+Linux	8f5857be99f1ed1fa80991c72449541f634626ee	Breno Leitao	mm: blk-cgroup: fix use-after-free in cgwb_release_workfn()
+Linux	22b05fec62c0fe9864cfceb52f7d0f3a34d9b1dd	Bryam Vargas	selinux: reject an unclaimed class value in security_get_classes()
+Linux	ea7e2d5e49c05e5db1922387b09ca74aa40f46e2	Shu Han	mm: call the security_mmap_file() LSM hook in remap_file_pages()
+Linux	ae0298a5fbeff32951c0d31398ccec97ec6aa0ea	Luxiao Xu	mm/memory: constrain generic_access_phys() to page boundary
+Linux	5828b9e5b272ecff7cf5d345128d3de7324117f7	Weiming Shi	bpf: fix end-of-list detection in cgroup_storage_get_next_key()
+Linux	3dfaae04243cde460d82dfc2a7dd0bb6664d20ae	Jiacheng Yu	params: fix charp corruption on allocation failure
+Linux	87ac0d600943994444e24382a87aa19acc4cd3d4	Andrii Nakryiko	bpf: fix potential 32-bit overflow when accessing ARRAY map element
+Linux	e09299225d5ba3916c91ef70565f7d2187e4cca0	Paul Chaignon	bpf: Reject narrower access to pointer ctx fields
+Linux	4540aed51b12bc13364149bf95f6ecef013197c0	Daniel Borkmann	bpf: Enforce expected_attach_type for tailcall compatibility
+Linux	42c5ca1f0a288a52878bd72a5595b08261057438	Aditya Chillara	perf/core: Fix group leader use-after-free after sibling detach
+Linux	0a6070839b1ef276d5b05bedfb787743e140fb17	Huihui Huang	tracing: Prevent out-of-bounds read in glob matching
+Linux	113a9796effe3376d2ec5aabcca1fef4fef4cd62	Thomas Gleixner	tick/broadcast: Plug clockevents replacement race
+Linux	925c84e3cc21caf09de92d9bcafab0147790debf	Cen Zhang	keys: Protect the read method check against type removal
+Linux	fced7238b7e80cf8aa688d5af976e4aa6e33c329	Cen Zhang	keys: Protect the type name while describing a key
+Linux	246df90b5f1a8a6e6abbd2f058b029558720adec	Luxiao Xu	audit: fix potential use-after-free in audit_del_rule()
+Linux	783f0f0974c156aca630f4ffff248671082a098d	Jérémy Jean	audit: avoid dropping live tree ref on fsnotify rule autoremove
+Linux	aa650d87a498844060eecb1d336f4d46f4d1b0b3	Jérémy Jean	audit: fix exe mark UAF in kill_rules()
+Linux	673db10729fb121ea1b16fe57791a0cb9eac1eb5	Bradley Morgan	cpu: hotplug: Preserve per instance callback errors
+Linux	d2f7bdfdeac8137e942b32e0badc40e181127d7b	Nickolai Zeldovich	resource: report a devm_request_resource() conflict under the lock
+Linux	405c00e43a9c72a0b9b318cc2d2e298386ffb58e	DAI RENJIE	resource: fix lost wakeup when waiting for a muxed region
+Linux	32c7f8ae3bba90b86d2b93bc8bbcf97879be5bfb	Shakeel Butt	cgroup: don't lose a task in css_task_iter when a migration fails
+Linux	484dc27f031229b374446cf038fa9c7a84d0f725	Guicai Ma	KEYS: Fix userspace buffer overflow in keyctl_pkey_e_d_s()
+Linux	94cd215923495a0e1031b86dc7d246ef3c33cc73	Jarkko Sakkinen	KEYS: Fix asym key overflow in keyctl_pkey_verify()
+Linux	83d6d1287410333dccad24573cbfb1c99b260e44	David Carlier	tracing/filters: Fix glob matching on zero size string fields
+Linux	b441cf3f8c4b8576639d20c8eb4aa32917602ecd	Sabrina Dubroca	xfrm: delete x->tunnel as we delete x
+Linux	db5b4e39c4e63700c68a7e65fc4e1f1375273476	Eric Dumazet	ip6_gre: make ip6gre_header() robust
+Linux	ac782f4e3bfcde145b8a7f8af31d9422d94d172a	Ido Schimmel	ipv4: Fix reference count leak when using error routes with nexthop o…
+Linux	21cbf883d073abbfe09e3924466aa5e0449e7261	Eric Dumazet	wifi: avoid kernel-infoleak from struct iw_point
+Linux	2a71a1a8d0ed718b1c7a9ac61f07e5755c47ae20	Weiming Shi	net: sock: fix hardened usercopy panic in sock_recv_errqueue
+Linux	e67c577d89894811ce4dcd1a9ed29d8b63476667	Eric Dumazet	ipv4: ip_gre: make ipgre_header() robust
+Linux	ff4071c60018a668249dc6a2df7d16330543540e	Moon Hee Lee	wifi: mac80211: ocb: skip rx_no_sta when interface is not joined
+Linux	7aa767d0d3d04e50ae94e770db7db8197f666970	Jakub Kicinski	net: consume xmit errors of GSO frames
+Linux	baed0d9ba91d4f390da12d5039128ee897253d60	Vahagn Vardanian	netfilter: nf_conntrack_h323: fix OOB read in decode_choice()
+Linux	c854758abe0b8d86f9c43dc060ff56a0ee5b31e0	Johannes Berg	wifi: radiotap: reject radiotap with unknown bits
+Linux	21ec92774d1536f71bdc90b0e3d052eff99cf093	Jiayuan Chen	net: ipv6: fix panic when IPv4 route references loopback IPv6 nexthop
+Linux	2ffb4f5c2ccb2fa1c049dd11899aee7967deef5a	Jakub Kicinski	ipv6: fix NULL pointer deref in ip6_rt_get_dev_rcu()
+Linux	e5e890630533bdc15b26a34bb8e7ef539bdf1322	Fernando Fernandez Mancera	net: bridge: fix nd_tbl NULL dereference when IPv6 is disabled
+Linux	f1ba83755d81c6fc66ac7acd723d238f974091e9	Hyunwoo Kim	netfilter: nfnetlink_queue: fix entry leak in bridge verdict error path
+Linux	cfe770220ac2dbd3e104c6b45094037455da81d4	David Dull	netfilter: x_tables: guard option walkers against 1-byte tail reads
+Linux	dd815e6e3918dc75a49aaabac36e4f024d675101	Lukas Johannes Möller	Bluetooth: L2CAP: Validate L2CAP_INFO_RSP payload length before access
+Linux	767d23ade706d5fa51c36168e92a9c5533c351a1	Daniil Dulov	wifi: cfg80211: cancel rfkill_block work in wiphy_unregister()
+Linux	1492e3dcb2be3aa46d1963da96aa9593e4e4db5a	Florian Westphal	netfilter: ctnetlink: remove refcounting in expectation dumpers
+Linux	1e3a3593162c96e8a8de48b1e14f60c3b57fca8a	Jenny Guanni Qu	netfilter: nf_conntrack_h323: fix OOB read in decode_int() CONS case
+Linux	f62a218a946b19bb59abdd5361da85fa4606b96b	Pablo Neira Ayuso	netfilter: xt_CT: drop pending enqueued packets on template removal
+Linux	614aefe56af8e13331e50220c936fc0689cf5675	Weiming Shi	icmp: fix NULL pointer dereference in icmp_tag_validation()
+Linux	b3a6df291fecf5f8a308953b65ca72b7fc9e015d	Xiang Mei	udp_tunnel: fix NULL deref caused by udp_sock_create6 when CONFIG_IPV6=n
+Linux	f173d0f4c0f689173f8cdac79991043a4a89bf66	Jenny Guanni Qu	netfilter: nf_conntrack_h323: check for zero length in DecodeQ931()
+Linux	b6552e0503973daf6f23bd6ed9273ef131ee364f	Helen Koike	Bluetooth: L2CAP: Fix null-ptr-deref on l2cap_sock_ready_cb
+Linux	c65bd945d1c08c3db756821b6bf9f1c4a77b29c6	Hyunwoo Kim	Bluetooth: L2CAP: Validate PDU length before reading SDU length in l2…
+Linux	eb2d16a7d599dc9d4df391b5e660df9949963786	Eric Dumazet	af_key: validate families in pfkey_send_migrate()
+Linux	52025ebaa29f4eb4ed8bf92ce83a68f24ab7fdf7	Weiming Shi	netfilter: nfnetlink_log: fix uninitialized padding leak in NFULA_PAY…
+Linux	42156f93d123436f2a27c468f18c966b7e5db796	Yochai Eisenrich	net: fix fanout UAF in packet_release() via NETDEV_UP race
+Linux	a01aee7cafc575bb82f5529e8734e7052f9b16ea	Yang Yang	bridge: br_nd_send: linearize skb before parsing ND options
+Linux	2edfa31769a4add828a7e604b21cb82aaaa05925	Eric Dumazet	ip6_tunnel: clear skb2->cb[] in ip4ip6_err()
+Linux	86ab3e55673a7a49a841838776f1ab18d23a67b5	Eric Dumazet	ipv6: icmp: clear skb2->cb[] in ip6_err_gen_icmpv6_unreach()
+Linux	ae05340ccaa9d347fe85415609e075545bec589f	Yochai Eisenrich	net: ipv6: ndisc: fix ndisc_ra_useropt to initialize nduseropt_padX f…
+Linux	fd63f185979b047fb22a0dfc6bd94d0cab6a6a70	Paolo Abeni	ipv6: prevent possible UaF in addrconf_permanent_addr()
+Linux	6d52a4a0520a6696bdde51caa11f2d6821cd0c01	Florian Westphal	netfilter: nfnetlink_log: account for netlink header size
+Linux	3d5d488f11776738deab9da336038add95d342d1	Pablo Neira Ayuso	netfilter: x_tables: restrict xt_check_match/xt_check_target extensio…
+Linux	35177c6877134a21315f37d57a5577846225623e	Qi Tang	netfilter: ctnetlink: zero expect NAT fields when CTA_EXPECT_NAT absent
+Linux	a242a9ae58aa46ff7dae51ce64150a93957abe65	Qi Tang	netfilter: nf_conntrack_helper: pass helper to expect cleanup
+Linux	e6e3eb5ee89ac4c163d46429391c889a1bb5e404	Yochai Eisenrich	net: sched: cls_api: fix tc_chain_fill_node to initialize tcm_info to…
+Linux	faeea8bbf6e958bf3c00cb08263109661975987c	Xiang Mei	net/sched: cls_fw: fix NULL pointer dereference on shared blocks
+Linux	d05111bfe37bfd8bd4d2dfe6675d6bdeef43f7c7	Oleh Konko	Bluetooth: SMP: force responder MITM requirements before building the…
+Linux	850837965af15707fd3142c1cf3c5bfaf022299b	Yang Yang	bridge: br_nd_send: validate ND option lengths
+Linux	d10119968d0e1f2b669604baf2a8b5fdb72fa6b4	Greg Kroah-Hartman	xfrm_user: fix info leak in build_report()
+Linux	ea245d78dec594372e27d8c79616baf49e98a4a1	Greg Kroah-Hartman	net: rfkill: prevent unlimited numbers of rfkill events from being cr…
+Linux	ff64c5bfef12461df8450e0f50bb693b5269c720	Ren Wei	netfilter: xt_multiport: validate range encoding in checkentry
+Linux	1f3083aec8836213da441270cdb1ab612dd82cf4	Xiang Mei	netfilter: nfnetlink_log: initialize nfgenmsg in NLMSG_DONE terminator
+Linux	1beb76b2053b68c491b78370794b8ff63c8f8c02	Greg Kroah-Hartman	xfrm_user: fix info leak in build_mapping()
+Linux	06413793526251870e20402c39930804f14d59c0	Minhong He	ipv6: add NULL checks for idev in SRv6 paths
+Linux	d5ad6ab61cbd89afdb60881f6274f74328af3ee9	Felix Fietkau	wifi: mac80211: always free skb on ieee80211_tx_prepare_skb() failure
+Linux	71a98248c63c535eaa4d4c22f099b68d902006d0	Yasuaki Torimaru	xfrm: clear trailing padding in build_polexpire()
+Linux	2ff1a41a912de8517b4482e946dd951b7d80edbf	Siwei Zhang	Bluetooth: L2CAP: Fix null-ptr-deref in l2cap_sock_state_change_cb()
+Linux	d4bfa78fd67929b62b02013c107973e0c5b7aa9a	Pauli Virtanen	Bluetooth: L2CAP: reject accept queue add unless BT_LISTEN
+Linux	0a120d96166301d7a95be75b52f843837dbd1219	Siwei Zhang	Bluetooth: L2CAP: Fix null-ptr-deref in l2cap_sock_new_connection_cb()
+Linux	1d324c2f43f70c965f25c58cc3611c779adbe47e	Maoyi Xie	ip6_gre: Use cached t->net in ip6erspan_changelink().
+Linux	78a88d43dab8d23aeef934ed8ce34d40e6b3d613	Siwei Zhang	Bluetooth: L2CAP: Fix null-ptr-deref in l2cap_sock_get_sndtimeo_cb()
+Linux	2bb6379416fd19f44c3423a00bfd8626259f6067	Taegu Ha	ppp: require CAP_NET_ADMIN in target netns for unattached ioctls
+Linux	b6fe26f86a1649f84e057f3f15605b08eda15497	Pablo Neira Ayuso	netfilter: xtables: restrict several matches to inet family
+Linux	1e8e3f449b1e73b73a843257635b9c50f0cc0f0a	Pablo Neira Ayuso	netfilter: arp_tables: fix IEEE1394 ARP payload parsing
+Linux	4b2b4d7d4e203c92db8966b163edfacb1f0e1e29	Jiexun Wang	netfilter: xt_policy: fix strict mode inbound policy matching
+Linux	915fab69823a14c170dbaa3b41978768e0fe62fc	Michael Bommarito	ipv4: raw: reject IP_HDRINCL packets with ihl < 5
+Linux	65782b2db7321d5f97c16718c4c7f6c7205a56be	Davide Caratti	net/sched: cls_fw: fix NULL dereference of "old" filters before change()
+Linux	f438d1786d657d57790c5d138d6db3fc9fdac392	Florian Westphal	netfilter: ebtables: fix OOB read in compat_mtw_from_user
+Linux	742b04d0550b0ec89dcbc99537ec88653bd1ad90	David Ahern	xfrm: Check for underflow in xfrm_state_mtu
+Linux	11b326fb0a374f4654f9be22d0f0f7abd9f7d3fe	Kuniyuki Iwashima	ip6: vti: Use ip6_tnl.net in vti6_changelink().
+Linux	8b484efd5cb4eeef9021a661e198edc5349dacf6	Maoyi Xie	ip6: vti: Use ip6_tnl.net in vti6_siocdevprivate().
+Linux	d47548a36639095939f4747d4c43f2271366f565	Justin Iurman	ipv6: exthdrs: refresh nh pointer after ipv6_hop_jumbo()
+Linux	f72eed9b84fb771019a955908132410a9ba9ea3f	Yuqi Xu	bpf: sockmap: fix tail fragment offset in bpf_msg_push_data
+Linux	bed6e04be8e6b9133d8b16d5a42d0e0ce674fa9a	Hamza Mahfooz	netfilter: conntrack: tcp: do not force CLOSE on invalid-seq RST with…
+Linux	7e2a4f7ca0952820731ef7bdadfc9a9e9d3571b4	Maoyi Xie	xfrm: route MIGRATE notifications to caller's netns
+Linux	18fc650ccd7fe3376eca89203668cfb8268f60df	Kuniyuki Iwashima	bpf: Free reuseport cBPF prog after RCU grace period.
+Linux	de23fb62259aa01d294f77238ae3b835eb674413	Zhang Cen	Bluetooth: MGMT: validate advertising TLV before type checks
+Linux	7d73872d949c488a1d7c308031d6a9d89b5e0a8b	Deepanshu Kartikey	wifi: mac80211: check tdls flag in ieee80211_tdls_oper
+Linux	d3915a1f5a4bc0ac911032903c3c6ab8df9fcc7c	Eric Dumazet	ipv4: restrict IPOPT_SSRR and IPOPT_LSRR options
+Linux	aa8963fdce667a42fb7f0bdd2909fadcab02f9a8	Weiming Shi	tun: free page on build_skb failure in tun_xdp_one()
+Linux	1ee90b77b727df903033db873c75caac5c27ec98	Kyle Zeng	net: guard timestamp cmsgs to real error queue skbs
+Linux	f0e42f0c4337b1f220de1ddd63f47197c7dee4de	Kyle Zeng	ipv6: sit: reload inner IPv6 header after GSO offloads
+Linux	7f2d76c9c03257c0782afef9d95321fa04096f60	Sanghyun Park	xfrm: policy: fix use-after-free on inexact bin in xfrm_policy_bysel_…
+Linux	f7f2fbb0e893a0238dc464f8d8c0f5609bec584f	Kyle Zeng	netfilter: x_tables: avoid leaking percpu counter pointers
+Linux	a5c0359f5cbc51a2e2b114d6041e0f3c73f903e9	Eric Dumazet	ip6_vti: fix incorrect tunnel matching in vti6_tnl_lookup()
+Linux	2c054e17d9d41f1020376806c7f750834ced4dc5	Bingquan Chen	net/packet: fix TOCTOU race on mmap'd vnet_hdr in tpacket_snd()
+Linux	df4601653201de21b487c3e7fffd464790cab808	Zhengchuan Liang	net: bridge: use a stable FDB dst snapshot in RCU readers
+Linux	85fa3512048793076eef658f66489112dcc91993	Shuvam Pandey	Bluetooth: hci_event: fix potential UAF in SSP passkey handlers
+Linux	98d0912e9f841e5529a5b89a972805f34cb1c69d	Minh Nguyen	net: skbuff: fix missing zerocopy reference in pskb_carve helpers
+Linux	d289d5307762d1838aaece22c6b6fcad9e8865f9	Eric Dumazet	ip6_vti: set netns_immutable on the fallback device.
+Linux	8165f7ff57d9667d2bb477ef6af83ede7fed4ad7	Maoyi Xie	net: ip_gre: require CAP_NET_ADMIN in the device netns for changelink
+Linux	14acf9652e5690de3c7486c6db5fb8dafd0a32a3	Michal Kosiorek	xfrm: defensively unhash xfrm_state lists in __xfrm_state_delete
+Linux	d129c3177d7b1138fd5066fcc63a698b3ba415b0	Zijing Yin	net: af_key: initialize alg_key_len for IPComp states
+Linux	687617555cedfb74c9e3cb85d759b908dcb17856	Muhammad Bilal	Bluetooth: L2CAP: validate option length before reading conf opt value
+Linux	084d23f818321390509e9738a0b08bbf46df6425	Florian Westphal	netfilter: ebtables: module names must be null-terminated
+Linux	7993211bde166471dffac074dc965489f86531f8	Yuyang Huang	ipv4: igmp: remove multicast group from hash table on device destruction
+Linux	627ac78f2741e2ebd2225e2e953b6964a8a9182f	Linmao Li	ipv6: addrconf: bail out of dad_failure when state is no longer POSTDAD
+Linux	27db54b90bcc7c37867fe664107fa25ea6a116e4	Jiayuan Chen	net/sched: cls_bpf: prevent unbounded recursion in offload rollback
+Linux	507541c2a8eeb76c02bd2511958f73a8cfa3e1bc	Eric Dumazet	ipv6: guard against possible NULL deref in __in6_dev_stats_get()
+Linux	0c0a8ed85349dae298712d79cb276acfeb794d82	Weiming Shi	bpf, sockmap: reject overflowing copy + len in bpf_msg_push_data()
+Linux	a48802fb2cd2d1e23651989f8ff4d15e9d5dad54	Sechang Lim	bpf, sockmap: fix integer overflow in bpf_msg_pop_data() bounds check
+Linux	2bf43d0e2e6a27d52a7d624e2d6b9116972e8a22	Eric Dumazet	tcp: ipv6: clamp default adverting MSS to avoid GSO_BY_FRAGS (0xFFFF)
+Linux	46c3b8191aad3d032776bf3bebf03efdf5f4b905	Xiang Mei	ipv6: Fix null-ptr-deref in fib6_nh_mtu_change().
+Linux	b72f0db64205d9ce462038ba995d5d31eff32dc1	Kuniyuki Iwashima	ipv4: fib: Don't ignore error route in local/main tables.
+Linux	64cdf7d30ac18e43df6c48004435febb965809a8	Wyatt Feng	netfilter: xt_u32: reject invalid shift counts
+Linux	d335dcc6f521571d57117b8deeebc940836e5450	Qihang	gue: validate REMCSUM private option length
+Linux	86f3ce81dd2b4b0aa2c3016c989a943e4b1b643d	Xiang Mei (Microsoft)	netfilter: bridge: fix stale prevhdr pointer in br_ip6_fragment()
+Linux	3b08fed5b7e0d5e3a25d73ef3ba09cd33ade16c9	Xiang Mei	netfilter: nf_conntrack_reasm: guard mac_header adjustment after IPv6…
+Linux	ef6400ca25a13fd6dedbe8ef4a1d0979bbbfe88a	Muhammad Bilal	netfilter: nf_conntrack_irc: fix parse_dcc() off-by-one OOB read
+Linux	5d1a2240935ea47e2673d0ea17fdb058e4dc91dd	Wyatt Feng	netfilter: xt_nat: reject unsupported target families
+Linux	095515d89b19b6cc19dfcdc846f97403ed1ebce3	Maoyi Xie	xfrm: xfrm_interface: require CAP_NET_ADMIN in the device netns for c…
+Linux	95cceadbfd52d7239bd730afdda0655287d77425	Maoyi Xie	net: ip_vti: require CAP_NET_ADMIN in the device netns for changelink
+Linux	27ccb68e7cccead5d8c611665a45d23032d468b3	Maoyi Xie	net: sit: require CAP_NET_ADMIN in the device netns for changelink
+Linux	95fc02722edde02946d0d475221f2b2054d3d8ba	Dawei Feng	wifi: mac80211: fix memory leak in ieee80211_register_hw()
+Linux	f38f8cce2f7e79775b3db7e8a5eacda04ac908e4	Xiang Mei (Microsoft)	xfrm: policy: preallocate inexact bins before xfrm_hash_rebuild reinsert
+Linux	f3858d5b1432098c1936e03d6e03dd0e33facf60	Cen Zhang	wifi: mac80211: free AP_VLAN bc_buf SKBs outside IRQ lock
+Linux	e0b5252a59383b77d1b8dbeda00b7184dd95f4d3	Xin Long	sctp: fix auth_hmacs array size in struct sctp_cookie
+Linux	50aff80475abd3533eef4320477037e6fcc6b56e	David Lee	net/packet: avoid fanout hook re-registration after unregister
+Linux	305b63e1402267459fdabb183af4527f6799eebf	Pablo Neira Ayuso	netfilter: xt_hashlimit: validate hashtable supports XT_HASHLIMIT_RAT…
+Linux	c4740e7f23ff9a8210198d8b4703259e21b9f69d	Jiale Yao	Bluetooth: L2CAP: fix UAF in l2cap_le_connect_rsp
+Linux	9facb861dc6b9b9ea9793ef5032a9a826f7a4229	Pengfei Zhang	ipv6: fib6: fix NULL deref in fib6_walk_continue() on multi-batch dump
+Linux	d0f86fb36eb260abd10007b62c9dcc1028e03e61	Xuanqiang Luo	udp: fix potential use-after-free in tunnel segmentation
+Linux	b8a39a09ae4eaae04309e1e38ed6a1101d967496	Eric Dumazet	net: remove WARN_ON_ONCE() from sk_mc_loop()
+Linux	c2707480cfbf19c7619acc9c089d17f20869821f	Doruk Tan Ozturk	net/packet: reset the MAC header on the packet-socket transmit path
+Linux	3b9a324e646d3657a8d9806dfbfe4f3e4066e882	Qihang Tang	net: remove CAP_SYS_RAWIO zero-padding in dev_validate_header
+Linux	f803c086399da277b5d0ff36a107d0f162751800	Zhiling Zou	ip6_tunnel: clear skb2->cb[] in ip6ip6_err()
+Linux	0e243671bc7b8eaf00f83dd2f4367436dc0cff98	Kyle Zeng	ipv6: prevent in6_dev_get() from resurrecting inet6_dev
+Linux	bc5bde9ce3cc36502839dfe98e068f7303a50982	Chengfeng Ye	ipv4: fix use-after-free in fib_nhc_update_mtu()
+Linux	2496fa0b7d180b3ad356b514e7ff93bb14e6140a	Maoyi Xie	net: ip6_tunnel: require CAP_NET_ADMIN in the device netns for change…
+Linux	f43ee0c0730d6191629b5ee1ceae27b1ebfdc047	Aldo Ariel Panzardo	net/sched: serialize qdisc_rtab_list against concurrent get/put
+Linux	883b56ae58fe657d8497806c7059646e9ba6dbd0	Hyunjung Ko	net/sched: act_gact, act_police: range check the fallback control action
+Linux	6bcd76c134c55c697148acb5c0194e9666abdf84	Eric Dumazet	af_packet: Don't send zero-byte data in tpacket_snd().
+Linux	03390aa32e669cc4ecd7d34108e2e1afc13d689d	Qihang Tang	packet: use consistent hard_header_len in non-ring send paths
+Linux	653d7ddf6cba867777a3d14c4f83ace008c5ad13	Zhiling Zou	inet: frags: publish queues before arming timer
+Linux	1a35da325cac4d5bcad76a2aa943408a6f1d9000	Zihan Xi	packet: synchronize pressure clearing with ring reconfiguration
+Linux	c0726f0caf8c6b3208552949e17d23634a2f3129	Yong Wang	ipv4: reject undersized MTUs in ip_do_fragment()
+Linux	d5dc1e69fd7258ea605c9952e5d5947539159ae3	Xinyang Ge	inet: frags: strip GSO state from fragments before reassembly
+Linux	c13fda93aca118b8e5cd202e339046728ee7dddb	Sebastian Andrzej Siewior	bpf: Remove tst_run from lwt_seg6local_prog_ops.
+Linux	7b19c0f81ed1fdaec6bc522569be367199a9edf3	Eric Dumazet	ipv4: igmp: Fix potential UAF in igmp_gq_start_timer()
+Linux	c12cbf56320fb633484ee0ca1fb7d68d6b64b213	Zihan Xi	xfrm: fix xfrm_state_construct() auth-trunc leak
+Linux	7bad4bda74dc4713f398d3b7624ff05478e3a568	Asim Viladi Oglu Manizada	xfrm: ah6: validate routing header segments_left
+Linux	87f21b59ddc618eff9670c174842964ad65fdade	Zhiling Zou	ip6_tunnel: use skb_cow_head() in ip6_tnl_xmit()
+Linux	47cdab0d51aaa9bd85f8e4904585bd5bd4df4488	Yuyang Huang	ipv6: use RCU iterator to dump route exceptions
+Linux	447c9303942c439a117d9b76ce6d6e2116b38ee7	Asim Viladi Oglu Manizada	net: tun: bound receive headroom
+Linux	f66bdb1cc0fcd227a062378f8be0b5873aa5600a	Norbert Szetei	net: skbuff: don't touch shared zerocopy state in skb_tx_error()
+Linux	8ece906150128d5ec2462aabcc978c568433eca4	Norbert Szetei	net: skbuff: don't skb_tx_error() the source skb in skb_zerocopy()
+Linux	426c355742f02cf743b347d9d7dbdc1bfbfa31ef	Zhengchuan Liang	net: af_key: zero aligned sockaddr tail in PF_KEY exports
+Linux	5d9e3bf34fec9a5d237e4b7cef4a707bc2e091bc	Xiang Mei	xfrm6: fix out-of-bounds write in xfrm6_input_addr() when secpath is …
+Linux	8f735d64382dcf162f4276d6699d03ad2f859c0b	Jamal Hadi Salim	net/sched: bound qdisc_pkt_len to prevent qdisc soft lockup
+Linux	ce2b807f42ed5e55567b8864ab72963f90779270	Jiayuan Chen	tcp: fix corruption of urgent data on multi-segment retransmit
+Linux	729c4896ab829169f95915d65edd530325910b37	Jamal Hadi Salim	net/sched: sch_htb: limit htb_classify inner-class filter hops
+Linux	7a8a3ff2815501f78f494808355ddf37e08647d0	Miri Korenblit	wifi: mac80211: don't call ieee80211_handle_reconfig_failure when not…
+Linux	e20d8922aa8fe441d291364c96c2179a005b79ea	Fernando Fernandez Mancera	ipv6: addrconf: fix temp address generation after prefix deprecation
+Linux	d3bf9eae486490832bd08fd62ab0ac601f346bd4	Rosen Penev	netfilter: nf_conntrack: use get_unaligned_be32() in tcp_sack()
+Linux	a40a5f922546b3bd7c094d882b29177db4f2abe0	Samuel Moelius	Bluetooth: L2CAP: validate connectionless PSM length
+Linux	4a360c6e18dfa9d70006c7247a6a8cc8dfe0d60f	Zhao Li	wifi: mac80211: validate deauth frame length before reason access
+Linux	73e594c19b4f815d8343461cec7074c4713bbde7	Kuniyuki Iwashima	af_packet: Don't cast tpacket_hdr.tp_len to int in tpacket_parse_head…
+Linux	975b5b067f525a1b1338c4a3bee1c46545801518	Eric Dumazet	ipv6: sr: restore network header before routing and forwarding
+Linux	66ab4c59b74db7ab53a1c9083feaaede393a96a0	Jamal Hadi Salim	net: cap tx_queue_len at S16_MAX to prevent oversized ring allocations
+Linux	387d744fa7e499d2c3748a4e60e02ebb24e7fb16	Florian Westphal	netfilter: nfnetlink_log: cope with concurrent instance destruction
+Linux	dff39930ad5e53d202bfdfb14687d1d2fd753b4d	Kuniyuki Iwashima	net/sched: cls_api: Don't replay RTM_GETCHAIN in tc_ctl_chain().
+Linux	efdfb1e27a3328085b79540dfe781d537b576ea1	Zihan Xi	ipv4: fib: bound automatic table ID allocation
+Linux	78a86d75a70e1e227711c72865c59b1422d0a5ae	Fourie Zhang	net: mpls: clear inner_protocol when the last label is popped
+Linux	087c1faa594fa07a66933d750c0b2610aa1a2946	Eric Dumazet	ipv6: mcast: extend RCU protection in igmp6_send()
+Linux	48b2c5c628b09cf36cbeca53e0432fc2a7518be7	Johannes Berg	wifi: cfg80211: check IP header size in cfg80211_classify8021d()
+Linux	4504f3960dc4501c73be9f99eabda2e26e9db41e	Johannes Berg	wifi: mac80211: reset the AP_VLAN tailroom counter on ifdown
+Linux	9ed55f3dbef4f4adfe65eb03b0c35c53229a8490	Eric Dumazet	net: lock the socket in sock_gettstamp()
+Linux	8e759cd1f6444a946bd1fd2b2b29eea582eea1d5	Kuniyuki Iwashima	tcp: Don't call skb_clone_and_charge_r() for close()d listener in tcp…
+Linux	f81e6c3fb06327bc49cdd6e559845293ba06a704	Inbal Schussheim	tcp: exclude old ACKs from tcp fast path
+Linux	da2ca406f45a6e21760243152ed8d2e8e72915c2	Rik van Riel	wifi: mac80211: avoid WARN in set_bitrate_mask when sdata not in driver
+Linux	e4a62833adff6ef0fe7c0b90393204fe3c26b5c5	Weiming Shi	bpf: Disallow bpf_skb_pull_data() for LWT_SEG6LOCAL
+Linux	2566866fc30965d915d0b52b5c3323b362619f0e	Jérémy Jean	net: gue: reject invalid REMCSUM offsets
+Linux	4da3b7b8b50f3e2fde54a4c18a82a8e3f6223910	Norbert Szetei	net: xps: reject an out of range traffic class
+Linux	3b4e0b0c008a8c1b474730248cd5b873026c74bd	Shihuang Liu	net: skbuff: fix pull-bound underflow in skb_checksum_setup_ipv6()
+Linux	2d959c75c27f90e9ec489d18ce5ee6b852ad4741	Hui Peng	ipv6: sr: enforce exact attribute length for SEG6_ATTR_DST
+Linux	ee319bd3a0e976af5087cbe59ebc50a66f31d202	Norbert Szetei	ipv6: do not let ipv6_find_hdr() return an offset past the packet end
+Linux	1b9b5323725e458906c7620a3bc10398b51ad954	Weiming Shi	netfilter: ip6t_rpfilter: reject routes without inet6_dev
+Linux	c82b797abe668d0b668601a93ba2c0b071a63574	Weiming Shi	net/sched: reject IDR error pointers when deleting actions
+Linux	6c78a213d9070b610c7f418af2c25b66180b7e37	Aldo Ariel Panzardo	Bluetooth: L2CAP: validate frame length before control and FCS access
+Linux	e93fad891c72deb84cae49430163b384ebcc92b1	Aldo Ariel Panzardo	Bluetooth: hci_sock: reject out-of-range OCF values
+Linux	b0a6cf99afd57a39598b1beca0e86ef5004980de	Aldo Ariel Panzardo	Bluetooth: hci_sock: validate event length before filtering
+Linux	ab888242fce4f16f6c4d4c6ec53939ad36aa3b3a	Xiang Mei	vlan: require the MAC header to be present in __vlan_insert_inner_tag()
+Linux	478eb5abb51931a152abab068f8a717b7ff480fd	Xuanqiang Luo	net/sched: act_api: release all action references on NEWACTION failure
+Linux	b5dbb41b212c50c095a4dbee3017a84fe94f033b	Aldo Ariel Panzardo	Bluetooth: mgmt: fix race in read_unconf_index_list()
+Linux	67a9e80c3ca20c9044cd6ee72cd6278dd19b5023	Zhao Li	wifi: mac80211: drain PS delivery work during station teardown
+Linux	f4845ab191a4f686a5da481fbba90ed73bb693b0	Chengfeng Ye	Bluetooth: hci_core: Serialize ACL scheduling with channel deletion
+Linux	5bfd4b0b40b79781d900cb2f7da0685070f53c67	Yuqi Xu	wifi: mac80211: handle empty FILS association request payload
+Linux	9cb36faedeafb9720ac236aeae2ea57091d90a09	Victor Nogueira	net: sched: cls_u32: Undo tcf_bind_filter if u32_replace_hw_knode
+Linux	3412e9a800786d1dec4a58367db1cba275e7ef11	Zhiling Zou	wifi: mac80211: keep paired old chanctx alive
+Linux	437f3727b4fd715266c296435c116288f82666fd	Zhiling Zou	wifi: mac80211: count only matching reservations in reserved switch
+Linux	7b16eb911091aae237a8673da94e4dfb9cd21d54	Jérémy Jean	net/sched: fix use-after-free in __tcf_action_put()
+Linux	6d3724e616faf952c3adcf8414fc21a828ef3709	Zhang Changzhong	net/sched: cls_u32: skip hash tables in u32_bind_class()
+Linux	5046d2880fec7d49ebed2fd2866747ee1d06ad71	Zihan Xi	ipv4: avoid divide by zero in fib_rebalance
+Linux	4c3499f79f8c7e8561266bcc220a18538cec0458	Ido Schimmel	ipv4: udp: Create exceptions before socket matching
+Linux	e588e83e5c7a0f6d7a77dbbb58927c8c8cfd598e	Zhao Li	wifi: mac80211: shut down RX BA session timer on teardown
+Linux	bf80e6802273a900311b44e47c9b1a59c6d2473c	Minghao Zhang	netfilter: conntrack: tcp: use UNACK timeout for non-closing RST packets
+Linux	363c8c79220d0db4d65dcd570529ddda15067cb5	Kaho Jiang	net: ipv4: add zero check for snd_cwnd_clamp
+Linux	7f083faf59d14c04e01ec05a7507f036c965acf8	Koichiro Den	net: sched: avoid qdisc_reset_all_tx_gt() vs dequeue race for lockles…
+Linux	32f2a0afa95fae0d1ceec2ff06e0e816939964b8	Ido Schimmel	net/sched: flower: Fix chain template offload
+Linux	ffdf678dd16610e3f006dac904bd37c09684673c	David Woodhouse	tun: Require CAP_NET_ADMIN to attach to an ownerless device
+Linux	c1398cf11b31a94c27ed810ba69515e0df5ce379	Siwei Zhang	Bluetooth: L2CAP: Reject mode changes on connected channels
+Linux	c5ebb0245fe927cf5fa33510a9cb2799c4a2dd01	Siwei Zhang	Bluetooth: L2CAP: Reject invalid TxWindow in configuration requests
+Linux	226fa3b676cbf2236f803bccd347462433ffc2c8	Siwei Zhang	Bluetooth: L2CAP: Use default TxWindow for zero socket option
+Linux	ed7f278812e540db507f683e5bf9b6d0a1f5bc1e	Daehyeon Ko	ipv6: initialize temporary ifaddr before publication
+Linux	1e860f42f41c6fbf3304f6a52be38245b9394982	Tristan Madani	ppp: fix stale pointer access after pskb_may_pull in ppp_ccp_peek
+Linux	35c5a5ea4418571997a7e7af3e7e8922b136f6e6	Weigang He	wifi: mac80211: reload TDLS header pointer after skb_linearize()
+Linux	f19f2b308beb158d0e6f6eb806ced636e4ebf6ce	Jamal Hadi Salim	net/sched: clamp skb->queue_mapping before indexing the tx queue
+Linux	6320736af7dcb90da6ee9fd651ecc11c564d45b7	Siwei Zhang	Bluetooth: L2CAP: Reject signalling responses in invalid states
+Linux	56453199d28f0072a8196fba14b2d702632e2219	Josef Bacik	net: skbuff: don't BUG() on a bad csum_start in skb_copy_and_csum_dev()
+Linux	dc4dd12f80e499dc034710cd8195489abcf0b059	Kyle Zeng	net/packet: check TX_RING fragments before memory accounting
+Linux	66dfb2cacda7faae614d688943d85e75abf7f586	Zhou Qiuyue	ipv6: raw: fix use-after-free in rawv6_send_hdrinc()
+Linux	868f63c8bfafa9b827168c9126f85264c39c02ec	Chengfeng Ye	xfrm: retry inexact policy lookup after node reinsertion
+Linux	5145bb6a2c2683d541828f86d5321e0565f2e30c	Eric Dumazet	sit: fix UAF in ipip6_tunnel_del_prl()
+Linux	8ea4f50c3426aaaf3f4c118ee2c2876326ca5db5	Johannes Berg	wifi: mac80211: kill wake_txqs_tasklet on unregistration
+Linux	427e751a231aa781441d51c42e716905ee348099	Josef Bacik	bpf: Update the SRH state if End.B6 fails late
+Linux	af873495cbcb066ab029f7f63b94410d4db47628	Jiayuan Chen	bpf: Fix verifier WARN on narrow read of bpf_tcp_sock u64 fields
+Linux	9836164821a46af07428bb2a5e14137bf0c7bd6e	Florian Westphal	netfilter: conntrack: fix unlikely UaF in gc worker
+Linux	f67b3ed1308d7a282e2d6202d61af052ab0da39e	Jamal Hadi Salim	net/sched: act_api: reject duplicate actions in a batch
+Linux	48d522b65fb0ce2bd54f8f5838d77b48afcf1f3e	Jérémy Jean	netfilter: nf_conntrack: avoid truncating IPv6 nexthdr offset
+Linux	6430fb7f1cc4e329e386521b7b208df443de92f2	Henry Martin	netlink: fix out-of-bounds bitmap access clearing stale mc groups
+Linux	6c799b4998c87bb44574bb090b8728bb3b3dbc47	Cheng Yongkang	net: tun: hold napi_mutex when deleting NAPI in tun_detach_all()
+Linux	434324c611a98bc76dc850d45d67756dae5622cf	Josef Bacik	bpf: Pull the inner header for End.DT6 in End.BPF
+Linux	e8b084646b946cc6f7976365588035947a296184	Josef Bacik	bpf: Validate the SRH which End.DT6 uncovers in End.BPF
+Linux	6d8118937ba477e03fa2e94e9bd9abac7291a2a2	Alexei Starovoitov	bpf: Don't let bpf_skb_adjust_room() raise gso_size to GSO_BY_FRAGS
+Linux	e35a12dffd5da67b6ca12bd23eebdd0570592205	Shubham Antil	xfrm: zero-initialise km_event in the replay-notify path
+Linux	a9d08fe60fa728ce0e3a99085241e8e790fb14c6	Chris Mason	bpf: Move the transport header with the moved headers
+Linux	f0cf5a24cefeb629876bd15d668ff062c8655e28	Binbin Deng	Bluetooth: hci_core: Initialize IRK before publication
+Linux	d1bb235aa409a4e5aeba6c748d953d948625b1e9	Florian Westphal	netfilter: nat: zero newrange before filling it in
+Linux	364b200285bb2cc518e3c5efe6591951c05b8e01	Fernando Fernandez Mancera	netfilter: x_tables: check target name before accessing verdict
+Linux	4019af3afd72864ec6abbfde2d76e416a64456c2	Kuniyuki Iwashima	ipv4: Call rt_add_uncached_list() if !do_cache in ip_route_input_slow().
+Linux	b4a2cc6d748d3056a25812dcf5f5377a59afd02f	Eric Dumazet	calipso: do not charge request socket options to the listener
+Linux	19ec8416a76c08326fe5f814410a1b43046e63be	Junyoung Jang	igmp: use the joined device when leaving a multicast group
+Linux	fd3d73286662950656f54616d0b3fea29e2dc99a	Daniël Trujillo	ipv4: fib_trie: prevent speculative out-of-bounds child access
+Linux	0f47fce51a98d3d9f439c16861d519a7b833a176	Kyle Zeng	ipv4: keep XFRM headers out of corked skb lengths
+Linux	74a7db839308dd7d1c3f72dd1e3299784df3affb	Jean-Paul Sergent	net: dst_metadata: fix memcmp overread in skb_metadata_dst_cmp
+Linux	08a1eb7a634f665718ebe74e0960e242f597135e	Yingjie Wang	ipv6: reject routes without an inet6_dev
+Linux	f778e80b3daf5033fb996f45c2b5d0ce1e82c0a7	Xia Yan	ipv6: fix cached route reuse for control messages
+Linux	27e29a077b4887d0e0a813337f8b7e06bd020c81	Zhao Li	wifi: mac80211: recheck the OCB station limit before insertion
+Linux	f7670bcdf650b37551a9c5d084521f877d939f11	Zhao Li	wifi: mac80211: recheck the IBSS station limit before insertion
+Linux	aa40afa831ebfe45e40a23721711059f2ac584d4	Hyunwoo Kim	tcp: fix NULL pointer dereference when restarting a Fast Open listener
+Linux	79dc34beb1fdb3da79753e51e15c68591a2561fe	Zizhen Liu	net: skbuff: propagate shared-frag marker in skb_zerocopy()
+Linux	73df81b38cb7f70a347a97370386378a86e53019	Pablo Neira Ayuso	netfilter: conntrack: always lower timeout for non-closing RST packets
+Linux	c92510f5e3f82ba11c95991824a41e59a9c5ed81	Eric Dumazet	arp: do not assume dev_hard_header() does not change skb->head
+Linux	10deb69864840ccf96b00ac2ab3a2055c0c04721	Sabrina Dubroca	xfrm: also call xfrm_state_delete_tunnel at destroy time for states t…
+CodeLinaro qca-wifi-host-cmn	c2c5e1cf13b07f3391cf020772689b52052b1eef	Qualcomm	CVE-2024-33011: qcacmn: Fix potential OOB read in util_scan_parse_mbssid()
+CodeLinaro qca-wifi-host-cmn	67d6f1a60ddb2e08671e8b0fc5fa2e77135807d7	Qualcomm	CVE-2024-33012: qcacmn: Fix potential OOB read in util_scan_is_split_prof_found()
+CodeLinaro qca-wifi-host-cmn	55954c193002eef4f79437a019c90f6304f69e84	Qualcomm	CVE-2024-33014: qcacmn: Fix out of bound read issue in ESP ie parse
+CodeLinaro qca-wifi-host-cmn	3a3e16bb07755d9f7aed206bf3b8af54e8a636de	Qualcomm	CVE-2023-43552: qcacmn: Fix use-after-free issue in util_scan_parse_mbssid
+CodeLinaro qca-wifi-host-cmn	2d5cd4f8ec6dbb1fd275b09cccd7824bf8a0d777	Qualcomm	CVE-2024-33010: qcacmn: Add check to avoid NULL pointer deference in parse MBSSID
+CodeLinaro qca-wifi-host-cmn	a3fd923c0de8baa43f931459b2e3a94254cdc965	Qualcomm	CVE-2024-21466: qcacmn: handle integer underflow in util_gen_new_ie
+CodeLinaro qca-wifi-host-cmn	992a3935fb5d21b1c80e09201b6f39f8cc03f430	Qualcomm	CVE-2024-33015: qcacmn: Fix potential OOB read in util_scan_parse_rnr_ie
+CodeLinaro qcacld-3.0	f4743c978bbea4f7e05902f7c52d181f64e805b4	Qualcomm	CVE-2026-65073: qcacld-3.0: Fix UAF by nullifying limAssocResponseData after free
+CodeLinaro qcacld-3.0	ea42d5d46342508fdddfbb4a6a01cd978f757d99	Qualcomm	CVE-2024-33069: qcacld-3.0: Remove use-after-free of frame in tx mgmt send
+CodeLinaro qcacld-3.0	685e5c9a53e754d4eb67211ed5ec7b4144bbfcd1	Qualcomm	CVE-2025-21429: qcacld-3.0: Correcting the TSInfo structure size according to the Spec
+Linux	a6b87bfc2ab5bccb7ad953693c85d9062aef3fdd	Alan Stern	HID: core: Harden s32ton() against conversion to 0 bits
+Linux	69c02ffde6ed4d535fa4e693a9e572729cad3d0d	Greg Kroah-Hartman	HID: core: clamp report_size in s32ton() to avoid undefined shift
+Linux	5fe63b415c636c7f4f6848a8e53bdd4bbf0c300d	Alan Stern	HID: core: Fix out-of-bounds left shift by 32 in s32ton()
+Linux	c2deafcb4c8227771f768d77ed3c0a489250e9b2	Jiale Yao	HID: logitech-dj: validate unnumbered keyboard reports
+Linux	e2aaf2d3ad92ac4a8afa6b69ad4c38e7747d3d6e	Benoît Sevens	HID: logitech-hidpp: fix race condition when accessing stale stack po…
+Linux	1547d41f9f19d691c2c9ce4c29f746297baef9e9	Günther Noack	HID: logitech-hidpp: Check maxfield in hidpp_get_report_length()
+Linux	17abd396548035fbd6179ee1a431bd75d49676a7	Günther Noack	HID: magicmouse: Do not crash on missing msc->input
+Linux	0af3b89705688af01aa06025b84fa7a1e06ba6cc	Jose Villaseñor Montfort	HID: magicmouse: do not keep a stale msc->input if no input is claimed
+Linux	0021eb09041f021c079be1022934a280f7f176c0	Georgiy Osokin	HID: picolcd: prevent NULL pointer dereference in picolcd_send_and_wa…
+Linux	e6807641ac94e832988655a1c0e60ccc806b76dc	Haotian Zhang	HID: playstation: Add missing check for input_ff_create_memless
+Linux	cee8337e1bad168136aecfe6416ecd7d3aa7529a	Günther Noack	HID: prodikeys: Check presence of pm->input_ep82
+Linux	93e5f7f6189af76a2b2e2dfe647838a7b9f99d21	Jiale Yao	HID: roccat: isku: reject short button reports
+Linux	d879e17a8b4c572c0b53b4e42a36849484e8f00c	Jiale Yao	HID: roccat: koneplus: reject short button reports
+Linux	1590b7c9bea0abe7a5d25dbfe06287c48c238a6f	Jiale Yao	HID: roccat: konepure: reject short button reports
+Linux	e95917a606f486e46f5136fc1b72190742a091d6	Jiale Yao	HID: roccat: kovaplus: reject short button reports
+Linux	493268f459bb6aeeecbc77f2204c11ad74d05213	Jiale Yao	HID: roccat: pyra: reject short button reports
+Linux	02f3607d0beb82e76481568bf631235e6a319b47	Jiale Yao	HID: roccat: ryos: reject short special reports
+Linux	76c51fdc825a0486f8d88ff896d39acec8f377b4	Jiale Yao	HID: roccat: savu: reject short special reports
+Linux	d802d848308b35220f21a8025352f0c0aba15c12	Benoît Sevens	HID: roccat: fix use-after-free in roccat_report_event
+Linux	bbff0ccbff360a5498075525005f6a913239a3d7	Xu Rao	HID: roccat: free buffered reports when destroying device
+Linux	dd613a4e45f8d35f49a63a2064e5308fa5619e29	Rahul Rameshbabu	HID: uclogic: Correct devm device reference for hidinput input_dev name
+Linux	bd07f751208ba190f9b0db5e5b7f35d5bb4a8a1e	Henry Martin	HID: uclogic: Add NULL check in uclogic_input_configured()
+Linux	ecfa6f34492c493a9a1dc2900f3edeb01c79946b	Greg Kroah-Hartman	HID: Add HID_CLAIMED_INPUT guards in raw_event callbacks missing them
+Linux	9932c9af185f8586e883d44ca562c12f4487c762	Jiale Yao	HID: zydacron: validate key report length
+Linux	8df2c1b47ee3cd50fd454f75c7a7e2ae8a6adf72	Oliver Neukum	HID: usbhid: fix deadlock in hid_post_reset()
+Linux	ec2612b8ad9e642596db011dd8b6568ef1edeaa1	Myeonghun Pak	HID: wacom: stop hardware after post-start probe failures
+Linux	9aa237cf66495b2426ddde8532e9b08a0ed83aaa	Wei Jie LAW	HID: wacom: fix OOB read in wacom_wac_pen_serial_enforce()
+Linux	2f1763f62909ccb6386ac50350fa0abbf5bb16a9	Benoît Sevens	HID: wacom: fix out-of-bounds read in wacom_intuos_bt_irq
+Linux	a8e04f3f894ccb52cfcd7e60125a9f35da4a616d	Ibrahim Hashimov	HID: wacom: validate report length in wacom_intuos_pro2_bt_irq
+Linux	2f985de0afbe9366af9d322ea20589712c1dc8fe	Matheus Alves de Almeida	HID: wacom: fix wacom_intuos_irq NULL pen_input deref
+Linux	0dd68b5d01d022fc9c5e71c82a82b0a94d3d0671	Miguel Peñaranda	usb: usbfs: fix use-after-free of usb_device in usbdev_release()
+Linux	d5559f43d76b398392b26a15cbc16d731969cd1c	Oliver Neukum	usb: core: hcd: fix possible deadlock in rh control transfers
+Linux	e263e18a9e7b1ff3e7301f0801c6ff87c31adfb6	Griffin Kroah-Hartman	usb: core: Add lock to usb_wakeup_notification()
+Linux	8a0200d14acd9db388b85cd016e68a4e60d900ec	Syed Labeeq Sajid Bukhari	usb: storage: sierra_ms: reject short SWoC info transfers
+Linux	41e99fe2005182139b1058db71f0d241f8f0078c	Desnes Nunes	usb: storage: Fix memory leak in USB bulk transport
+Linux	82b70c799281cc24506085be978b829149ba0ca4	Mathias Nyman	xhci: Prevent queuing new commands if xhci is inaccessible
+Linux	c1c8550e70401159184130a1afc6261db01fc0ce	Zilin Guan	usb: xhci: Fix memory leak in xhci_disable_slot()
+Linux	42c37c4b75d38b51d84f31a8e29427f5e06a7c2a	胡连勤	usb: xhci: Fix sleep in atomic context in xhci_free_streams()
+Linux	78203d5b54a40f0e36196ebf31c9c7a380fc8811	Breno Leitao	usb: xhci: bail out of setup if the controller is inaccessible
+Linux	7b681dd5fbf60b24a13c14661e5b7735759fb491	Badhri Jagan Sridharan	usb: typec: tcpm: Validate SVID index in svdm_consume_modes()
+Linux	3389c149c68c3fea61910ad5d34f7bf3bff44e32	Greg Kroah-Hartman	usb: typec: tcpm: bound altmode_desc[] per iteration in svdm_consume_…
+Linux	30cd2cb1abf4c4acdb1ddb468c946f68939819fb	Mark Pearson	usb: typec: ucsi: Handle incorrect num_connectors capability
+Linux	12cab1191d9890097171156d06bfa8d31f1e39c8	Deepakkumar Karn	net: usb: rtl8150: fix memory leak on usb_submit_urb() failure
+Linux	23f0e34c64acba15cad4d23e50f41f533da195fa	Zhan Jun	net: usb: rtl8150: fix use-after-free in rtl8150_start_xmit()
+Linux	327cd4b68b4398b6c24f10eb2b2533ffbfc10185	Zqiang	usbnet: Fix using smp_processor_id() in preemptible code warnings
+Linux	baa0210fb6a9dc3882509a9411b6d284d88fe30e	Dmitry Torokhov	Input: atmel_mxt_ts - fix boundary check in mxt_prepare_cfg_mem
+Linux	2905281cbda52ec9df540113b35b835feb5fafd3	Greg Kroah-Hartman	Input: usbtouchscreen - clamp NEXIO data_len/x_len to URB buffer size
+Linux	b97053df0f04747c3c1e021ecbe99db675342954	Chengfeng Ye	ALSA: usb-audio: fix null pointer dereference on pointer cs_desc
+Linux	3c318f97dcc50b2e0556a1813bd6958678e881fd	Cássio Gabriel	ALSA: usb-audio: stop parsing UAC2 rates at MAX_NR_RATES
+Linux	0718a78f6a9f04b88d0dc9616cc216b31c5f3cf1	Takashi Iwai	ALSA: usb-audio: Kill timer properly at removal
+Linux	9f2c0ac1423d5f267e7f1d1940780fc764b0fee3	Jeongjun Park	ALSA: usb-audio: fix race condition to UAF in snd_usbmidi_free
+Linux	632108ec072ad64c8c83db6e16a7efee29ebfb74	Haein Lee	ALSA: usb-audio: Fix NULL pointer dereference in snd_usb_mixer_contro…
+Linux	930e69757b74c3ae083b0c3c7419bfe7f0edc7b2	Berk Cem Goksel	ALSA: usb-audio: Fix use-after-free in snd_usb_mixer_free()
+Linux	a68a688ce220f1b359bec53fa38d1504314dc70f	Takashi Iwai	ALSA: usb-audio: Use fixed control index for us16x08 mixer elements
+Linux	5526c1c6ba1d0913c7dfcbbd6fe1744ea7c55f1e	Shipei Qu	ALSA: usb-mixer: us16x08: validate meter packet indices
+Linux	54f9d645a5453d0bfece0c465d34aaf072ea99fa	Jun Seo	ALSA: usb-audio: Use correct version for UAC3 header validation
+Linux	f8f680609c2b3ab795ffcd6f21585b6dfc46d395	Maoyi Xie	usb: gadget: composite: fix dead empty check in the USB_DT_OTG handler
+Linux	f63edb54d8f738f9c21e2068c777ae1c097df6b7	Michael Bommarito	usb: gadget: configfs: fix out-of-bounds read of qw_sign
+Linux	cfd6f1a7b42f62523c96d9703ef32b0dbc495ba4	Owen Gu	usb: gadget: f_fs: Fix epfile null pointer access after ep enable.
+Linux	3137b243c93982fe3460335e12f9247739766e10	Tyler Baker	usb: gadget: f_fs: initialize reset_work at allocation time
+Linux	569dd7e5dcffe1e1c6b26ca2cd3be57eb433e082	Neill Kapron	usb: gadget: f_fs: Prevent deadlock during ep0 read loop
+Linux	9cd072788c76595529eb38f42bf94d23852f8534	Yuchao Zhang	usb: gadget: f_fs: Fix NULL pointer dereference in FUNCTIONFS_ENDPOIN…
+Linux	4e0a88254ad59f6c53a34bf5fa241884ec09e8b2	Michael Zimmermann	usb: gadget: f_hid: move list and spinlock inits from bind to alloc
+Linux	2c0f5ca48674a5b5f9fa4a9c3325aa48053af0bc	Jeffin Philip	usb: gadget: f_mass_storage: fix null pointer dereference in fsg_comm…
+Linux	e84caed6e7f58d96ea2e4aaa0b947ab05faa451b	Keisuke Tsukuda	usb: gadget: f_mass_storage: ignore class requests while inactive
+Linux	450fa94d7ae9fc91c3df525f5d1322bf8fecf7b2	Yu Zhang	usb: gadget: f_mass_storage: take filesem in nofua store to fix backi…
+Linux	5650c18d93a1db7e27cb5a40b394747eb4686d5b	Fan Wu	usb: gadget: f_midi: cancel pending IN work before freeing the midi o…
+Linux	78a8d6537f1de34770e460edee360b556ef40427	Sonali Pradhan	usb: gadget: f_midi: fix UAF race during IN request handling
+Linux	8f993d30b95dc9557a8a96ceca11abed674c8acb	Greg Kroah-Hartman	usb: gadget: f_ncm: validate minimum block_len in ncm_unwrap_ntb()
+Linux	1febec7e47cdcd01f43fb0211094e3010474666e	Sonali Pradhan	usb: gadget: f_ncm: validate datagram bounds in ncm_unwrap_ntb()
+Linux	6b1c8a9403a26cb0fed7a648916c74dc236da591	Sonali Pradhan	usb: gadget: f_ncm: Use unsigned int for ndp_index
+Linux	21b5bf155435008e0fb0736795289788e63d426f	Griffin Kroah-Hartman	usb: gadget: function: rndis: add length check for header
+Linux	95f90eea070837f7c72207d5520f805bdefc3bc5	Griffin Kroah-Hartman	usb: gadget: function: rndis: add length check to response query
+Linux	858965947081d10d41d9a1010a540d3d5eea958b	Sonali Pradhan	usb: gadget: u_audio: Fix use-after-free on sound card disconnect
+Linux	e1eabb072c75681f78312c484ccfffb7430f206e	Kuen-Han Tsai	usb: gadget: u_ether: Fix race between gether_disconnect and eth_stop
+Linux	ea6cf69ad03c8d85138830c0d2c3b946b5ae231d	Brian Ellis	usb: gadget: u_serial: fix NULL deref in gs_close() after failed open
+Linux	b70dc75e85ba968b7b76eebfe5d63000080b875b	Muhammad Bilal	usb: gadget: uvc: clamp SEND_RESPONSE length to the response buffer
+Linux	6e74ac5c596fd246e37eadfc354567179ccbe9aa	Jeffin Philip	usb: gadget: fix null pointer dereference in usb_put_function_instance()
+Linux	616a63ff495df12863692ab3f9f7b84e3fa7a66d	Alan Stern	USB: dummy-hcd: Fix locking/synchronization error
+Linux	d5e5cd3654d2b5359a12ea6586120f05b28634ee	Jinchao Wang	usb: gadget: dummy_hcd: prevent fifo_req reuse during giveback
+Linux	b263ff9b0fc5c1f371d65c4eb196b31263d039ff	Alan Stern	USB: gadget: dummy-hcd: Fix wait for outstanding request completions
+Linux	3abd29c61d2ef37c4102cf755b18be53bb9dbea6	Dmitry Torokhov	Input: evdev - sanitize event type index when fetching event masks
+Linux	90f305f2c7a30257c683e13f4bf7c798eea992a0	Dmitry Torokhov	Input: evdev - fix information leak in evdev_pass_values()
+Linux	8b852965b8eaf910c314dc346967ed82c8d4f235	Iván Ezequiel Rodriguez	Input: evdev - zero absinfo before partial copy in EVIOCSABS
+Linux	2ae35f090d029d2d8491b0a7f98a04c5c05d0a44	Dmitry Torokhov	Input: destroy force-feedback device on input unregistration
+Linux	f84819ef8d66931ee3998fee3c4f03230f4cb6cc	Iván Ezequiel Rodriguez	Input: zero ff_effect before compat copy in input_ff_effect_from_user
+Linux	4cda78d6f8bf2b700529f2fbccb994c3e826d7c2	Mikhail Gavrilov	Input: uinput - fix circular locking dependency with ff-core
+Linux	e0da8a8cac74f4b9f577979d131f0d2b88a84487	Ziqing Chen	ALSA: control: Validate buf_len before strnlen() in snd_ctl_elem_init…
+Linux	d4febca239be3c91498762dd0535a87d4af1eabc	Takashi Iwai	ALSA: control: Fix UAF in snd_ctl_elem_add() on card disconnect
+Linux	f421be924fec67f74bb0b6988ea8f0a3480df2a7	Takashi Iwai	ALSA: jack: Fix kctl free at error in snd_jack_kctl_new()
+Linux	d5dd05c1f72a95d8ab06828d7272a185ad2b9185	Cen Zhang	ALSA: pcm: Remove channel-map controls before freeing substreams
+Linux	680be9f82d4977d3410c513d3bfe912d100f64fc	Cen Zhang	ALSA: pcm: Protect the unregister notifier traversal
+Linux	f495b6c4c8594122918552c9be2b51eb71647cd9	Norbert Szetei	ALSA: pcm: wake linked drain waiters on unlink
+Linux	acac7b5e07349a9d10d78873afb4b93cd1dc721f	Takashi Iwai	ALSA: pcm: Fix race between non-atomic ops and trigger-start
+Linux	d1e57f8fb7a6b6d32a4aaa31fd6fc4c77339608f	Cen Zhang	ALSA: pcm: Unlink substreams before releasing them
+Linux	1e713f9bb2ac583521f06b0eb4e22440b1e3d078	Nguyen Ngoc Thang	ALSA: pcm: set timer->private_data before registering the PCM timer
+Linux	8c3529f0a8faaac7d73333486f69da1617ecc579	Cen Zhang	ALSA: rawmidi: Drain input work before freeing the runtime
+Linux	053a401b592be424fea9d57c789f66cd5d8cec11	Takashi Iwai	ALSA: timer: Fix UAF at snd_timer_user_params()
+Linux	14511c9b54ceeeef487409d73947c89ee8563590	HyeongJun An	ASoC: dapm: Fix off-by-one check on the second enum channel
+Linux	03f449b5de36a25fc5eba7dabf2b4494389bdb91	Yousef Alhouseen	HID: hiddev: keep state alive through disconnect unlock
+Linux	baeb66fbd4201d1c4325074e78b1f557dff89b5b	Jimmy Hu	usb: gadget: udc: fix use-after-free in usb_gadget_state_work
+Linux	207853d46f7ef2e28042344a1468da8754c3ddbf	Yousef Alhouseen	HID: synchronize input before cleaning up a failed probe
+Linux	590cc4d782487632a52f37c2171bee1eeea29627	HyeongJun An	HID: logitech-dj: Fix maxfield check in DJ short report validation
+Linux	db8d634128d2ba88d79c0b601e983ebe14bb0519	Jose Villaseñor Montfort	HID: magicmouse: prevent unbounded recursion in magicmouse_raw_event()
+Linux	43fae42628a8c10fa8981773d7ec9f1a367821a7	Michael Bommarito	HID: roccat: bound device-supplied profile index
+Linux	ddce9641ce924ed91ec8304577e463823a29ffaf	Vicki Pfau	HID: steam: Rearrange teardown sequence
+Linux	1015c27a5e1a63efae2b18a9901494474b4d1dc3	Alan Stern	USB: core: Limit the length of unkillable synchronous timeouts
+Linux	26d56a9fcb2014b99e654127960aa0a48a391e3c	Owen Gu	usb: uas: fix urb unmapping issue when the uas device is remove durin…
+Linux	ff44dfb03a293bf30e31f98772a1dd316a6071d1	Arthur Gautier	xhci: fix lost bounce buffers on TDs spanning several ring segments
+Linux	a1e077a3f76eea0dc671ed6792e7d543946227e8	Deepanshu Kartikey	net: usb: asix: validate PHY address before use
+Linux	1739a976312e110c93a8dee66a1cdf893a1b187e	Will Porter	ALSA: usb-audio: Complete cleanup after system-resume errors
+Linux	eed0e9583a290e6adbe3a8480bdae911f31e1ed9	Gichoon Han	ALSA: usb-audio: Drop capture packets with bogus actual_length
+Linux	6e7247d8f5fefeceb0bb9cc80a5388a636b219cd	Takashi Iwai	ALSA: usb-audio: Avoid potential endless loop in convert_chmap_v3()
+Linux	048884b782b137229399b9f727b6437d9b4f1071	Keisuke Tsukuda	usb: gadget: composite: avoid warning on aborted delayed status
+Linux	4e036c10e7f4df5d951c69cc3697bc8e209c6d02	Michael Bommarito	usb: gadget: f_fs: copy only received bytes on short ep0 read
+Linux	bdab5605259ba5d6ff927c1a85cc83eb3ecfdacc	Jeffin Philip	usb: gadget: uvc: fix dangling pointers in uvc_function_bind() and uv…
+Linux	eba2936bbe6b752a31725a9eb5c674ecbf21ee7d	Jimmy Hu	usb: gadget: uvc: fix NULL pointer dereference during unbind race
+Linux	aee83c204f80d56b4d55f53acdb8594308ddcd4a	YuanZhe Liu	ALSA: hwdep: Serialize DSP load requests
+Linux	9b1dbd69ba6f8f8c69bc7b77c2ce3b9c6ed05ba6	Mehul Rao	ALSA: pcm: fix use-after-free on linked stream runtime in snd_pcm_dra…
+Linux	88fe2e3658726cb21ff2dcf9770bf672f9b9d31b	Ji'an Zhou	ALSA: PCM: Fix wait queue list corruption in snd_pcm_drain() on linke…
+Linux	9b110a9dcecc59516c77cb3c0caf1f492f75df2d	Yilin Zhang	ALSA: pcm: Serialize PCM mmap with buffer reallocation to fix page UAF
+Linux	91d0048a97e0fdc0a071caa0ba59e659bc6f84df	Takashi Iwai	ALSA: pcm: Add refcount for races between drain and unlink
+Linux	95bc5c225513fc3c4ce169563fb5e3929fbb938b	matteo.cotifava	ASoC: soc-core: flush delayed work before removing DAIs and widgets
+Linux	0f554506a3fc6a21e714adf38cc3eb0ffe1bb452	Johan Hovold	driver core: fix parent lock use-after-free on USB disconnect
+Linux	0ff37294c41bd925258893310398bc2b45fcd4a7	Jiale Yao	HID: prodikeys: validate fixed-format MIDI reports
+Linux	846c499a65816d13f1186e3090e825e8bb8bcb8b	Wenjie Qi	f2fs: validate orphan inode entry count
+Linux	ce2739e482bce8d2c014d76c4531c877f382aa54	Chao Yu	f2fs: fix to avoid UAF in f2fs_write_end_io()
+Linux	dd3114870771562036fdcf5abe813956f36d224d	Ruipeng Qi	f2fs: fix potential deadlock in f2fs_balance_fs()
+Linux	cfcd0e49a178b3dac2c0ece656079081dbf5da74	Samuel Moelius	f2fs: validate inline dentry name lengths before conversion
+Linux	d33f89b34aa313f50f9a512d58dd288999f246b0	Deepanshu Kartikey	f2fs: invalidate dentry cache on failed whiteout creation
+Linux	080833a32fd5dc10b3acf2fa9af9b3213e6cb617	Kaixuan Li	f2fs: bound the SIT/NAT bitmaps by the checkpoint pack
+Linux	5422fe71d26d42af6c454ca9527faaad4e677d6c	Edward Adam Davis	ext4: avoid infinite loops caused by residual data
+Linux	2acb5c12ebd860f30e4faf67e6cc8c44ddfe5fe8	Tejas Bharambe	ext4: validate p_idx bounds in ext4_ext_correct_indexes
+Linux	0cd8feea8777f8d9b9a862b89c688b049a5c8475	Alexey Nepomnyashih	ext4: add i_data_sem protection in ext4_destroy_inline_data_nolock()
+Linux	892e1cf17555735e9d021ab036c36bc7b58b0e3b	Deepanshu Kartikey	ext4: refresh inline data size before write operations
+Linux	356227096eb66e41b23caf7045e6304877322edf	Yuto Ohnuki	ext4: replace BUG_ON with proper error handling in ext4_read_inline_f…
+Linux	9333cc809f0a89e001b814155a6cb8903a6274df	Xiang Mei	ext4: fix out-of-bounds read in ext4_read_inline_dir()
+Linux	ed9356a30e59c7cc3198e7fc46cfedf3767b9b17	Deepanshu Kartikey	ext4: convert inline data to extents when truncate exceeds inline size
+Linux	bbae5e26222e901ca412927ef8b4662e6586171a	Hengyu Liang	ext4: do not report inline conversion allocation failures as fs errors
+Linux	7461c60b9c6a839b13ad4c3490681a0cf5aa0637	Yun Zhou	ext4: skip extra isize expansion during mount to prevent deadlock
+Linux	3822743dc20386d9897e999dbb990befa3a5b3f8	Helen Koike	ext4: reject mount if bigalloc with s_first_data_block != 0
+Linux	b97cb7d6a051aa6ebd57906df0e26e9e36c26d14	Karina Yankevich	ext4: xattr: fix null pointer deref in ext4_raw_inode()
+Linux	77d059519382bd66283e6a4e83ee186e87e7708f	Sohei Koyama	ext4: fix missing brelse() in ext4_xattr_inode_dec_ref_all()
+Linux	54b6bd40898de7906acb2bccc9a96d1b8e6b4323	Matthias Goergens	ext4: stop retrying saturated xattr cache entries
+Linux	986835bf4d11032bba4ab8414d18fce038c61bb4	Ye Bin	jbd2: avoid bug_on in jbd2_journal_get_create_access() when file syst…
+Linux	5701875f9609b000d91351eaa6bfd97fe2f157f4	Ye Bin	ext4: fix out-of-bound read in ext4_xattr_inode_dec_ref_all()
+Linux	8cafcb881364af5ef3a8b9fed4db254054033d8a	Zhiyu Zhang	fat: avoid parent link count underflow in rmdir
+Linux	4e3d1b2c48ca6c55f1e9ca7f8dccc76f120f276c	Jann Horn	fuse: limit FUSE_NOTIFY_RETRIEVE to uptodate folios
+Linux	9c954499d43aefac01c5dfb57a82b13d2dcf4b94	Jann Horn	fuse: reject fuse_notify() pagecache ops on directories
+Linux	a078484921052d0badd827fcc2770b5cfc1d4120	Joanne Koong	fuse: re-lock request before replacing page cache folio
+Linux	b5befa80fdbe287a98480effed9564712924add5	Joanne Koong	fuse: re-lock request before returning from fuse_ref_folio()
+Linux	01d0f3d294af126f517d92c11e100525537f8be4	Joanne Koong	fuse: don't launder folios of a bad inode
+Linux	f7585e1ce3418ec282485854b3d8d31c6a961e37	Joanne Koong	fuse: don't drop destination page cache on a zero byte copy reply
+Linux	755b5c5c9277be251a51623d6065abab948c61bc	Chris Mason	ovl: do not copy up an xattr value that was never read
+Linux	f635192ad223d2009ee640b63adf5ce3198aa338	Chris Mason	ovl: do not copy up a dentry that was removed
+Linux	65bf000962a33ec9d2488e4e1797b6cf630abcbb	Chris Mason	ovl: take a snapshot of the name for copy up
+Linux	cbec8610ec5aaf35df50094ff639febc23f20773	Chris Mason	ovl: set OVL_WHITEOUTS before publishing the upper dir
+Linux	16d319e12328acafeafd3eecdf09c46d7fb43452	Chris Mason	ovl: hold a reference on the parent in readdir
+Linux	76149d53502cf17ef3ae454ff384551236fba867	Jinliang Zheng	procfs: fix missing RCU protection when reading real_parent in do_tas…
+Linux	00633c4683828acd5256fa8d5163f440d74bbe71	Mingyu Wang	fs/fcntl: fix SOFTIRQ-unsafe lock order in fasync signaling
+Linux	61d58591aa0188bf2463e263962256316ff8b576	Christian Brauner	coredump: hold RCU while releasing parked threads
+Linux	378acf3cf19b6af6cba55e8dd1154c4e1504bae8	Bryam Vargas	f2fs: bound i_inline_xattr_size for non-inline-xattr inodes
+Linux	cd6d8b1891395b681f2060916a4b83880b765698	Chao Yu	f2fs: fix to fetch ino via ino_of_node() under cache lock
+Linux	7ad760b1be330ae39e67fa0f405bb6518f82c861	Nhat Tran	watchdog: core: Don't report time left for a stopped watchdog
+Linux	f0c21f107b22100840b176b244a54b21bdba8aa9	Jérémy Jean	xfrm: fix selector matching for IPv6 atomic fragments
+Linux	66a8ea84d849423c832910f3be3cabe1f2dd0d56	Zhiling Zou	xfrm: ipcomp: account full fragment pages in truesize
+Linux	0f48b1d42710f417bfb005f776423cd740ca86b5	Henry Martin	net: fix xfrm_state refcount underflow and leak in skb_ext COW
+Linux	ee5c8fcd02634e5a694f7fdcd352a0b0eb90de6a	David Hildenbrand (Arm)	net: skbuff: limit folio refcount when copying skb frag references
+Linux	90fecf4749729166fc823ffe101d27e595cb5fde	Chris Mason	tcp: drain the queues of a listen() that fails
+Linux	fe32ee624fcc48f85bd798e37929ad110216ca71	Florian Westphal	netfilter: conntrack: limit master chain depth
+Linux	780a1d2de86a923b0dd6fb8e1fdf4ab3fcf7b0ea	Wentao Guan	inet: reject unhashed sockets during timewait purge
+Linux	ee511454c59ba3d8a5a8e4118dcc659204db81ba	David Hildenbrand (Arm)	net: skbuff: limit folio refcount when splicing from sockets
+Linux	ff73a2bb558f1279aa7d9c83285f93d2d644e558	Henry Martin	net: initialize sk_peer_lock in cloned sockets
+Linux	9f2264b0730ab53993fa67460597824edae708bf	Jiayuan Chen	tcp: fix shift-out-of-bounds in SYN-ACK retransmit timers
+Linux	7edbb323bab2b2a609016014caafdb651c898249	Aditya Prakash Srivastava	ext4: use fsdata to track inline data write state and fix race
+Linux	ceac0de741bfb47ca255eee075257b3bb31f0651	Eric Dumazet	netlink: do not free nlk->groups while lockless readers can use it
+Linux	cbdd39ce42530a193c56beb206a3356cb6d01016	Pablo Neira Ayuso	netfilter: nf_nat: unregister and release hooks on error
+Linux	b83641e0ab8b20eefcc4cdc5a059f897375291a2	Alice Mikityanska	net: ipv4: Fix UDP length overflow with PMTU discover and big MTU
+Linux	0f02f0a79b33c3e1ce210837b6fcf26819306d5a	Xinsheng Zhu	usb: gadget: f_ncm: prevent double-free of OS descriptor table
+Linux	14eed1b19c6680dd9c8f6d8db5092a5fdeacb123	Juan Agustin Niccolini	tun: clear the socket file pointer on release to fix a struct file UAF
+Linux	1b1cc7056350690d9408bdd7c097777b29774282	Petr Vaganov	selinux: fix uninit-value in selinux_socket_connect_helper()
+Linux	3146702513069d070a8374e20ee0da3a256da2d0	Boyan Liu	usb: gadget: f_ncm: Fix use-after-free in ncm_wrap_ntb()
+Linux	4f34c36696bbafb7d3c94e1f6a562665dc791408	Michael Haener	mmc: core: saturate erase timeout instead of overflowing
+Linux	6f85bca6e8f038ddcd82e79e2b139e35a239446c	Kwonyong Lee (Null2Root)	perf: Fix use-after-free read of ctx->task in event_function_call()
+Linux	7aaa8f5e45a92678256c1e17f1fa2c2f45c61dd1	Eric Dumazet	ipv6: fix potential UAF caused by ip6_forward_proxy_check()
+Linux	006c8b834aed8b02bd8fb9fb05e9e7ead37d1763	Zihan Xi	net: gso: limit recursive IP-in-IP segmentation
+Linux	5636e67320563be743d47706ef4914078c27edb2	Eric Dumazet	udp: do not use a cross-family sk_rx_dst in early demux
+Linux	83a945a529d6e002dd7339c532288a931f463dba	Eric Dumazet	tcp: do not let tcp_rmem be set below 4096
+Linux	4e2b3ef19e0e04adca38442f07dd6bc93c712bf1	Hyunwoo Kim	inet: reject unhashed sockets during established lookups
+Linux	30c71476d842b094651bd7712f6c8ee8716147d0	Alexei Starovoitov	ipv6: Check the Home Address option again before its address is used
+Linux	d5e4586546974179feca305a94e07fac3e9727fe	Zhao Li	wifi: cfg80211: validate rx/tx MLME callback frame lengths before access
+Linux	6ad8de3cefdb6ffa6708b21c567df0dbf82c43a8	Eric Dumazet	ipv4: start using dst_dev_rcu()
+Linux	11709573cc4e48dc34c80fc7ab9ce5b159e29695	Eric Dumazet	ipv6: use RCU in ip6_output()
+Linux	9085e56501d93af9f2d7bd16f7fcfacdde47b99c	Eric Dumazet	ipv6: use RCU in ip6_xmit()
+Linux	6b222adeb9340306e2ff97127c76117abb9b3df8	Zhiling Zou	net: cap advertised IP tunnel headroom
+Linux	858d2a4f67ff69e645a43487ef7ea7f28f06deae	Eric Dumazet	tcp: fix potential race in tcp_v6_syn_recv_sock()
+Linux	9b26518b6896a16b809b1e42986f4ebac7bccc1e	Eric Dumazet	ipv6: mcast: Fix potential UAF in MLD delayed work
+Linux	7a29f6bf60f2590fe5e9c4decb451e19afad2bcf	Eric Dumazet	l2tp: avoid one data-race in l2tp_tunnel_del_work()
+Linux	138d7eca445ef37a0333425d269ee59900ca1104	Luiz Augusto von Dentz	Bluetooth: L2CAP: Fix missing key size check for L2CAP_LE_CONN_REQ
+Linux	5cb81eeda909dbb2def209dd10636b51549a3f8a	Hyunwoo Kim	netfilter: ctnetlink: fix use-after-free in ctnetlink_dump_exp_ct()
+Linux	46d0d6f50dab706637f4c18a470aac20a21900d3	Eric Biggers	net/tcp-md5: Fix MAC comparison to be constant-time
+Linux	b8dbe9648d69059cfe3a28917bfbf7e61efd7f15	Keenan Dong	Bluetooth: MGMT: validate LTK enc_size on load
+Linux	20756fec2f0108cb88e815941f1ffff88dc286fe	Oleh Konko	Bluetooth: SMP: derive legacy responder STK authentication from MITM …
+Linux	f900e1d77ee0ef87bfb5ab3fe60f0b3d8ad5ba05	Florian Westphal	netfilter: conntrack: add missing netlink policy validations
+Linux	ebe560ea5f54134279356703e73b7f867c89db13	Alice Mikityanska	l2tp: Drop large packets with UDP encap
+Linux	4b9e327991815e128ad3af75c3a04630a63ce3e0	Kai Zen	net: rtnetlink: zero ifla_vf_broadcast to avoid stack infoleak in rtn…
+Linux	5c7209a341ff2ac338b2b0375c34a307b37c9ac2	Pauli Virtanen	Bluetooth: fix locking in hci_conn_request_evt() with HCI_PROTO_DEFER
+Linux	cc1ff87bce1ccd38410ab10960f576dcd17db679	Qingfang Deng	pppoe: drop PFC frames
+Linux	ba9db6f907ac02215e30128770f85fbd7db2fcf9	Jakub Kicinski	net: clear the dst when changing skb protocol
+Linux	87a1e0fe7776da7ab411be332b4be58ac8840d10	Eric Dumazet	ipv4: free net->ipv4.sysctl_local_reserved_ports after unregister_net…
+Linux	1d6123102e9fbedc8d25bf4731da6d513173e49e	Kuniyuki Iwashima	Bluetooth: hci_core: Fix use-after-free in vhci_flush()
+Linux	5057e1aca011e51ef51498c940ef96f3d3e8a305	Jamal Hadi Salim	net/sched: act_api: use RCU with deferred freeing for action lifecycle
+Linux	dd214733544427587a95f66dbf3adff072568990	Michael Bommarito	Bluetooth: L2CAP: reject BR/EDR signaling packets over MTUsig
+Linux	cabd1a976375780dabab888784e356f574bbaed8	Eric Dumazet	net/sched: cls_u32: use skb_header_pointer_careful()
+Linux	983512f3a87fd8dc4c94dfa6b596b6e57df5aad7	Sebastian Andrzej Siewior	net: Drop the lock in skb_may_tx_timestamp()
+Linux	a622d2e9608c9dff47fc2e5759ac7aa3a836b45d	Xiang Mei	netfilter: ebtables: terminate table name before find_table_lock()
+Linux	efb8763d7bbb40cff4cc55a6b62c3095a038149c	Wyatt Feng	net: ipv4: bound TCP reordering sysctl writes and MTU probe sizes
+Linux	a75d99f46bf21b45965ce39c5cfb3b8bb5ffb1aa	Nuoqi Gui	seg6: validate SRH length before reading fixed fields
+Linux	f62c41b4910e65da396ec9a8c40c1fe7fe82e449	Yizhou Zhao	netfilter: nf_conncount: fix zone comparison in tuple dedup
+Linux	e2ac3b242c37dff323a964962e43854f4b1a2b79	Maoyi Xie	net: ip6_vti: require CAP_NET_ADMIN in the device netns for changelink
+Linux	2641a9e0a1dd4af2e21995470a21d55dd35e5203	Runyu Xiao	Bluetooth: L2CAP: cancel pending_rx_work before taking conn->lock
+Linux	36230936468f0ba4930e94aef496fc229d4bb951	Zhao Li	wifi: cfg80211: validate PMSR FTM preamble range
+Linux	a39789f211b8a4125f0c70e05b30cf715f4f187d	Zhiling Zou	net: bridge: stop fast-leave after deleting a port group
+Linux	598dbba9919c5e36c54fe1709b557d64120cb94b	Hyunwoo Kim	Bluetooth: SCO: Fix use-after-free in sco_recv_frame() due to missing…
+Linux	edf0730be33696a1bd142792830d392129e495cc	Cen Zhang	wifi: cfg80211: cancel sched scan results work on unregister
+Linux	8211a26324667980a463c069469a818e71207e02	Maoyi Xie	net: ipip: require CAP_NET_ADMIN in the device netns for changelink
+Linux	4ff9548d84945d2cbf9e4c207288063a200ea397	Zihan Xi	ipv4: Fix fib_nlmsg_size() for RTA_VIA nexthops
+Linux	dedd34b0f2310e28c5f6d4875cfbf4b7ed821c01	Zijie Huang	net/sched: reject overly deep qdisc hierarchies
+Linux	21b5953e7494c16a42e6cd8cf110e18d13ae4a6b	Qihang Tang	packet: use consistent hard_header_len in TX_RING send path
+Linux	c283e9ada7fcb7dd4b10592623086b2e6d2f9925	Xiang Mei (Microsoft)	xfrm: fix sk_dst_cache double-free in xfrm_user_policy()
+Linux	71283aaa6c65b3cec84caf1dc78560985737641f	Weiming Shi	xdp: fix zero-copy frame layout
+Linux	d4e359b3608a0e184bbe8d61a5c3b50d0831c44a	Victor Nogueira	net/sched: cls_api: fix teardown of an adopted proto on insert-race loss
+Linux	25ae123db10ba9ab890b56bcdb0a4363aee8529a	Eric Dumazet	net: bridge: remove stale rcu_barrier() in br_multicast_dev_del()
+Linux	241ccd2fed9051db443aadce248fc0ab30f55e97	Florian Westphal	netfilter: nf_conntrack_expect: zero at allocation time
+Linux	19b4ed644d68098cc62ab612727f40d30f43476c	Zihan Xi	ipv6: fix fib6 walker UAF on seq stop
+Linux	6973a21ee73c5567f883813c8ef414774b45892f	Zhiling Zou	ipv6: xfrm: use full sockets in local error paths
+Linux	a3f315be9d30eeb6938d11fa17fd4b32d52f7c42	Xuanqiang Luo	ip_gre: Reject enabling collect metadata through changelink
+Linux	56d82862a0a243ac14ba11b6d7b57ddc2d064b95	Dairui Zhang	af_packet: fix integer overflow in prb_calc_retire_blk_tmo()
+Linux	6785011f8b16abf40b1e9d8b2e332232b3e68822	Michael S. Tsirkin	ipv4: validate checksum_start before completing checksum
+Linux	2cf81fc9505b148b1b70068303ea6ea4b1212403	Ilkka Lappeteläinen	net/packet: prevent TX_RING byte count overflow
+Linux	a10a2f80476d166fd81c361ec0319493671b694e	Zhao Li	wifi: mac80211: keep fallback association elements alive
+Linux	f202578efc738b883cfa04889eb97328914265a7	Eric Dumazet	flow_dissector: avoid u16 truncation of hlen in bpf_flow_dissect()
+Linux	99bda1ecbd56905f8bd934b9cdccd3bd251192b1	Eric Dumazet	flow_dissector: avoid u16 truncation of skb->len when computing thoff
+Linux	8bf659bd54e1f00e34cf5244b1d289c506fa47c0	Kyle Zeng	netlink: reset skb headers before unicast and multicast filtering
+Linux	15fb9e3cea55fbc378261ce35a32b0f8828f0000	Yuqi Xu	wifi: mac80211: minstrel_ht: validate fixed rate index
+Linux	8bc60db48e8cba35488bbd6e1f94aa990afa275a	Daehyeon Ko	ip6_gre: remove obsolete ERSPAN PMTU update
+Linux	7cbd0c4cebe4c9f678d15e6b9ba975e1155a107f	Matt Bobrowski	bpf: Fix UAF in sock clone early bailouts
+Linux	ffb668669ce4144347973d8b2fad449e9be0563d	Daehyeon Ko	ipv6: do not restart DAD for a dead ifaddr
+Linux	d3ff07f5acc573e5f72bf1c581bae5d05191ba61	Kamil Sawicki	net: limit priority VLAN untag depth
+Linux	86de3a1118a16dbbbe5fabe9aa20ffb93c072ed5	Qihang	xfrm: interface: validate the IP header on xmit
+Linux	a518b9a9ef6ee3b18ecdf6ba5360c608aaf969e9	Siwei Zhang	Bluetooth: L2CAP: Only accept connection responses to outstanding req…
+Linux	c78b47704934e44442f4e48bfdcc99039e3b85a5	Kyle Zeng	net: require a full socket in sock_confirm_neigh()
+Linux	968f2b94a5964b75d9c0da84523e42530c1891f0	Kalpesh Solanki	tun: disallow setting IEEE 802.15.4 and 6LoWPAN link types via TUNSET…
+Linux	e573df093ef849bb7c763aed591cb6556b110671	Jun Yang	net: bridge: use one headroom snapshot for ND replies
+Linux	3029ca2112d7bee4d3e3eadd02decdb3eddb9485	Zhao Li	wifi: mac80211: bound pending IBSS station allocations
+Linux	ee1a5e92dba0a98cabe476c780e3af4f0ab88b27	Zhao Li	wifi: mac80211: bound pending OCB station allocations
+Linux	9461613afc59acef44a0071b0dd5075f6e993ffe	Florian Westphal	netfilter: nfnetlink_queue: hold nfnl mutex in event notifier
+Linux	0bb8eab29b55045281a4963d4557f2776cdf8cfa	Jamal Hadi Salim	net/sched: cls_api: reclaim an empty proto on the error path
+Linux	1799d8abeabc68ec05679292aaf6cba93b343c05	Jiayuan Chen	xfrm6: fix uninitialized saddr in xfrm6_get_saddr()
+Linux	2821e85c058f81c9948a2fb1a634f7b47457d51c	Kuniyuki Iwashima	net: fib_rules: Don't dump dying fib_rule in fib_rules_dump().
+Linux	15a80cc8263abd50132a05d1b06824de8e28abcb	Zhao Li	Bluetooth: L2CAP: Clear request identifiers on incoming LE connections
+Linux	504bdcb8c1566a6f887f9accebe1aa99b502ae97	Eric Dumazet	tcp: tcp_metrics: use the socket netns, not the dst device netns
+Linux	cbfe53599eebffd188938ab6774cc41794f6f9d5	Florian Westphal	netfilter: ebtables: zero chainstack array
+Linux	75f8cf22463d82bb1fb0239a3d485fc8f4c8ef03	Jiayuan Chen	bpf: Fix out-of-bounds read of rtt_min in sock_ops
+Linux	66eba0ffce3b7e11449946b4cbbef8ea36112f56	Florian Westphal	netfilter: conntrack_irc: fix possible out-of-bounds read
+Linux	990348e5bb457697c2f1f7f7b65154a3334d9d2b	Sechang Lim	tcp: clear sock_ops cb flags before force-closing a child socket
+Linux	1b47026fb4b35bac850ad6e8a4ad7fc018e09ebc	Wyatt Feng	netfilter: xt_connmark: reject invalid shift parameters
+Linux	2c018cc4842c33f0c732962e2ab58635e8ae5823	Chengfeng Ye	netfilter: nf_log: unregister loggers before per-net teardown
+Linux	62443dc21114c0bbc476fa62973db89743f2f137	Zhengchuan Liang	netfilter: require Ethernet MAC header before using eth_hdr()
+Linux	8f15b5071b4548b0aafc03b366eb45c9c6566704	David Carlier	netfilter: ctnetlink: use netlink policy range checks
+Linux	c1df9c0c0536393de43310f84ca4f8b217271a00	Kyle Zeng	tcp: fix reordering addition overflow in MTU probing
+Linux	37b3009bf5976e8ab77c8b9a9bc3bbd7ff49e37f	Bharath Reddy	Bluetooth: fix memory leak in error path of hci_alloc_dev()
+Linux	8d6cd188508513503805c156165de38e4e4a8615	Zhiling Zou	ipv6: flowlabel: cap duplicate leases per socket
+Linux	f675070191f202010b010160b509a543dd232ae6	Juan Agustin Niccolini	tcp: Fix the SO_REUSEPORT bind cache admitting a conflicting socket
+Linux	ae12bd0175b218deb33f013587d56e17dcd7d2bb	Jianbo Liu	xfrm: Give GC list nodes their own storage
+Linux	3744b0964d5267c0b651bcd8f8c25db6bf4ccbac	Daniel Borkmann	ipv6: Implement limits on extension header parsing
+Linux	546daf344420b5dce27eded3ad15be12628dd185	Eric Dumazet	net: fix frag_list leak in skb_segment_list() error path
+Linux	a84b6fedbc97078788be78dbdd7517d143ad1a77	Xiang Mei	netfilter: nf_log: validate MAC header was set before dumping it
+Linux	ae89f2724db1afa96a1f1b661174fc41ae1e88fa	Chase Hiltz	ipv4: route: don't blackhole in-use routes when retiring fnhe routes
+Linux	6aea62e433fe1b586202a5fee8b5807ce635e1d7	Zhiling Zou	net: ipv6: clear suppressed fib6 rule result
+Linux	dd47bcf279f1083f09bf5266890b26263361022b	Kuniyuki Iwashima	ip6_gre: Call ip6erspan_tunnel_unlink_md() in ip6erspan_changelink().
+Linux	b0f02608fbcd607b5131cceb91fc0a035264e61c	Pablo Neira Ayuso	netfilter: conntrack: call nf_ct_gre_keymap_destroy() if master helpe…
+Linux	a6d28eb8efe96b3e35c92efdf1bfacb0cccf541f	Florian Westphal	netfilter: nf_conntrack_h323: don't pass uninitialised l3num value
+Linux	b45d37740cfb4bdfccef3fbd9fd970fd3224438f	Jhonata Poma-Hansen	netlink: check sk_rcvbuf before charging the dump skb
+Linux	718be204b941a3fe9df1760aebb5254f9f8d3e61	Tahera Fahimi	xfrm: prevent policy_hthresh.work from racing with netns teardown
+Linux	a96c5299bd7305eb984377681eb3222a57376405	Christian Brauner	unicode: free the map after a grace period
+Linux	29ab768277617452d88c0607c9299cdc63b6e9ff	Bart Van Assche	PM: runtime: Fix a race condition related to device removal
+Linux	732e3e10234cbe302d0dcbaa98c91c66628209cb	Karl Mehltretter	klist: avoid accesses after waking klist_remove()
+Linux	fe680d8c747f4e676ac835c8c7fb0f287cd98758	Mikulas Patocka	dm-verity: fix unreliable memory allocation
+Linux	51a8de6c50bf947c8f534cd73da4c8f0a13e7bed	Samuel Page	fuse: reject oversized dirents in page cache
+Linux	ee3f011250104129893d8e9599147e457d4d7280	Matthew Wilcox (Oracle)	fs: Free any excess xarray nodes in clear_inode()
+Linux	e4037689a366743c4233966f0e74bc455820d316	Manish Nagar	usb: dwc3: Fix race condition between concurrent dwc3_remove_requests…
+Linux	d250bdf531d9cd4096fedbb9f172bb2ca660c868	Yang Erkun	ext4: fix iloc.bh leak in ext4_xattr_inode_update_ref
+Linux	ca81109d4a8f192dc1cbad4a1ee25246363c2833	Zilin Guan	ext4: fix memory leak in ext4_ext_shift_extents()
+Linux	d3ec78f8f8d48a04a9fac38d47275c34645e5103	Dmitry Vyukov	firmware_loader: Fix recursive lock in device_cache_fw_images()
+Linux	20b436c1ae8d37032f888c725915729830dc52f2	Linus Torvalds	assoc_array: don't lose objects when a root shortcut is split at level 4
+Linux	2a62c32760a8fbf464a7388853d19bc62c5cc423	Linus Torvalds	assoc_array: don't lose objects when a shortcut is split on a word bo…
+Linux	a82c8a05e86f3f84e09698f65b4515b5d04633f6	Michael Bommarito	assoc_array: trim the final shortcut word using the current chunk end
+Linux	28c1ef094e7c86977d9bf570dc0362fc54e36437	Hao-Qun Huang	f2fs: reject overlapping move range after len expansion
+Linux	8173f7e2ce67e6ca1d4763f3da14e5b01ce77456	Cen Zhang (Microsoft)	rhashtable: clear stale iter->p on table restart
+Linux	a66e3b5bacf38d6ab29fa05a9754f7a114485605	Dawei Feng	bpf: NUL-terminate replaced sysctl value
+Linux	adbe2cdf75461891e50dbe11896ac78e9af1f874	Morduan Zang	net: usb: rtl8150: free skb on usb_submit_urb() failure in xmit
+Linux	6541fbc942f3b63bb8bd44e34eee6223e0abe719	Thomas Weißschuh (Schneider Electric)	timekeeping: Update offsets on sequence counter retry in ktime_get_up…
+Linux	40adffec8c0090533dfaa863ced7901b60bbf1dc	Johan Hovold	serial: fix TIOCMIWAIT race
+Linux	01fba45deaddcce0d0b01c411435d1acf6feab7b	Chao Yu	f2fs: fix return value of f2fs_recover_fsync_data()
+Linux	3adf7ae18bf42601246031002287c103a27df307	Zizhi Wo	fs: aio: reject partial mremap to avoid Null-pointer-dereference error
+Linux	b3c9843589257631bac18f30655e82d88970688a	Nanzhe Zhao	f2fs: remove mappedtodisk flag usage in mmap write path
+Linux	46066e3a06647c5b186cc6334409722622d05c44	Ye Bin	ext4: avoid allocate block from corrupted group in ext4_mb_find_by_go…
+Linux	705a3fd3bac167f1dabe3d3bba46cd484c5528dd	Zhang Yi	ext4: check return value of ext4_get_block() in ext4_load_tail_bh()
+Linux	c4810ada31e80cbe4011467c4f3b1e93f94134f3	Zhang Cen	f2fs: validate ACL entry sizes in f2fs_acl_from_disk()
+Linux	f5924de8867c09206ba631b9faed63862ec00a10	Daeho Jeong	f2fs: release a removed xattr node in roll-forward recovery
+Linux	2d9c4a4ed4eef1f82c5b16b037aee8bad819fd53	Yongpeng Yang	f2fs: fix UAF caused by decrementing sbi->nr_pages[] in f2fs_write_en…
+Linux	79b592e8f1b435796cbc2722190368e3e8ffd7a1	Zhang Yi	ext4: drop extent cache when splitting extent fails
+Linux	19e16597f9baf1b5719a3a6c710486446f6808fd	Sergey Senozhatsky	ext4: fix ABBA deadlock in ext4_rmdir()
+Linux	77dfff5bb7e20ce1eaaf4c599d9c54a8f4331124	John Efstathiades	lan78xx: Fix race condition in disconnect handling
+Linux	480c9cb14ae81f8e112ff83f8778b3d7b9324dc8	Lee Jones	HID: wacom: Redesign shared sibling data lifecycle
+Linux	06be918062adc1a5a76dc346803b136b20bdb5ae	Sinan Turunc	ALSA: usb-audio: Bound packet copies by the PCM buffer size
+Linux	cfd391e74134db664feb499d43af286380b10ba8	Mark Rutland	arm64: errata: Mitigate TLBI errata on various Arm CPUs
+Linux	8d975c15c0cd744000ca386247432d57b21f9df0	Eric Dumazet	ip6_tunnel: make sure to pull inner header in __ip6_tnl_rcv()
+Linux	86b0c540e2ea397cde021eecd24145f7c16a3d4e	Michael Bommarito	tipc: require net admin for TIPCv2 netlink mutators
+Linux	ef32877368a7013c060ef6bd03a30b6da2fe0c41	Lee Jones	HID: wacom: Fix Use-After-Free in wacom_intuos_pad
+Linux	3a523ecf9ac3fdd33f5eb31c43937ee44135395b	Lee Jones	HID: wacom: Fix Use-After-Free in wacom_bamboo_pad
+Linux	2c85c61d1332e1e16f020d76951baf167dcb6f7a	Benjamin Tissoires	HID: pass the buffer size to hid_report_raw_event
+Linux	206342541fc887ae919774a43942dc883161fece	Benjamin Tissoires	HID: core: introduce hid_safe_input_report()
+Linux	f2e467a48287c868818085aa35389a224d226732	Jann Horn	eventpoll: Fix semi-unbounded recursion
+Linux	4efaa5acf0a1d2b5947f98abb3acf8bfd966422b	Linus Torvalds	epoll: be better about file lifetimes
+Linux	577e4432f3ac810049cb7e6b71f4d96ec7c6e894	Eric Dumazet	tcp: add sanity checks to rx zerocopy
+Linux	a7d6027790acea24446ddd6632d394096c0f4667	Kuniyuki Iwashima	arp: Prevent overflow in arp_req_get().
+Linux	d02d2c98d25793902f65803ab853b592c7a96b29	Jiufei Xue	fs: writeback: fix use-after-free in __mark_inode_dirty()
+Linux	dacb5d8875cc6cd3a553363b4d6f06760fcbe70c	Paolo Abeni	tcp: fix page frag corruption on page fault
+Linux	5b0af621c3f6ef9261cf6067812f2fd9943acb4b	Eric Dumazet	net: restrict SO_REUSEPORT to inet sockets
+Linux	0125de38122f0f66bf61336158d12a1aabfe6425	Takashi Iwai	ALSA: usb-audio: Cancel pending work at closing a MIDI substream
+Linux	13ddaf26be324a7f951891ecd9ccd04466d27458	Kairui Song	mm/swap: fix race when skipping swapcache
+Linux	82b1c07a0af603e3c47b906c8e991dc96f01688e	Ryan Roberts	mm: swap: fix race between free_swap_and_cache() and swapoff()
+Linux	cf16f408364efd8a68f39011a3b073c83a03612d	Xinyu Liu	usb: core: config: Prevent OOB read in SS endpoint companion parsing
+Linux	7f247f5a2c18b3f21206cdd51193df4f38e1b9f5	Szymon Heidrich	net: usb: lan78xx: Limit packet length to skb->len
+Linux	6334b8e4553cc69f51e383c9de545082213d785e	Norihiko Hama	usb: gadget: f_ncm: Fix UAF ncm object at re-bind after usb ep transp…
+Linux	afdc12887f2b2ecf20d065a7d81ad29824155083	Jiantao Zhang	USB: gadget: Fix use-after-free during usb config switch
+Linux	b7fc65f5141c24785dc8c19249ca4efcf71b3524	Thinh Nguyen	usb: dwc3: gadget: Fix looping of queued SG entries
+Linux	920a9fa27e7805499cfe78491b36fed2322c02ec	Pavel Skripkin	net: asix: add proper error handling of usb read errors
+Linux	4db783d68b9b39a411a96096c10828ff5dfada7a	Eric Dumazet	ipv6: prevent NULL dereference in ip6_output()
+Linux	198bc90e0e734e5f98c3d2833e8390cac3df61b2	Zhengchao Shao	tcp: make sure init the accept_queue's spinlocks once
+Linux	bfe5c02654261bfb8bd9cb174a67f3279ea99e58	Chao Yu	f2fs: fix to check atomic_file in f2fs ioctl interfaces
+Linux	2ab9d830262c132ab5db2f571003d80850d56b2a	Peter Zijlstra	perf/aux: Fix AUX buffer serialization
+Linux	2660a544fdc0940bba15f70508a46cf9a6491230	Michal Luczaj	net: Fix TOCTOU issue in sk_is_readable()
+Linux	2aa8a4fa8d5b7d0e1ebcec100e1a4d80a1f4b21a	Tobi Gaertner	net: usb: cdc_ncm: add ndpoffset to NDP16 nframes bounds check
+Linux	e76607442d5b73e1ba6768f501ef815bb58c2c0e	Weiming Shi	slip: reject VJ receive packets on instances with no rstate array
+Linux	4c1367a2d7aad643a6f87c6931b13cc1a25e8ca7	Weiming Shi	slip: bound decode() reads against the compressed packet length
+Linux	ddc748a391dd8642ba6b2e4fe22e7f2ddf84b7f0	Guoyu Su	net: use skb_header_pointer() for TCPv4 GSO frag_off check
+Linux	81ebd43cc0d6d106ce7b6ccbf7b5e40ca7f5503d	Michael Zimmermann	usb: gadget: f_hid: don't call cdev_init while cdev in use
+Linux	8fbc349e8383125dd2d8de1c1e926279d398ab17	Greg Kroah-Hartman	usb: typec: tcpm: validate VDO count in Discover Identity ACK handlers
+Linux	c9bc1753b3cc41d0e01fbca7f035258b5f4db0ae	Peter Zijlstra	perf: Fix __perf_event_overflow() vs perf_remove_from_context() race
+Linux	7633a7387eb4d0259d6bea945e1d3469cd135bbc	Yongpeng Yang	f2fs: fix IS_CHECKPOINTED flag inconsistency issue caused by concurre…
+Linux	901084c51a0a8fb42a3f37d2e9c62083c495f824	Penghe Geng	mmc: core: Avoid bitfield RMW for claim/retune flags
+Linux	be309f8eae8b474a4a617eaae01324da996fc719	Jann Horn	af_unix: Fix UAF read of tail->len in unix_stream_data_wait()
+Linux	6fb4e32f2ce3234ae0c416872e911706a3484430	Jérémy Jean	inet: frags: prevent acceptance of partially authenticated reassembly
+Linux	8479891d1f04a8ce55366fe4ca361ccdb96f02e1	Seungjin Bae	usb: gadget: f_mass_storage: Fix potential integer overflow in check_…
+Linux	288a81a8507052bcfbf884d39a463c44c42c5fd9	Greg Kroah-Hartman	usb: typec: ucsi: validate connector number in ucsi_connector_change()
+Linux	ba61aed9a34671222d1149acfc2f0179a9ce7e80	Lucas Tsai	power: supply: core: fix supplied_from allocations
+Linux	690e47d1403e90b7f2366f03b52ed3304194c793	Harshit Agarwal	sched/rt: Fix race in push_rt_task
+Linux	9972605a238339b85bd16b084eed5f18414d22db	Shakeel Butt	memcg: protect concurrent access to mem_cgroup_idr
+Linux	72c7d62583ebce7baeb61acce6057c361f73be4a	Hyejeong Choi	dma-buf: insert memory barrier before updating num_fences
+Linux	ace149e0830c380ddfce7e466fe860ca502fe4ee	Trond Myklebust	filemap: Fix bounds checking in filemap_read()
+Linux	e537dd15d0d4ad989d56a1021290f0c674dd8b28	Martin KaFai Lau	udp: Fix wildcard bind conflict check when using hash2
+Linux	63ccd26cd1f6600421795f6ca3e625076be06c9f	Frode Isaksen	usb: dwc3: gadget: check that event count does not exceed event buffe…
+Linux	4059f8986c8f50102a04335cc1da4921dfd262d8	Johan Hovold	driver core: take parent lock on deferred probe
+Linux	187a62f99da29b1a55602b0d401a783d8dc86161	Mario Peter	driver core: take parent lock in async device attach
+Linux	872f486259ae0bc6b73ca4735a15d013241f73e9	Hongjie Fang	scsi: core: pair EH runtime PM get and put
+Linux	4a65eaf146f0d10ebaa88cfaef9c3b24f93766d9	Jarkko Sakkinen	KEYS: Expand key->{datalen,quotalen} to unsigned int
+Linux	e952837f3ddb0ff726d5b582aa1aad9aa38d024d	Florian Westphal	xfrm: state: fix out-of-bounds read during lookup
+Linux	50fdb78b7c0bcc550910ef69c0984e751cac72fa	Herbert Xu	crypto: seqiv - Do not use req->iv after crypto_aead_encrypt
+Linux	2a97388a807b6ab5538aa8f8537b2463c6988bd2	Alexey Dobriyan	ELF: fix kernel.randomize_va_space double read
+Linux	a8f78680ee6bf795086384e8aea159a52814f827	Mark Rutland	arm64: tlb: Optimize ARM64_WORKAROUND_REPEAT_TLBI
+Linux	a643a82e27eeb681cff6f8c1270eb565579d6157	David Hildenbrand (Arm)	mm: flush stale TLB entries before installing a CoW'ed folio
+Linux	29c95185ba32b621fbc3800fb86e7dc3edf5c2be	Jiayuan Chen	nexthop: fix IPv6 route referencing IPv4 nexthop
+Linux	f88bb3606e4bd11ee035b682cddc2999e604609a	Kyle Zeng	netlink: avoid hashing the network namespace pointer
+Linux	ec54093e6a8f87e800bb6aa15eb7fc1e33faa524	Michael Bommarito	xfrm: ah: account for ESN high bits in async callbacks
+Linux	e196115ec330a18de415bdb9f5071aa9f08e53ce	Haoze Xie	netfilter: nf_queue: hold bridge skb->dev while queued
+Linux	d06ae66516e1aaf023808912af6292aef09d46c3	Chengfeng Ye	l2tp: snapshot sequencing state when building transmit headers
+Linux	2a00517db8de4be7df3d483b215c5544fb30a191	Ido Schimmel	bridge: stp: Fix a potential use-after-free when deleting a bridge
+Qualcomm newer WLAN driver	-	Qualcomm	qcacld-3.0: lim: check TPE power count against array sizes
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: scan: check minimum length of HE capabilities IE
+Qualcomm newer WLAN driver	-	Qualcomm	qcacld-3.0: wma: check channel switch wrapper subelement lengths
+Qualcomm newer WLAN driver	-	Qualcomm	qcacld-3.0: wma: check number of per-AC rx stats
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: wmi: check roam candidate AP range
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: wmi: check ext2 service bitmap length
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: wmi: check num_phy in channel list event
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: wmi: check stats TLV length
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: dp: check fragment length before header pull
+Qualcomm newer WLAN driver	-	Qualcomm	qcacld-3.0: hdd: check roam scan frequency count while counting
+Qualcomm newer WLAN driver	-	Qualcomm	qcacld-3.0: hdd: check length of TWT wake time TSF attribute
+Qualcomm newer WLAN driver	-	Qualcomm	qcacld-3.0: hdd: check beacon head length in SAP hwmode parse
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: dp: check pdev_id before reading pdev_list
+Linux	01027b2fcb74dade59fb833b51023f6593b6a9a2	Wenjie Qi	f2fs: limit recovery filename logging to stored length
+Linux	c0337e331b065074ce20e4258a578e07dd7e4083	Chao Yu	f2fs: compress: fix to handle race between truncate and writeback
+Linux	9c4ee79190c8c23a9fb5c07d3bc87eaac514b2bb	Kaixuan Li	f2fs: check every cur_*_segno[] entry on readonly images
+Linux	d8b6529e80bcb4fb8177121404cbb3377acaebd2	Zijie Huang	net: arp: terminate device name before lookup
+Linux	fe99bbeee5c5dbd3abc30721a8079ced59649d97	Yilin Zhang	tcp: fix use-after-free of retransmit_skb_hint in tcp_send_synack()
+Linux	5dfa91a5ec53cfbf907a1fca095ac3ac7a4e94c9	Zixuan Chai	ipv6: defrag: orphan skb before queuing
+Linux	0984ebc631792acf8fff105112ee74a6b8f1efcc	Sabrina Dubroca	strparser: make sure __strp_recv isn't running before tearing down th…
+Linux	2725ab3f5ad1c5f375c7c9fee4af02a9b138f701	Karl Mehltretter	keys: fix lost wakeup when reaping a dead key type
+Linux	a29496745aa335d97f617385809583241e118610	Griffin Kroah-Hartman	usb: core: Strengthen error handling in hub_hub_status()
+Linux	c49f54fd2abff08964677db8fdc1674c713ab42c	Chien Wong	wifi: mac80211: fix encryption tailroom
+Linux	9d7ed813ee5ff0d469bd99630828ed6fdef4e8da	Zizhi Wo	fat: reject name longer than NAME_MAX in msdos_format_name()
+Linux	04cec690b1fd9d1c4c314b91a10d8c68a3acfe18	Jameson Thies	usb: typec: ucsi: displayport: Fix OOB altmode array index
+Linux	64ae7959a1df8af8eec504e31df2ec9670424a4e	Josef Bacik	mm/mmu_gather: fix flushing ranges with 4 GiB or larger
+Linux	3dbbbc3cafa2de377d9b97af4e35b8b6b5282047	Shuangpeng Bai	media: gspca: use vb2_video_unregister_device() on disconnect
+Linux	48691075b0adc590a6831390723e3603dfca76fc	Linus Torvalds	assoc_array: don't chain a new shortcut onto an existing one
+Linux	a64a3fec11e77a3a0dc0009bdc58b925e45a1bb4	Jiucheng Xu	f2fs: force out-place update for all writes on compressed file
+Linux	af1a9b65ebe8a948eda805c14b78d4d0767cb1b5	Lee Jones	HID: core: Fix OOB read in hid_get_report for numbered reports
+Linux	f8def10f73a516b771051a2f70f2f0446902cb4f	Mantas Pucka	mmc: sdhci-msm: pervent access to suspended controller
+Linux	e751256486d0ded20f5a9f9863467f1dce65142f	Shiming Cheng	net: gro: fix double aggregation of flush-marked skbs
+Linux	e3cf8da7e0c560db67ac5ee8c9197514bb298ea7	Johannes Berg	wifi: mac80211: init radiotap iter after length checks
+Linux	33ff111d7ba3beb86e28938d6382bb5beabd865a	Mark Amirkan	net/packet: clear RX owner on VNET header error
+Linux	b74a072d8fb71d3c9ffba4a17d5943e63266fb38	Ruoyu Wang	net: bridge: Reject descending VLAN tunnel ranges
+Linux	a6ede405455106bf42164ec96fd84008c5aabdd9	Wenjie Qi	f2fs: flush SIT journal during filesystem resize
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: wifi_pos: check field count before size calculation
+Qualcomm newer WLAN driver	-	Qualcomm	qca-wifi-host-cmn: wmi: check num_phy in legacy channel list event
+Linux	d07644524b6511b622ee7b0e2e68c9ee43d522a4	Jose Villaseñor Montfort	HID: input: read battery capacity from its actual report offset
+Linux	cbc13a78a89d087252947d0a51048e576cfcb3ef	Gabor Tanz	HID: quirks: Always poll the Anne Pro 2 with product ID a292
+Linux	bfff246b3a31cb45ec297ca5e2a77c1410b207ac	Aaron Ma	HID: quirks: Add ALWAYS_POLL quirk for Beitong BTP-KP20D dongle
+Linux	cdb669a3b8f844aca71fc3224990157d61562165	Junjie Cao	HID: quirks: add ALWAYS_POLL quirk for SDINNOVATION gaming keyboard
+Linux	d76994443eed0af297cb82bd038ae9d76327ef90	Dmitry Antipov	HID: roccat: fix locking in roccat_connect() and roccat_disconnect()
+Linux	7bc369cb3d3f3656eb77285628ee264264d28ad4	Jeremy Nyberg	Input: xpad - fix PDP Marvel Xbox 360 controller
+Linux	a640d4546b11be5709a82bdc63d7dafd8ddc6c9e	Yang Xiuwei	scsi: sd: Fix sd_done() sense handling condition
+Linux	057df423bf4747091cf942af57307627e941e1fb	David Laight	usb_string_copy: Use kzalloc() to avoid leaking old data
+Linux	78585f90feb3bbaf3b1c642294c8c47e451dc3cf	Cosmin Tanislav	usb: gadget: f_ncm: restart the TX timer if the TX freelist is empty
+Linux	9f2b8f4a452db79741c06e6ea91448347f4a975c	Tianyi Chen	eventpoll: propagate wakeup source creation failure in ep_modify()
+Linux	a2c73a7a677afdaa8b16d775188f9ef5cfbfd8b2	Wenjie Qi	f2fs: return symlink writeback errors
+Linux	6d1f622b9c069378cdb83088be2b15a9b480b8a3	Seongjae Jeong	f2fs: fix submit accounting for IPU writeback
+Linux	f8f956c7ec8c0285d7a80bed497d2f7adcbded15	Chao Yu	f2fs: fix to update superblock crc in sanity_check_area_boundary()
+Linux	64d9183203eebe33de6188b70a8c1e91f52885db	Yemu Lu	fat: restore original value when fat_ent_write failed
+Linux	96b097091c66df4f6fbf5cbff21df6cc02a2f055	Takashi Iwai	ALSA: pcm: Use deferred fasync helper
+Linux	a09c2f3b267e47767b8937f65930567edbb88d44	Sally Marcher	ALSA: usb-audio: Add correct datainterval in the quirks-table for Mic…
+Linux	482fc257de95ab181688e9d1dfcc6b6a58857b1e	Tao Cui	block/kyber-iosched: flush per-cpu latency buckets over possible CPUs
+Linux	802a30c5db726639df7f93b3a1982ecc64202abe	Yuan Chen	bpf: Fix queue/stack map u32 index overflow
+Linux	1b9e01fcc47aff00d2fd64693c5dcd620eff5865	Peter Zijlstra	locking/osq: Switch osq_wait_next()/atomic_cmpxchg() ordering
+Linux	a0c755e574e37fddb59edf175f27dc3877e7fe23	Hui Su	sched/pelt: Fix u32 truncation of the PELT period count
+Linux	1f58a5335cdd14b3fb5f2a5d3763dee1f5cba1d3	Bradley Morgan	taskstats: fix cpumask parsing cutting off the last character
+Linux	ef60f61208a30eb5b941b707debdf04517271b4f	Hungyu Lin	timers/itimer: Keep a nonzero value at CPU timer expiry
+Linux	385b5ec1f31dd39297578eed42be74b07ae74017	Hungyu Lin	timekeeping: Read getboottime64() offsets under the sequence counter
+Linux	5426cd43a4d28f1041c9ca45955121b921f29548	Josef Bacik	mm/memfd: make f_pos accesses atomic
+Linux	ac704ff08e511c87643799c385f55ecd69b85e03	Eric Dumazet	bridge: check llc_mac_hdr_init() return value in br_send_bpdu()
+Linux	c4777efa751d293e369aec464ce6875e957be255	Eric Dumazet	net: add and use skb_unclone_keeptruesize() helper
+Linux	11140c51df12e594d6bf2c8d2af5dec63b0219ac	Guillaume Nault	tcp: Fix dup-ack detection on non-SACK bidirectional data transfer.
+Linux	1b92780ae4fc3be64f05d97ed8833c445e73b0cf	Jeff Jo	tcp: refresh TS.Recent for accepted old ACKs
+Linux	3ea152f3f77eeffc37b2f4423688b4df9136f90c	Wahid Khan	wifi: cfg80211: don't truncate the merged MBSSID profile length
+Linux	68aaee147e597b495622b7c9038e5922c7c61f57	Tetsuo Handa	mm: memcontrol: fix potential oom_lock recursion deadlock
+Linux	6ace56ed7b13a9c6d4cb7ef0d82d3a3d53324a63	Daehyeon Ko	ipv6: remove ifaddr from hash during ifdown list cleanup
+Linux	06227034e2d93942119b922cf05f2de9da0ad848	Daehyeon Ko	ipv6: serialize address publication with device teardown
