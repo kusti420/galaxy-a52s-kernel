@@ -18,6 +18,11 @@ and test scripts, and the notes needed to understand them. There are no kernel i
 ramdisks or firmware in the tree; prebuilt test images are published separately (see
 [Download](#download)).
 
+## Linux 5.4
+
+The ROM also offers a 5.4 kernel: bone-machine's kernel for the A52s 5G with our changes. Source, build script and credits are in
+[`kernel-5.4/`](kernel-5.4/README.md).
+
 ## Download
 
 Prebuilt **alpha** images are published as GitHub Releases of this repository (the Releases

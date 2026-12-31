@@ -1,0 +1,57 @@
+adsprpc: keep DMA handle maps while referenced
+adsprpc: number each DSP response once and end async errors like sync
+adsprpc: do not look up heap maps by fd
+adsprpc: count async invokes when they are collected
+adsprpc: order the poll word before other DSP memory
+adsprpc: describe which DMA handle holds a response can end
+battery: bound the full capacity event string
+mm: no speculative page faults on driver mappings
+q6core: lock rsp_payload against a late module load response
+CVE-2026-139361b: ALSA: pcm: queue the drain waiter under the group lock
+Drop CVE-2026-31726 partial fix: k4-patches 0010 has the complete one
+Move CVE-2026-89733 behind the k4 uvc patches
+CVE-2026-74540 follow-up: Bluetooth: L2CAP: release chan_lock when the channel is already dying
+CVE-2026-43134 follow-up: Bluetooth: L2CAP: require a 16 byte key on FIPS level
+CVE-2026-98299 follow-up: tcp: accept Android's 2G and 3G receive buffer minimums
+CVE-2026-64002, CVE-2026-98703 follow-up: free the port lists after the sysctl table, fix the rate index check
+usb: gadget: f_accessory: do not touch an unregistered HID in completions
+net: usb: rtl8150: compare lengths as the same type
+usb: gadget: f_accessory: hold the lock over the length checks
+staging: greybus: hid: pass the buffer size to hid_report_raw_event
+msm: sde_dbg: do not panic on display errors without sec_debug, release lock and power on failure
+assoc_array: drop duplicate declaration
+display: reject incomplete panel IDs and report transfer errors
+qcacld-3.0: cp_stats: clear peer adv stats count on extract failure
+qca-wifi-host-cmn: dp_htt: check ring id of the backpressure event
+qca-wifi-host-cmn: wifi_pos: check field offsets in data requests
+qcacld-3.0: pe: check the station entry before storing EDCA params
+qcacld-3.0: wma: end the roam message loop with more than 255 entries
+qcacld-3.0: wma: report the number of roam channels really copied
+HID: quirks: move the Anne Pro 2 entry to the quirks table
+qcacld-3.0: hdd: bound the avoid frequency list copy
+qcacld-3.0: wma: keep the link layer stats peer search in bounds
+qcacld-3.0: hdd: check DNS domain name attribute length
+qcacld-3.0: hdd: check HT capabilities IE length in SAP OBSS check
+qcacld-3.0: p2p: limit the second P2P IE search to the frame
+qcacld-3.0: p2p: do not search for the NoA attribute past the P2P IE
+qcacld-3.0: p2p: copy only the generated NoA attribute into the frame
+qcacld-3.0: hdd: check assoc request length on reassociation
+qcacld-3.0: wma: check reassoc response length in roam synch
+qcacld-3.0: wma: check reassoc response length in roam synch
+qcacld-3.0: wma: abort the roam on an invalid reassoc response
+qcacld-3.0: lim: check FILS ciphered text length before decrypt
+qcacld-3.0: csr: check assoc IE length for roam scan offload
+qcacld-3.0: csr: check remaining room when appending roam assoc IEs
+qcacld-3.0: lim: check the lengths in FILS auth wrapped data
+Revert "qcacld-3.0: wma: check reassoc response length in roam synch"
+qcacld-3.0: hdd: check SSID length in PNO command
+qcacld-3.0: hdd: check buffer space in the associated station list
+qcacld-3.0: wma: check mgmt header count in tx bundle completion
+qcacld-3.0: action_oui: check data length in vendor data compare
+qcacld-3.0: lim: check SAE preauth frame length
+qcacld-3.0: wma: check mgmt header count in tx completion
+qcacld-3.0: target_if: release peer in TWT session stats error path
+qcacld-3.0: sme: check key length before storing FILS key
+qcacld-3.0: scan: use a byte offset for the SSID data
+qcacld-3.0: scan: keep the split MBSSID profile state consistent
+qcacld-3.0: scan: check element lengths when merging MBSSID profiles
