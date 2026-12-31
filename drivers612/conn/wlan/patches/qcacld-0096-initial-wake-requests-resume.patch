@@ -1,0 +1,29 @@
+Row U4: Wi-Fi could wake up late when a message arrives while it falls asleep
+
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -1739,6 +1739,7 @@
+ {
+ 	struct pmo_psoc_priv_obj *psoc_ctx;
+ 	struct wlan_objmgr_psoc *psoc = (struct wlan_objmgr_psoc *)cb_ctx;
++	void *hif_ctx;
+ 
+ 	pmo_enter();
+ 	if (!psoc) {
+@@ -1749,6 +1750,16 @@
+ 	psoc_ctx = pmo_psoc_get_priv(psoc);
+ 	pmo_core_update_wow_initial_wake_up(psoc_ctx, 1);
+ 
++	/*
++	 * The runtime suspend reads the flag and marks the bus suspended under
++	 * one lock. Set the flag first, then look at the state under the same
++	 * lock: either the suspend sees the flag or the resume is asked for
++	 * here. The CE interrupt came too early to do it.
++	 */
++	hif_ctx = pmo_core_psoc_get_hif_handle(psoc);
++	if (hif_ctx && hif_pm_get_wake_irq_type(hif_ctx) == HIF_PM_CE_WAKE)
++		hif_pm_runtime_check_and_request_resume(hif_ctx);
++
+ out:
+ 	pmo_exit();
+ }

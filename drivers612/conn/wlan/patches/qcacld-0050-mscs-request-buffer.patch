@@ -1,0 +1,19 @@
+Row CHECKS-1: Internal checks were missing in the Wi-Fi driver, first set
+
+wlan: allocate the full MSCS request frame
+
+The frame buffer was smaller than what was written into it.
+
+Origin: git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qcacld-3.0 commit a72cad3abb7e1f082cc38d211dc139113194d1bf
+
+--- a/core/mac/src/pe/lim/lim_send_management_frames.c
++++ b/core/mac/src/pe/lim/lim_send_management_frames.c
+@@ -1205,7 +1205,7 @@
+ 			bytes);
+ 	}
+ 
+-	bytes = payload + sizeof(struct qdf_mac_addr);
++	bytes = payload + sizeof(tSirMacMgmtHdr);
+ 
+ 	qdf_status = cds_packet_alloc((uint16_t) bytes, (void **)&frame,
+ 				      (void **)&packet);

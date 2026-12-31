@@ -1,5 +1,5 @@
 import re,sys
-sys.argv=['x']; exec(open('./drivers612/camera/dt-work/gen.py').read().split("proot, pph, ppath = parse(PHONE)")[0])
+sys.argv=['x']; exec(open('$HOME/git/a52sxq-mainline/drivers612/camera/dt-work/gen.py').read().split("proot, pph, ppath = parse(PHONE)")[0])
 proot,pph,ppath=parse(PHONE)
 def c(v): return [int(x,16) for x in v.strip('<>').split()] if v and v.startswith('<') else []
 def lab(ph):

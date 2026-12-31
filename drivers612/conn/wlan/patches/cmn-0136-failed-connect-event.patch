@@ -1,0 +1,190 @@
+Row UP2-V4: Wi-Fi could show connected although the connection had ended
+
+qcacmn: a failed connect gives the kernel the event that fits its state
+
+A failed connect that named a previous AP was told as a disconnect. The name
+does not say that the kernel is connected: userspace also gives it when the
+disconnect is still on its way, and then a rejected connect looked like a
+disconnect by the AP. Without the name a connection that the kernel still has
+was left behind. Note what the last event told the kernel. A failure ends that
+connection with one disconnect that is locally generated, otherwise it is a
+connect failure with its status.
+
+--- a/os_if/linux/mlme/src/osif_cm_connect_rsp.c
++++ b/os_if/linux/mlme/src/osif_cm_connect_rsp.c
+@@ -874,17 +874,22 @@
+ 	osif_cm_connect_comp_ind(vdev, rsp, OSIF_PRE_USERSPACE_UPDATE);
+ 	if (rsp->is_reassoc)
+ 		osif_indicate_reassoc_results(vdev, osif_priv, rsp);
+-	else if (rsp->send_disconnect &&
+-		 QDF_IS_STATUS_ERROR(rsp->connect_status))
++	else if (QDF_IS_STATUS_ERROR(rsp->connect_status) &&
++		 osif_priv->cm_info.kernel_connected)
+ 		/*
+ 		 * A failed connect result does not end the old connection in
+-		 * the kernel, which then refuses every later connect.
++		 * the kernel, which then refuses every later connect. The
++		 * driver left the old AP for the new one, so the AP did not
++		 * end it.
+ 		 */
+ 		osif_cm_indicate_disconnect(vdev, osif_priv->wdev->netdev,
+-					    WLAN_REASON_UNSPECIFIED, false,
++					    WLAN_REASON_UNSPECIFIED, true,
+ 					    NULL, 0, qdf_mem_malloc_flags());
+ 	else
+ 		osif_indcate_connect_results(vdev, osif_priv, rsp);
++	if (!rsp->is_reassoc)
++		osif_priv->cm_info.kernel_connected =
++			QDF_IS_STATUS_SUCCESS(rsp->connect_status);
+ 	osif_cm_connect_comp_ind(vdev, rsp, OSIF_POST_USERSPACE_UPDATE);
+ 
+ 	return QDF_STATUS_SUCCESS;
+--- a/os_if/linux/mlme/src/osif_cm_disconnect_rsp.c
++++ b/os_if/linux/mlme/src/osif_cm_disconnect_rsp.c
+@@ -293,6 +293,7 @@
+ 				    locally_generated, rsp->ap_discon_ie.ptr,
+ 				    rsp->ap_discon_ie.len,
+ 				    qdf_mem_malloc_flags());
++	osif_priv->cm_info.kernel_connected = false;
+ 
+ 	osif_cm_disconnect_comp_ind(vdev, rsp, OSIF_POST_USERSPACE_UPDATE);
+ 
+--- a/os_if/linux/mlme/src/osif_cm_util.c
++++ b/os_if/linux/mlme/src/osif_cm_util.c
+@@ -537,6 +537,16 @@
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
++/* A vdev that is created again finds the kernel as the old one left it */
++static bool osif_cm_is_kernel_connected(struct wireless_dev *wdev)
++{
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0))
++	return wdev->connected;
++#else
++	return !!wdev->current_bss;
++#endif
++}
++
+ QDF_STATUS osif_cm_osif_priv_init(struct wlan_objmgr_vdev *vdev)
+ {
+ 	struct vdev_osif_priv *osif_priv = wlan_vdev_get_ospriv(vdev);
+@@ -551,6 +561,8 @@
+ 	}
+ 
+ 	qdf_spinlock_create(&osif_priv->cm_info.cmd_id_lock);
++	osif_priv->cm_info.kernel_connected =
++			osif_cm_is_kernel_connected(osif_priv->wdev);
+ 
+ 	return QDF_STATUS_SUCCESS;
+ }
+--- a/os_if/linux/wlan_osif_priv.h
++++ b/os_if/linux/wlan_osif_priv.h
+@@ -47,12 +47,15 @@
+  * @last_id: Last command from connection manager
+  * @cmd_id_lock: lock to update and read last command source
+  * @ext_priv: legacy data pointer.
++ * @kernel_connected: the last connect or disconnect event sent to the kernel
++ *                    left it connected
+  */
+ struct osif_cm_info {
+ 	enum wlan_cm_source last_source;
+ 	wlan_cm_id last_id;
+ 	struct qdf_spinlock cmd_id_lock;
+ 	void *ext_priv;
++	bool kernel_connected;
+ };
+ 
+ /**
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
+@@ -2190,19 +2190,14 @@
+ 	struct bss_info bss_info;
+ 	struct mlme_info mlme_info;
+ 	bool send_ind = true;
+-	struct cm_req *cm_req;
+ 
+ 	/*
+ 	 * If the entry is not present in the list, it must have been cleared
+ 	 * already.
+ 	 */
+-	cm_req = cm_get_req_by_cm_id(cm_ctx, resp->cm_id);
+-	if (!cm_req)
++	if (!cm_get_req_by_cm_id(cm_ctx, resp->cm_id))
+ 		return QDF_STATUS_SUCCESS;
+ 
+-	if (!resp->is_reassoc && QDF_IS_STATUS_ERROR(resp->connect_status))
+-		cm_set_send_disconnect(resp, cm_req);
+-
+ 	sm_state = cm_get_state(cm_ctx);
+ 	cm_set_fils_connection(cm_ctx, resp);
+ 	if (QDF_IS_STATUS_SUCCESS(resp->connect_status) &&
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_main_api.h
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_main_api.h
+@@ -222,17 +222,6 @@
+ 			  struct wlan_cm_connect_resp *resp);
+ 
+ /**
+- * cm_set_send_disconnect() - Mark a failed connect that came from a connected
+- * kernel
+- * @resp: connect response
+- * @cm_req: the connect request it belongs to
+- *
+- * Return: void
+- */
+-void cm_set_send_disconnect(struct wlan_cm_connect_resp *resp,
+-			    struct cm_req *cm_req);
+-
+-/**
+  * cm_notify_connect_complete() - This API would be called for sending
+  * connect response notification
+  * @cm_ctx: connection manager context
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_util.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_util.c
+@@ -498,18 +498,6 @@
+  *
+  * Return: void
+  */
+-void cm_set_send_disconnect(struct wlan_cm_connect_resp *resp,
+-			    struct cm_req *cm_req)
+-{
+-	/*
+-	 * The kernel names the previous AP only while it is connected. That
+-	 * connection is gone when the new one fails, and its own disconnect
+-	 * may have been dropped as an older command.
+-	 */
+-	if (!qdf_is_macaddr_zero(&cm_req->connect_req.req.prev_bssid))
+-		resp->send_disconnect = true;
+-}
+-
+ static void
+ cm_handle_connect_flush(struct cnx_mgr *cm_ctx, struct cm_req *cm_req)
+ {
+@@ -529,7 +517,6 @@
+ 
+ 	/* Get bssid and ssid and freq for the cm id from the req list */
+ 	cm_fill_connect_resp_from_req(resp, cm_req);
+-	cm_set_send_disconnect(resp, cm_req);
+ 
+ 	cm_notify_connect_complete(cm_ctx, resp);
+ 	qdf_mem_free(resp);
+--- a/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_public_struct.h
++++ b/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_public_struct.h
+@@ -487,8 +487,6 @@
+  * @is_reassoc: if response is for reassoc/roam
+  * @is_ft: is FT reassoc
+  * @is_assoc: if response is for assoc
+- * @send_disconnect: the connect came from a connected kernel and failed, so the
+- *                   kernel has to hear about the lost connection
+  * @cm_id: Connect manager id
+  * @bssid: BSSID of the ap
+  * @ssid: SSID of the connection
+@@ -508,8 +506,7 @@
+ 		is_osen_connection:1,
+ 		is_reassoc:1,
+ 		is_ft:1,
+-		is_assoc:1,
+-		send_disconnect:1;
++		is_assoc:1;
+ 	wlan_cm_id cm_id;
+ 	struct qdf_mac_addr bssid;
+ 	struct wlan_ssid ssid;

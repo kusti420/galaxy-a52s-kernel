@@ -1,0 +1,73 @@
+qcacmn: take a regulatory setting back when nobody can be told
+
+reg_set_fcc_constraint() and reg_set_band() stored the setting before they
+posted the notification. When that failed, the next request for the same
+setting returned success at once and the consumers never got the new channel
+list. Restore the setting and the channel list, the next request then does the
+whole work.
+
+Before the channel list of firmware is there nobody can be told. The setting
+stays as before and is applied when the list comes.
+
+--- a/umac/regulatory/core/src/reg_utils.c
++++ b/umac/regulatory/core/src/reg_utils.c
+@@ -646,6 +646,7 @@
+ 	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
+ 	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+ 	struct wlan_objmgr_psoc *psoc;
++	uint32_t old_band;
+ 	QDF_STATUS status;
+ 
+ 	pdev_priv_obj = reg_get_pdev_obj(pdev);
+@@ -673,11 +674,17 @@
+ 	}
+ 
+ 	reg_info("set band bitmap: %d", band_bitmap);
++	old_band = pdev_priv_obj->band_capability;
+ 	pdev_priv_obj->band_capability = band_bitmap;
+ 
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+ 
+ 	status = reg_send_scheduler_msg_sb(psoc, pdev);
++	/* Nobody was told, see reg_set_fcc_constraint() */
++	if (QDF_IS_STATUS_ERROR(status) && pdev_priv_obj->chan_list_recvd) {
++		pdev_priv_obj->band_capability = old_band;
++		reg_compute_pdev_current_chan_list(pdev_priv_obj);
++	}
+ 
+ 	return status;
+ }
+@@ -828,9 +835,6 @@
+ 		return QDF_STATUS_SUCCESS;
+ 	}
+ 
+-	reg_info("set fcc_constraint: %d", fcc_constraint);
+-	pdev_priv_obj->set_fcc_channel = fcc_constraint;
+-
+ 	psoc = wlan_pdev_get_psoc(pdev);
+ 	if (!psoc) {
+ 		reg_err("psoc is NULL");
+@@ -843,9 +847,23 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
++	reg_info("set fcc_constraint: %d", fcc_constraint);
++	pdev_priv_obj->set_fcc_channel = fcc_constraint;
++
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+ 
+ 	status = reg_send_scheduler_msg_sb(psoc, pdev);
++	/*
++	 * Nobody was told. Take the setting back: the state has to be the one
++	 * which the consumers have, and the next request for the same setting
++	 * must not be taken for done. As long as the channel list of firmware
++	 * is missing there is nobody to tell, the setting stays and is applied
++	 * when the list comes.
++	 */
++	if (QDF_IS_STATUS_ERROR(status) && pdev_priv_obj->chan_list_recvd) {
++		pdev_priv_obj->set_fcc_channel = !fcc_constraint;
++		reg_compute_pdev_current_chan_list(pdev_priv_obj);
++	}
+ 
+ 	return status;
+ }

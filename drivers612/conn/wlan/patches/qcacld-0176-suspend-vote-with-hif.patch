@@ -1,0 +1,83 @@
+qcacld: the vote of a system suspend goes with its HIF context
+
+A recovery during a suspend replaces the HIF context which took the runtime PM
+vote. The vote was returned through the new one, whose counters then showed one
+put too many. If the restart failed nobody returned it, and the device could
+not runtime suspend after the next start of Wi-Fi.
+
+hdd_hif_close() returns the vote before the HIF context which took it is gone.
+The re-init has nothing left to return.
+
+--- a/core/hdd/inc/wlan_hdd_power.h
++++ b/core/hdd/inc/wlan_hdd_power.h
+@@ -178,6 +178,17 @@
+ QDF_STATUS hdd_wlan_shutdown(void);
+ 
+ /**
++ * hdd_return_suspend_vote() - Return the runtime PM vote of a system suspend
++ * @hdd_ctx: HDD context
++ *
++ * The resume returns the vote, or hdd_hif_close() if the HIF context which
++ * took it goes away first. So it never outlives that HIF context.
++ *
++ * Return: void
++ */
++void hdd_return_suspend_vote(struct hdd_context *hdd_ctx);
++
++/**
+  * hdd_wlan_re_init() - HDD SSR re-init function
+  *
+  * This function is called by the HIF to re-initialize the driver after SSR.
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -465,6 +465,9 @@
+ 	if (!hif_ctx)
+ 		return;
+ 
++	/* a recovery during the suspend: the next HIF context has no vote */
++	hdd_return_suspend_vote(hdd_ctx);
++
+ 	cds_set_target_ready(false);
+ 	hif_disable(hif_ctx, HIF_DISABLE_TYPE_REMOVE);
+ 
+--- a/core/hdd/src/wlan_hdd_power.c
++++ b/core/hdd/src/wlan_hdd_power.c
+@@ -1906,24 +1906,14 @@
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
+-/**
+- * hdd_return_suspend_vote() - Return the runtime PM vote of a system suspend
+- * @hdd_ctx: HDD context
+- *
+- * The vote is on the device and outlives the HIF context of a recovery. It
+- * stays marked while there is no HIF context to return it through.
+- *
+- * Return: void
+- */
+-static void hdd_return_suspend_vote(struct hdd_context *hdd_ctx)
++void hdd_return_suspend_vote(struct hdd_context *hdd_ctx)
+ {
+-	void *hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
+-
+-	if (!hif_ctx || !hdd_ctx->suspend_rtpm_vote)
++	if (!hdd_ctx->suspend_rtpm_vote)
+ 		return;
+ 
+ 	hdd_ctx->suspend_rtpm_vote = false;
+-	hif_pm_runtime_put(hif_ctx, RTPM_ID_SUSPEND_RESUME);
++	hif_pm_runtime_put(cds_get_context(QDF_MODULE_ID_HIF),
++			   RTPM_ID_SUSPEND_RESUME);
+ }
+ 
+ #ifdef FEATURE_WLAN_DIAG_SUPPORT
+@@ -2144,9 +2134,6 @@
+ 	if (hdd_ctx->hdd_wlan_suspended)
+ 		hdd_ctx->hdd_wlan_suspended = false;
+ 
+-	/* a resume during the recovery could not return it */
+-	hdd_return_suspend_vote(hdd_ctx);
+-
+ 	return QDF_STATUS_SUCCESS;
+ 
+ err_re_init:

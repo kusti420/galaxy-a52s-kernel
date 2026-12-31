@@ -1,0 +1,147 @@
+Row END-LOCK: Ending a connection could block Wi-Fi
+
+hdd: release the references of a leftover peer without the vdev lock
+
+When the driver stops, the references that are left over are released so that it
+can start again. For peers this walked the reference counts of the vdev, once per
+user of the vdev, and held the vdev lock, which destroying a peer takes again.
+Release what the peer itself holds, without the lock, the BSS peer last.
+For vdev and pdev release every reference, not one per user, and stop when the
+last one has freed the object.
+
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -3953,6 +3953,63 @@
+ 
+ #define hdd_debug_domain_set(domain) qdf_debug_domain_set(domain)
+ #else
++/**
++ * hdd_get_leaked_peer() - find a peer of @vdev that still has references
++ * @vdev: the vdev to search
++ *
++ * The other peers hold a reference to the BSS peer, so it comes last.
++ *
++ * Return: the peer or NULL
++ */
++static struct wlan_objmgr_peer *
++hdd_get_leaked_peer(struct wlan_objmgr_vdev *vdev)
++{
++	struct wlan_objmgr_peer *peer, *bss_peer = NULL, *found = NULL;
++
++	wlan_vdev_obj_lock(vdev);
++	wlan_objmgr_for_each_vdev_peer(vdev, peer) {
++		if (!qdf_atomic_read(&peer->peer_objmgr.ref_cnt))
++			continue;
++		if (peer == wlan_vdev_get_bsspeer(vdev)) {
++			bss_peer = peer;
++			continue;
++		}
++		found = peer;
++		break;
++	}
++	wlan_vdev_obj_unlock(vdev);
++
++	return found ? found : bss_peer;
++}
++
++/**
++ * hdd_release_leaked_peer() - release all references of a peer
++ * @peer: the peer, it is freed with its last reference
++ *
++ * The caller must not hold the vdev lock: destroying the peer takes it.
++ *
++ * Return: None
++ */
++static void hdd_release_leaked_peer(struct wlan_objmgr_peer *peer)
++{
++	int32_t left = qdf_atomic_read(&peer->peer_objmgr.ref_cnt);
++#ifdef WLAN_OBJMGR_REF_ID_DEBUG
++	int ref_id;
++	int32_t refs;
++
++	wlan_objmgr_for_each_refs(peer->peer_objmgr.ref_id_dbg, ref_id, refs) {
++		while (refs-- > 0 && left-- > 0)
++			wlan_objmgr_peer_release_ref(peer, ref_id);
++		if (left <= 0)
++			break;
++	}
++#else
++	/* only the total is counted, the id is not looked at */
++	while (left-- > 0)
++		wlan_objmgr_peer_release_ref(peer, WLAN_OBJMGR_ID);
++#endif
++}
++
+ static void hdd_check_for_objmgr_peer_leaks(struct wlan_objmgr_psoc *psoc)
+ {
+ 	uint32_t vdev_id;
+@@ -3961,17 +4018,15 @@
+ 
+ 	/* get module id which cause the leak and release ref */
+ 	wlan_objmgr_for_each_psoc_vdev(psoc, vdev_id, vdev) {
+-		wlan_vdev_obj_lock(vdev);
+-		wlan_objmgr_for_each_vdev_peer(vdev, peer) {
+-			qdf_atomic_t *ref_id_dbg;
+-			int ref_id;
+-			int32_t refs;
+-
+-			ref_id_dbg = vdev->vdev_objmgr.ref_id_dbg;
+-			wlan_objmgr_for_each_refs(ref_id_dbg, ref_id, refs)
+-				wlan_objmgr_peer_release_ref(peer, ref_id);
+-		}
+-		wlan_vdev_obj_unlock(vdev);
++		/* a vdev without references is being destroyed already */
++		if (!qdf_atomic_read(&vdev->vdev_objmgr.ref_cnt))
++			continue;
++
++		/* the last peer may hold the last reference to the vdev */
++		wlan_objmgr_vdev_get_ref(vdev, WLAN_HDD_ID_OBJ_MGR);
++		while ((peer = hdd_get_leaked_peer(vdev)))
++			hdd_release_leaked_peer(peer);
++		wlan_objmgr_vdev_release_ref(vdev, WLAN_HDD_ID_OBJ_MGR);
+ 	}
+ }
+ 
+@@ -3994,22 +4049,37 @@
+ 	wlan_objmgr_for_each_psoc_vdev(psoc, vdev_id, vdev) {
+ 		qdf_atomic_t *ref_id_dbg;
+ 		int ref_id;
+-		int32_t refs;
++		int32_t refs, left;
+ 
+ 		ref_id_dbg = vdev->vdev_objmgr.ref_id_dbg;
++		left = qdf_atomic_read(&vdev->vdev_objmgr.ref_cnt);
+ 		wlan_objmgr_for_each_refs(ref_id_dbg, ref_id, refs) {
+-			wlan_objmgr_vdev_release_ref(vdev, ref_id);
++			while (refs-- > 0 && left > 0) {
++				left--;
++				wlan_objmgr_vdev_release_ref(vdev, ref_id);
++			}
++			/* the last reference freed the vdev */
++			if (left <= 0)
++				break;
+ 		}
+ 	}
+ 
+ 	wlan_objmgr_for_each_psoc_pdev(psoc, pdev_id, pdev) {
+ 		qdf_atomic_t *ref_id_dbg;
+ 		int ref_id;
+-		int32_t refs;
++		int32_t refs, left;
+ 
+ 		ref_id_dbg = pdev->pdev_objmgr.ref_id_dbg;
+-		wlan_objmgr_for_each_refs(ref_id_dbg, ref_id, refs)
+-			wlan_objmgr_pdev_release_ref(pdev, ref_id);
++		left = qdf_atomic_read(&pdev->pdev_objmgr.ref_cnt);
++		wlan_objmgr_for_each_refs(ref_id_dbg, ref_id, refs) {
++			while (refs-- > 0 && left > 0) {
++				left--;
++				wlan_objmgr_pdev_release_ref(pdev, ref_id);
++			}
++			/* the last reference freed the pdev */
++			if (left <= 0)
++				break;
++		}
+ 	}
+ }
+ 

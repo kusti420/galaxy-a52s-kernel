@@ -1,0 +1,98 @@
+--- a/wmi/inc/wmi_unified_priv.h
++++ b/wmi/inc/wmi_unified_priv.h
+@@ -3118,10 +3118,12 @@
+  * struct wmi_process_fw_event_params - fw event parameters
+  * @wmi_handle: wmi handle
+  * @evt_buf: event buffer
++ * @critical_counted: message owns one in-flight critical event count
+  */
+ struct wmi_process_fw_event_params {
+ 	void *wmi_handle;
+ 	void *evt_buf;
++	bool critical_counted;
+ };
+ 
+ /**
+--- a/wmi/src/wmi_unified.c
++++ b/wmi/src/wmi_unified.c
+@@ -2389,6 +2389,17 @@
+ 	return false;
+ }
+ 
++static void
++wmi_release_fw_event_params(struct wmi_process_fw_event_params *params)
++{
++	struct wmi_unified *wmi = params->wmi_handle;
++
++	if (params->critical_counted)
++		qdf_atomic_dec(&wmi->critical_events_in_flight);
++
++	qdf_mem_free(params);
++}
++
+ static QDF_STATUS wmi_discard_fw_event(struct scheduler_msg *msg)
+ {
+ 	struct wmi_process_fw_event_params *event_param;
+@@ -2398,7 +2409,7 @@
+ 
+ 	event_param = (struct wmi_process_fw_event_params *)msg->bodyptr;
+ 	qdf_nbuf_free(event_param->evt_buf);
+-	qdf_mem_free(msg->bodyptr);
++	wmi_release_fw_event_params(event_param);
+ 	msg->bodyptr = NULL;
+ 	msg->bodyval = 0;
+ 	msg->type = 0;
+@@ -2410,18 +2421,9 @@
+ {
+ 	struct wmi_process_fw_event_params *params =
+ 		(struct wmi_process_fw_event_params *)msg->bodyptr;
+-	struct wmi_unified *wmi_handle;
+-	uint32_t event_id;
+-
+-	wmi_handle = (struct wmi_unified *)params->wmi_handle;
+-	event_id = WMI_GET_FIELD(qdf_nbuf_data(params->evt_buf),
+-				 WMI_CMD_HDR, COMMANDID);
+-	wmi_process_fw_event(wmi_handle, params->evt_buf);
+-
+-	if (wmi_is_event_critical(wmi_handle, event_id))
+-		qdf_atomic_dec(&wmi_handle->critical_events_in_flight);
+-
+-	qdf_mem_free(msg->bodyptr);
++
++	wmi_process_fw_event(params->wmi_handle, params->evt_buf);
++	wmi_release_fw_event_params(params);
+ 
+ 	return QDF_STATUS_SUCCESS;
+ }
+@@ -2429,9 +2431,8 @@
+ /**
+  * wmi_process_fw_event_sched_thread_ctx() - common event handler to serialize
+  *                                  event processing through scheduler thread
+- * @ctx: wmi context
++ * @wmi: wmi context
+  * @ev: event buffer
+- * @rx_ctx: rx execution context
+  *
+  * Return: 0 on success, errno on failure
+  */
+@@ -2455,7 +2456,9 @@
+ 
+ 	event_id = WMI_GET_FIELD(qdf_nbuf_data(params_buf->evt_buf),
+ 				 WMI_CMD_HDR, COMMANDID);
+-	if (wmi_is_event_critical(wmi, event_id))
++	/* Processing or flush can start before scheduler_post_message returns. */
++	params_buf->critical_counted = wmi_is_event_critical(wmi, event_id);
++	if (params_buf->critical_counted)
+ 		qdf_atomic_inc(&wmi->critical_events_in_flight);
+ 
+ 	msg.bodyptr = params_buf;
+@@ -2467,8 +2470,7 @@
+ 		scheduler_post_message(QDF_MODULE_ID_TARGET_IF,
+ 				       QDF_MODULE_ID_TARGET_IF,
+ 				       QDF_MODULE_ID_TARGET_IF, &msg)) {
+-		qdf_nbuf_free(ev);
+-		qdf_mem_free(params_buf);
++		wmi_discard_fw_event(&msg);
+ 		return QDF_STATUS_E_FAULT;
+ 	}
+ 

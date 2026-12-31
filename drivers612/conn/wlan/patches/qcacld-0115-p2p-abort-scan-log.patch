@@ -1,0 +1,26 @@
+Row CHECKS-2: Internal checks were missing in the Wi-Fi driver, second set
+
+a52sxq: qcacld: log the P2P scan cancel request before it is handed over
+
+--- a/components/p2p/dispatcher/src/wlan_p2p_api.c
++++ b/components/p2p/dispatcher/src/wlan_p2p_api.c
+@@ -130,11 +130,15 @@
+ 		   req->cancel_req.req_type,
+ 		   req->cancel_req.vdev_id,
+ 		   req->cancel_req.scan_id);
++
++	p2p_debug("abort scan, scan req id:%d, scan id:%d",
++		  req->cancel_req.requester,
++		  req->cancel_req.scan_id);
++
++	/* req belongs to the scan module from here on, also after an error */
+ 	status = wlan_scan_cancel(req);
+-
+-	p2p_debug("abort scan, scan req id:%d, scan id:%d, status:%d",
+-		  req->cancel_req.requester,
+-		  req->cancel_req.scan_id, status);
++	if (QDF_IS_STATUS_ERROR(status))
++		p2p_debug("abort scan failed: %d", status);
+ }
+ 
+ QDF_STATUS wlan_p2p_abort_scan(struct wlan_objmgr_pdev *pdev)

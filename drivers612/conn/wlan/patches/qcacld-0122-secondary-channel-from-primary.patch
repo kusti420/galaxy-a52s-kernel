@@ -1,0 +1,27 @@
+Row VA3: Some hotspots were joined at a slow channel width first
+
+--- a/core/mac/src/sys/legacy/src/utils/src/parser_api.c
++++ b/core/mac/src/sys/legacy/src/utils/src/parser_api.c
+@@ -1191,6 +1191,22 @@
+ 		ch_params.ch_width = CH_WIDTH_40MHZ;
+ 		wlan_reg_set_channel_params_for_freq(mac->pdev, ch_freq,
+ 						     sec_ch_freq, &ch_params);
++		/*
++		 * On 5 GHz the primary channel determines its 40 MHz pair. An
++		 * AP which runs 80 MHz but names the other side in the HT
++		 * information is right about its width, so take the offset of
++		 * the pair. With 20 MHz here the VHT width would be ignored.
++		 */
++		if (ch_params.ch_width == CH_WIDTH_40MHZ &&
++		    ch_params.sec_ch_offset != cb_mode &&
++		    WLAN_REG_IS_5GHZ_CH_FREQ(ch_freq) &&
++		    ie_struct->VHTCaps.present &&
++		    ie_struct->VHTOperation.present &&
++		    ie_struct->VHTOperation.chanWidth) {
++			pe_debug("ch freq %d: HT offset %d of the AP is wrong, use %d",
++				 ch_freq, cb_mode, ch_params.sec_ch_offset);
++			return ch_params.sec_ch_offset;
++		}
+ 		if (ch_params.ch_width == CH_WIDTH_20MHZ ||
+ 		    ch_params.sec_ch_offset != cb_mode) {
+ 			pe_err("ch freq %d :: Supported HT BW %d and cbmode %d, APs HT BW %d and cbmode %d, so switch to 20Mhz",

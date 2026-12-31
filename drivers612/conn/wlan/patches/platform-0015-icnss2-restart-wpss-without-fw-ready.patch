@@ -1,0 +1,201 @@
+Row REC-WIFI: Wi-Fi stayed dead until a phone restart after a failed chip recovery
+
+icnss2: start a WPSS over that does not get to FW ready
+
+After a WPSS crash nothing ends ICNSS_PD_RESTART but FW ready. If the firmware
+hangs or one setup answer is lost, recovery_timer only logs after 60 s and Wi-Fi
+stays dead (-EBUSY) until a reboot, with the recovery's wakelock held.
+
+Report a crash to remoteproc on that timeout, which restarts the WPSS. Stop after
+3 retries in a row; FW ready resets the count. When no restart follows (retries
+used up, recovery disabled, WPSS not running) release the wakelock. A flag keeps
+it balanced for a late FW ready. A new crash first stops the old deadline and its
+work, so that they cannot restart the WPSS a second time.
+
+An early crash indication starts the recovery before the WPSS goes down. Give that
+10 s, or a WPSS that hangs there is never restarted. Turning the WPSS off through
+wpss_boot releases the wakelock too.
+
+A failed WPSS start still panics in qcom_check_ssr_status(), as before.
+
+--- a/icnss2/main.h
++++ b/icnss2/main.h
+@@ -724,6 +724,11 @@
+ 	/* Bounds the wait for power_slot_ssr, under power_slot_lock too. */
+ 	bool host_ssr_awake;
+ 	struct delayed_work host_ssr_work;
++	/* Restarts in a row that ended without FW ready. */
++	atomic_t fw_ready_timeouts;
++	/* The recovery holds one icnss_pm_stay_awake(). */
++	atomic_t recovery_awake;
++	struct work_struct fw_ready_timeout_work;
+ 	struct completion unblock_shutdown;
+ 	char function_name[WLFW_FUNCTION_NAME_LEN + 1];
+ 	bool is_ssr;
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -118,6 +118,9 @@
+  * The firmware may never act on ICNSS_TRIGGER_SSR. qcacld is "recovering" from
+  * then on and nothing else times out, so Wi-Fi would stay dead until a reboot.
+  */
++#define ICNSS_FW_READY_RETRIES		3
++/* From an early crash indication until the WPSS goes down. */
++#define ICNSS_EARLY_CRASH_TIMEOUT	10000
+ static unsigned int host_ssr_timeout_ms = 10000;
+ module_param(host_ssr_timeout_ms, uint, 0600);
+ MODULE_PARM_DESC(host_ssr_timeout_ms, "Restart the WPSS if it ignores a host SSR request this long (ms, 0 = never)");
+@@ -2150,7 +2153,8 @@
+ {
+ 	int ret = 0;
+ 
+-	icnss_pm_relax(priv);
++	if (atomic_xchg(&priv->recovery_awake, 0))
++		icnss_pm_relax(priv);
+ 
+ 	icnss_collect_host_dump_info(priv);
+ 	icnss_call_driver_shutdown(priv);
+@@ -2223,6 +2227,7 @@
+ 		return -ENODEV;
+ 
+ 	icnss_timer_delete(&priv->recovery_timer);
++	atomic_set(&priv->fw_ready_timeouts, 0);
+ 	set_bit(ICNSS_FW_READY, &priv->state);
+ 	clear_bit(ICNSS_MODE_ON, &priv->state);
+ 	atomic_set(&priv->soc_wake_ref_count, 0);
+@@ -2638,7 +2643,8 @@
+ 
+ 	set_bit(ICNSS_PD_RESTART, &priv->state);
+ 
+-	icnss_pm_stay_awake(priv);
++	if (!atomic_xchg(&priv->recovery_awake, 1))
++		icnss_pm_stay_awake(priv);
+ 
+ 	if (test_bit(ICNSS_DRIVER_PROBED, &priv->state) &&
+ 	    test_bit(ICNSS_FW_READY, &priv->state)) {
+@@ -2757,8 +2763,15 @@
+ 	}
+ 
+ 	priv->early_crash_ind = true;
+-	if (!test_bit(ICNSS_PD_RESTART, &priv->state))
++	if (!test_bit(ICNSS_PD_RESTART, &priv->state)) {
+ 		icnss_fw_crashed(priv, NULL);
++		/*
++		 * The WPSS may hang without going down. If it does go down,
++		 * the notifier replaces this deadline with the one for FW ready.
++		 */
++		mod_timer(&priv->recovery_timer,
++			  jiffies + msecs_to_jiffies(ICNSS_EARLY_CRASH_TIMEOUT));
++	}
+ 
+ out:
+ 	kfree(data);
+@@ -2984,6 +2997,56 @@
+ 		rproc_put(rproc);
+ }
+ 
++/*
++ * A restarted WPSS did not reach FW ready before recovery_timer ran out: it
++ * hangs, or an answer got lost and the host gave up on the setup. Nothing else
++ * ends PD_RESTART, so start it over. FW ready resets the count.
++ */
++static void icnss_fw_ready_timeout_work(struct work_struct *work)
++{
++	struct icnss_priv *priv = container_of(work, struct icnss_priv,
++					       fw_ready_timeout_work);
++	struct rproc *rproc = NULL;
++	bool restart = false;
++	phandle ph;
++
++	if (!test_bit(ICNSS_PD_RESTART, &priv->state) ||
++	    test_bit(ICNSS_FW_READY, &priv->state) ||
++	    atomic_read(&priv->is_shutdown))
++		return;
++
++	if (atomic_inc_return(&priv->fw_ready_timeouts) > ICNSS_FW_READY_RETRIES) {
++		icnss_pr_err("WPSS failed to restart %d times, giving up\n",
++			     ICNSS_FW_READY_RETRIES + 1);
++		goto out;
++	}
++
++	if (!of_property_read_u32(priv->pdev->dev.of_node, "qcom,rproc-handle",
++				  &ph))
++		rproc = rproc_get_by_phandle(ph);
++	if (!rproc) {
++		icnss_pr_err("FW ready timeout: no WPSS remoteproc\n");
++		goto out;
++	}
++
++	if (rproc->recovery_disabled) {
++		/* A reported crash would panic the phone then. */
++		icnss_pr_err("FW ready timeout: WPSS recovery is disabled\n");
++	} else if (READ_ONCE(rproc->state) == RPROC_OFFLINE) {
++		/* It failed to start. remoteproc ignores a crash of it. */
++		icnss_pr_err("FW ready timeout: the WPSS is not running\n");
++	} else {
++		icnss_pr_err("Restarting the WPSS again\n");
++		rproc_report_crash(rproc, RPROC_FATAL_ERROR);
++		restart = true;
++	}
++	rproc_put(rproc);
++out:
++	/* No new deadline follows: a dead WPSS must not keep the phone awake. */
++	if (!restart && atomic_xchg(&priv->recovery_awake, 0))
++		icnss_pm_relax(priv);
++}
++
+ /* For good: a later request cannot arm the work again. */
+ static void icnss_host_ssr_disable(struct icnss_priv *priv)
+ {
+@@ -3514,6 +3577,10 @@
+ 
+ 	priv->is_ssr = true;
+ 
++	/* The deadline of the previous restart must not hit this one. */
++	timer_delete_sync(&priv->recovery_timer);
++	cancel_work_sync(&priv->fw_ready_timeout_work);
++
+ 	icnss_pr_info("WPSS went down, state: 0x%lx, crashed: %d\n",
+ 		      priv->state, notif->crashed);
+ 
+@@ -5822,10 +5889,15 @@
+ 
+ 	icnss_pr_dbg("WPSS Remote Processor: %s", wpss_rproc ? "GET" : "PUT");
+ 
+-	if (wpss_rproc == 1)
++	if (wpss_rproc == 1) {
+ 		schedule_work(&wpss_loader);
+-	else if (wpss_rproc == 0)
++	} else if (wpss_rproc == 0) {
+ 		icnss_wpss_unload(priv);
++		/* Off on request: no FW ready ends a recovery it cut short. */
++		flush_work(&priv->event_work);
++		if (atomic_xchg(&priv->recovery_awake, 0))
++			icnss_pm_relax(priv);
++	}
+ 
+ 	return count;
+ }
+@@ -6907,6 +6979,7 @@
+ 	spin_lock_init(&priv->soc_wake_msg_lock);
+ 	spin_lock_init(&priv->power_slot_lock);
+ 	INIT_DELAYED_WORK(&priv->host_ssr_work, icnss_host_ssr_work);
++	INIT_WORK(&priv->fw_ready_timeout_work, icnss_fw_ready_timeout_work);
+ 	mutex_init(&priv->dev_lock);
+ 	mutex_init(&priv->tcdev_lock);
+ 	mutex_init(&priv->wpss_lock);
+@@ -7060,6 +7133,7 @@
+ 
+ 	icnss_host_ssr_disable(priv);
+ 	icnss_timer_delete(&priv->recovery_timer);
++	disable_work_sync(&priv->fw_ready_timeout_work);
+ 
+ 	if (priv->wpss_self_recovery_enabled)
+ 		icnss_timer_delete(&priv->wpss_ssr_timer);
+@@ -7152,6 +7226,7 @@
+ 
+ 	icnss_pr_err("Timeout waiting for FW Ready 0x%lx\n", priv->state);
+ 	ICNSS_ASSERT(0);
++	schedule_work(&priv->fw_ready_timeout_work);
+ }
+ 
+ void icnss_wpss_ssr_timeout_hdlr(struct timer_list *t)

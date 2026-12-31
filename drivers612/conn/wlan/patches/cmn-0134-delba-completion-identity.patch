@@ -1,0 +1,263 @@
+qcacmn: a DELBA completion ends only the session it was sent for
+
+A DELBA was only known by peer and TID. When the peer set up a new session and
+that one was ended too, the late completion of the first DELBA was taken for
+the second: the new session was torn down before its DELBA was delivered, or
+the second DELBA was sent again. Give every DELBA frame, retries included, an
+id that names the TID and is not used again while the driver is loaded. It
+comes back with the completion, and only the pending id changes the session.
+
+--- a/dp/inc/cdp_txrx_cmn.h
++++ b/dp/inc/cdp_txrx_cmn.h
+@@ -1434,7 +1434,7 @@
+  * @soc: soc handle
+  * @peer_mac: peer mac address
+  * @vdev_id: id of vdev handle
+- * @tid: Tid number
++ * @delba_id: id that came with the delba in ol_if_ops->send_delba
+  * @status: Tx completion status
+  *
+  * Return: 0 on Success, 1 on failure
+@@ -1443,7 +1443,7 @@
+ static inline int cdp_delba_tx_completion(ol_txrx_soc_handle soc,
+ 					  uint8_t *peer_mac,
+ 					  uint16_t vdev_id,
+-					  uint8_t tid, int status)
++					  uint32_t delba_id, int status)
+ {
+ 	if (!soc || !soc->ops) {
+ 		dp_cdp_debug("Invalid Instance:");
+@@ -1457,7 +1457,7 @@
+ 
+ 	return soc->ops->cmn_drv_ops->delba_tx_completion(soc, peer_mac,
+ 							  vdev_id,
+-							  tid, status);
++							  delba_id, status);
+ }
+ 
+ static inline QDF_STATUS
+--- a/dp/inc/cdp_txrx_ops.h
++++ b/dp/inc/cdp_txrx_ops.h
+@@ -468,7 +468,7 @@
+ 	 */
+ 	int (*delba_tx_completion)(struct cdp_soc_t *cdp_soc, uint8_t *peer_mac,
+ 				   uint16_t vdev_id,
+-				   uint8_t tid, int status);
++				   uint32_t delba_id, int status);
+ 
+ 	QDF_STATUS
+ 	(*set_addba_response)(struct cdp_soc_t *cdp_soc, uint8_t *peer_mac,
+@@ -1251,7 +1251,8 @@
+ 	 */
+ 	int (*send_delba)(struct cdp_ctrl_objmgr_psoc *psoc, uint8_t vdev_id,
+ 			  uint8_t *peer_macaddr, uint8_t tid,
+-			  uint8_t reason_code, uint8_t cdp_rcode);
++			  uint8_t reason_code, uint8_t cdp_rcode,
++			  uint32_t delba_id);
+ 
+ 	int
+ 	(*peer_delete_multiple_wds_entries)(struct cdp_ctrl_objmgr_psoc *psoc,
+--- a/dp/wifi3.0/dp_internal.h
++++ b/dp/wifi3.0/dp_internal.h
+@@ -1528,15 +1528,28 @@
+  * @cdp_soc: soc handle
+  * @vdev_id: id of the vdev handle
+  * @peer_mac: peer mac address
+- * @tid: Tid number
++ * @delba_id: id that came with the delba in ol_if_ops->send_delba
+  * @status: Tx completion status
+  * Indicate status of delba Tx to DP for stats update and retry
+  * delba if tx failed.
+  *
+  */
+ int dp_delba_tx_completion_wifi3(struct cdp_soc_t *cdp_soc, uint8_t *peer_mac,
+-				 uint16_t vdev_id, uint8_t tid,
++				 uint16_t vdev_id, uint32_t delba_id,
+ 				 int status);
++
++/**
++ * dp_rx_tid_delba_start() - Mark a delba as pending and give it its own id
++ * @rx_tid: rx tid, tid_lock is held
++ * @tid: Tid number
++ *
++ * Every delba frame, also a retry, has another id for as long as the driver is
++ * loaded. A completion ends the session only with the id that is pending.
++ *
++ * Return: id to pass to ol_if_ops->send_delba, never 0
++ */
++uint32_t dp_rx_tid_delba_start(struct dp_rx_tid *rx_tid, uint8_t tid);
++
+ extern QDF_STATUS dp_rx_tid_setup_wifi3(struct dp_peer *peer, int tid,
+ 					uint32_t ba_window_size,
+ 					uint32_t start_seq);
+--- a/dp/wifi3.0/dp_peer.c
++++ b/dp/wifi3.0/dp_peer.c
+@@ -3906,6 +3906,27 @@
+ 				vdev_opmode);
+ }
+ 
++/* A delba id: the tid, a number that is not used again, and a bit that keeps
++ * the id from being 0.
++ */
++#define DP_DELBA_ID_TID_BITS 5
++#define DP_DELBA_ID_TID_MASK ((1 << DP_DELBA_ID_TID_BITS) - 1)
++#define DP_DELBA_ID_VALID 0x80000000
++
++/* One for all peers and socs: a new peer must not get the id of an old frame */
++static qdf_atomic_t dp_delba_seq;
++
++uint32_t dp_rx_tid_delba_start(struct dp_rx_tid *rx_tid, uint8_t tid)
++{
++	uint32_t seq = qdf_atomic_inc_return(&dp_delba_seq);
++
++	rx_tid->delba_tx_id = DP_DELBA_ID_VALID |
++			      (seq << DP_DELBA_ID_TID_BITS) | tid;
++	rx_tid->delba_tx_status = 1;
++
++	return rx_tid->delba_tx_id;
++}
++
+ /* dp_teardown_256_ba_session() - Teardown sessions using 256
+  *                                window size when a request with
+  *                                64 window size is received.
+@@ -3922,6 +3943,7 @@
+ static void dp_teardown_256_ba_sessions(struct dp_peer *peer)
+ {
+ 	uint8_t delba_rcode = 0;
++	uint32_t delba_id;
+ 	int tid;
+ 	struct dp_rx_tid *rx_tid = NULL;
+ 
+@@ -3939,7 +3961,8 @@
+ 				/* send delba */
+ 				if (!rx_tid->delba_tx_status) {
+ 					rx_tid->delba_tx_retry++;
+-					rx_tid->delba_tx_status = 1;
++					delba_id = dp_rx_tid_delba_start(rx_tid,
++									 tid);
+ 					rx_tid->delba_rcode =
+ 					IEEE80211_REASON_QOS_SETUP_REQUIRED;
+ 					delba_rcode = rx_tid->delba_rcode;
+@@ -3951,7 +3974,8 @@
+ 							peer->vdev->vdev_id,
+ 							peer->mac_addr.raw,
+ 							tid, delba_rcode,
+-							CDP_DELBA_REASON_NONE);
++							CDP_DELBA_REASON_NONE,
++							delba_id);
+ 				} else {
+ 					qdf_spin_unlock_bh(&rx_tid->tid_lock);
+ 				}
+@@ -4368,16 +4392,17 @@
+  * @soc: Datapath soc handle
+  * @peer_mac: Datapath peer mac address
+  * @vdev_id: id of atapath vdev
+- * @tid: TID number
++ * @delba_id: id of the delba frame, from dp_rx_tid_delba_start()
+  * @status: tx completion status
+  * Return: 0 on success, error code on failure
+  */
+ 
+ int dp_delba_tx_completion_wifi3(struct cdp_soc_t *cdp_soc, uint8_t *peer_mac,
+ 				 uint16_t vdev_id,
+-				 uint8_t tid, int status)
++				 uint32_t delba_id, int status)
+ {
+ 	QDF_STATUS ret = QDF_STATUS_SUCCESS;
++	uint8_t tid = delba_id & DP_DELBA_ID_TID_MASK;
+ 	struct dp_rx_tid *rx_tid = NULL;
+ 	struct dp_peer *peer = dp_peer_get_tgt_peer_hash_find(
+ 					(struct dp_soc *)cdp_soc,
+@@ -4390,7 +4415,7 @@
+ 	}
+ 	rx_tid = &peer->rx_tid[tid];
+ 	qdf_spin_lock_bh(&rx_tid->tid_lock);
+-	if (!rx_tid->delba_tx_status) {
++	if (!rx_tid->delba_tx_status || rx_tid->delba_tx_id != delba_id) {
+ 		/* a new session took the place of the one that was ended */
+ 		if (status)
+ 			rx_tid->delba_tx_fail_cnt++;
+@@ -4408,7 +4433,7 @@
+ 			qdf_spin_unlock_bh(&rx_tid->tid_lock);
+ 		} else {
+ 			rx_tid->delba_tx_retry++;
+-			rx_tid->delba_tx_status = 1;
++			delba_id = dp_rx_tid_delba_start(rx_tid, tid);
+ 			qdf_spin_unlock_bh(&rx_tid->tid_lock);
+ 			if (peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba)
+ 				peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba(
+@@ -4416,7 +4441,7 @@
+ 					peer->vdev->vdev_id,
+ 					peer->mac_addr.raw, tid,
+ 					rx_tid->delba_rcode,
+-					CDP_DELBA_REASON_NONE);
++					CDP_DELBA_REASON_NONE, delba_id);
+ 		}
+ 		goto end;
+ 	} else {
+@@ -4751,6 +4776,7 @@
+ 	struct dp_soc *soc = (struct dp_soc *)soc_handle;
+ 	struct dp_peer *peer;
+ 	struct dp_rx_tid *rx_tid;
++	uint32_t delba_id;
+ 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+ 
+ 	peer = dp_peer_get_ref_by_id(soc, peer_id, DP_MOD_ID_HTT);
+@@ -4772,7 +4798,7 @@
+ 
+ 			qdf_spin_lock_bh(&rx_tid->tid_lock);
+ 
+-			rx_tid->delba_tx_status = 1;
++			delba_id = dp_rx_tid_delba_start(rx_tid, tid);
+ 
+ 			rx_tid->rx_ba_win_size_override =
+ 			    qdf_min((uint16_t)63, win_sz);
+@@ -4789,7 +4815,7 @@
+ 					peer->mac_addr.raw,
+ 					tid,
+ 					rx_tid->delba_rcode,
+-					CDP_DELBA_REASON_NONE);
++					CDP_DELBA_REASON_NONE, delba_id);
+ 		}
+ 	} else {
+ 		dp_peer_err("%pK: BA session is not setup for TID:%d ", soc, tid);
+--- a/dp/wifi3.0/dp_rx_err.c
++++ b/dp/wifi3.0/dp_rx_err.c
+@@ -849,6 +849,7 @@
+ 	struct dp_peer *peer = NULL;
+ 	struct dp_rx_tid *rx_tid = NULL;
+ 	uint32_t frame_mask = FRAME_MASK_IPV4_ARP;
++	uint32_t delba_id;
+ 
+ 	peer = dp_peer_get_ref_by_id(soc, peer_id, DP_MOD_ID_RX_ERR);
+ 	if (!peer) {
+@@ -872,7 +873,7 @@
+ 
+ 	if (!rx_tid->delba_tx_status) {
+ 		rx_tid->delba_tx_retry++;
+-		rx_tid->delba_tx_status = 1;
++		delba_id = dp_rx_tid_delba_start(rx_tid, tid);
+ 		rx_tid->delba_rcode =
+ 			IEEE80211_REASON_QOS_SETUP_REQUIRED;
+ 		qdf_spin_unlock_bh(&rx_tid->tid_lock);
+@@ -884,7 +885,7 @@
+ 					peer->mac_addr.raw,
+ 					tid,
+ 					rx_tid->delba_rcode,
+-					CDP_DELBA_2K_JUMP);
++					CDP_DELBA_2K_JUMP, delba_id);
+ 		}
+ 	} else {
+ 		qdf_spin_unlock_bh(&rx_tid->tid_lock);
+--- a/dp/wifi3.0/dp_types.h
++++ b/dp/wifi3.0/dp_types.h
+@@ -836,6 +836,9 @@
+ 	/* Delba Tx retry count */
+ 	uint8_t delba_tx_retry;
+ 
++	/* Id of the last delba frame, see dp_rx_tid_delba_start() */
++	uint32_t delba_tx_id;
++
+ 	/* Delba stats */
+ 	uint32_t delba_tx_success_cnt;
+ 	uint32_t delba_tx_fail_cnt;

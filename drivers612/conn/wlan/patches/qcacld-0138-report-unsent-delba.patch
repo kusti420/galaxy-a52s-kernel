@@ -1,0 +1,107 @@
+qcacld-3.0: tell the data path about a DELBA that is not sent
+
+A DELBA that was dropped by the limit for some APs or that could not be posted
+was reported as sent, so the data path waited for its completion. Return an
+error. A dropped DELBA also no longer counts as the last one that was sent, or
+frequent 2K jumps would keep the limit up for ever.
+
+--- a/core/wma/inc/wma_internal.h
++++ b/core/wma/inc/wma_internal.h
+@@ -126,9 +126,9 @@
+  * @body_val: message body value
+  * @is_high_priority: if msg is high priority
+  *
+- * Return: none
++ * Return: QDF_STATUS, the body is freed when the message was not posted
+  */
+-void wma_send_msg_by_priority(tp_wma_handle wma_handle, uint16_t msg_type,
++QDF_STATUS wma_send_msg_by_priority(tp_wma_handle wma_handle, uint16_t msg_type,
+ 		void *body_ptr, uint32_t body_val, bool is_high_priority);
+ 
+ /**
+@@ -150,9 +150,9 @@
+  * @body_ptr: message body ptr
+  * @body_val: message body value
+  *
+- * Return: none
++ * Return: QDF_STATUS, the body is freed when the message was not posted
+  */
+-void wma_send_msg_high_priority(tp_wma_handle wma_handle, uint16_t msg_type,
++QDF_STATUS wma_send_msg_high_priority(tp_wma_handle wma_handle, uint16_t msg_type,
+ 			void *body_ptr, uint32_t body_val);
+ 
+ void wma_data_tx_ack_comp_hdlr(void *wma_context,
+--- a/core/wma/src/wma_data.c
++++ b/core/wma/src/wma_data.c
+@@ -3077,10 +3077,10 @@
+ 		wma_debug("Drop DELBA, last sent ts: %lu current ts: %lu",
+ 			  last_ts, ts);
+ 		drop = true;
++	} else {
++		wlan_mlme_set_last_delba_sent_time(vdev, ts);
+ 	}
+ 
+-	wlan_mlme_set_last_delba_sent_time(vdev, ts);
+-
+ done:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+ 
+@@ -3100,8 +3100,9 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/* DP keeps a DELBA pending until its completion, so tell every drop */
+ 	if (wma_drop_delba(wma, vdev_id, cdp_reason_code))
+-		return 0;
++		return -EBUSY;
+ 
+ 	req = qdf_mem_malloc(sizeof(*req));
+ 	if (!req)
+@@ -3113,8 +3114,10 @@
+ 	req->delba_id = delba_id;
+ 	wma_debug("req delba_ind vdev %d "QDF_MAC_ADDR_FMT" tid %d reason %d",
+ 		 vdev_id, QDF_MAC_ADDR_REF(peer_macaddr), tid, reason_code);
+-	wma_send_msg_high_priority(wma, SIR_HAL_REQ_SEND_DELBA_REQ_IND,
+-				   (void *)req, 0);
++	if (QDF_IS_STATUS_ERROR(wma_send_msg_high_priority(
++					wma, SIR_HAL_REQ_SEND_DELBA_REQ_IND,
++					(void *)req, 0)))
++		return -ENOMEM;
+ 
+ 	return 0;
+ }
+--- a/core/wma/src/wma_main.c
++++ b/core/wma/src/wma_main.c
+@@ -3642,7 +3642,7 @@
+ 	return qdf_status;
+ }
+ 
+-void wma_send_msg_by_priority(tp_wma_handle wma_handle, uint16_t msg_type,
++QDF_STATUS wma_send_msg_by_priority(tp_wma_handle wma_handle, uint16_t msg_type,
+ 		 void *body_ptr, uint32_t body_val, bool is_high_priority)
+ {
+ 	struct scheduler_msg msg = {0};
+@@ -3659,6 +3659,8 @@
+ 		if (body_ptr)
+ 			qdf_mem_free(body_ptr);
+ 	}
++
++	return status;
+ }
+ 
+ 
+@@ -3669,11 +3671,11 @@
+ 				body_ptr, body_val, false);
+ }
+ 
+-void wma_send_msg_high_priority(tp_wma_handle wma_handle, uint16_t msg_type,
++QDF_STATUS wma_send_msg_high_priority(tp_wma_handle wma_handle, uint16_t msg_type,
+ 			 void *body_ptr, uint32_t body_val)
+ {
+-	wma_send_msg_by_priority(wma_handle, msg_type,
+-				body_ptr, body_val, true);
++	return wma_send_msg_by_priority(wma_handle, msg_type,
++					body_ptr, body_val, true);
+ }
+ 
+ /**

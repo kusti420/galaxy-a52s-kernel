@@ -1,0 +1,756 @@
+qcacld: create and remove the NAN data interface for the vendor command
+
+From 5.12 on the driver expects that userspace added the NAN data interface
+before it sends the NDP create command. A HAL made for 5.4 does not: the driver
+has to add the interface on create and remove it on delete. The create failed
+with -EINVAL.
+
+Add the interface when it is missing and remember that the driver owns it. The
+vendor command holds the wiphy lock without RTNL, so the outermost handler swaps
+the locks before it takes anything else. Failed creates are finished in a
+worker, not in the firmware event callback. An interface that userspace added is
+used as before and is never unregistered by these paths.
+
+--- a/core/hdd/src/wlan_hdd_nan_datapath.c
++++ b/core/hdd/src/wlan_hdd_nan_datapath.c
+@@ -67,6 +67,52 @@ void hdd_nan_datapath_target_config(stru
+ 		  tgt_cfg->nan_datapath_enabled);
+ }
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++#define HDD_NDI_RETRY_MS 1000
++/* a changed MAC address takes the interface down and up again */
++#define HDD_NDI_OFF_MS 2000
++
++/**
++ * enum hdd_ndi_remove - what is left to do for a NAN data interface
++ * @HDD_NDI_KEEP: in use
++ * @HDD_NDI_STOPPED: session is gone, only the netdev is left
++ * @HDD_NDI_FAILED: firmware refused the create, the BSS never started
++ * @HDD_NDI_RUNNING: BSS is up, stop it first
++ */
++enum hdd_ndi_remove {
++	HDD_NDI_KEEP,
++	HDD_NDI_STOPPED,
++	HDD_NDI_FAILED,
++	HDD_NDI_RUNNING,
++};
++
++static bool hdd_ndi_has_vdev(struct hdd_adapter *adapter)
++{
++	return test_bit(SME_SESSION_OPENED, &adapter->event_flags);
++}
++
++/**
++ * hdd_ndi_set_remove() - leave the rest of the removal to hdd_ndi_reap()
++ * @hdd_ctx: hdd context
++ * @adapter: NAN data interface
++ * @what: enum hdd_ndi_remove
++ *
++ * Takes no lock, so the scheduler callbacks may call it.
++ */
++static void hdd_ndi_set_remove(struct hdd_context *hdd_ctx,
++			       struct hdd_adapter *adapter,
++			       enum hdd_ndi_remove what)
++{
++	/* the netdev of userspace stays, nothing is left to do for it */
++	if (what == HDD_NDI_STOPPED && !adapter->ndi_owned)
++		what = HDD_NDI_KEEP;
++
++	WRITE_ONCE(adapter->ndi_remove, what);
++	if (what != HDD_NDI_KEEP && !READ_ONCE(hdd_ctx->ndi_closing))
++		schedule_delayed_work(&hdd_ctx->ndi_reap_work, 0);
++}
++#endif
++
+ /**
+  * hdd_close_ndi() - close NAN Data interface
+  * @adapter: adapter context
+@@ -106,9 +152,19 @@ static int hdd_close_ndi(struct hdd_adap
+ 	if (errno)
+ 		hdd_err("failed to destroy vdev: %d", errno);
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++	/*
++	 * Neither the restart after a firmware crash nor the wiphy-only vendor
++	 * command may unregister a netdev here: hdd_ndi_reap() does it, and
++	 * only for an interface of the driver.
++	 */
++	hdd_deinit_adapter(hdd_ctx, adapter, true);
++	hdd_ndi_set_remove(hdd_ctx, adapter, HDD_NDI_STOPPED);
++#else
+ 	adapter->is_virtual_iface = true;
+ 	/* We are good to close the adapter */
+ 	hdd_close_adapter(hdd_ctx, adapter, true);
++#endif
+ 
+ 	hdd_exit();
+ 	return 0;
+@@ -539,6 +595,323 @@ static int __wlan_hdd_cfg80211_process_n
+ 					 hdd_is_ndp_allowed(hdd_ctx), wdev);
+ }
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++/*
++ * Locks. cfg80211 calls a vendor command with the wiphy lock and without RTNL.
++ * The order is RTNL, then wiphy, and a netdev of cfg80211 needs both to come or
++ * go. So the outermost handler, which holds nothing else, drops the wiphy lock,
++ * takes RTNL and then the wiphy lock again. Three rules:
++ *  - dev_close() runs with RTNL only, its notifier takes the wiphy lock;
++ *  - rtnl_unlock() runs without the wiphy lock, because netdev_run_todo() waits
++ *    for the last reference and takes RTNL again;
++ *  - ndi_windows keeps the hdd context and the wiphy alive in the gap.
++ */
++
++/**
++ * hdd_ndi_next_remove() - find an interface that waits for its removal
++ * @hdd_ctx: hdd context
++ * @skip: number of waiting interfaces to pass over
++ *
++ * Return: adapter, valid as long as the caller holds RTNL, or NULL
++ */
++static struct hdd_adapter *hdd_ndi_next_remove(struct hdd_context *hdd_ctx,
++					       int skip)
++{
++	struct hdd_adapter *adapter, *next_adapter = NULL, *found = NULL;
++
++	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
++					   NET_DEV_HOLD_NDI_OPEN) {
++		if (!found && READ_ONCE(adapter->ndi_remove) != HDD_NDI_KEEP &&
++		    skip-- <= 0)
++			found = adapter;
++		hdd_adapter_dev_put_debug(adapter, NET_DEV_HOLD_NDI_OPEN);
++	}
++
++	return found;
++}
++
++/**
++ * hdd_ndi_remove_one() - finish one interface
++ * @hdd_ctx: hdd context
++ * @adapter: interface with ndi_remove set
++ *
++ * Call with RTNL and without the wiphy lock.
++ *
++ * Return: 0 or negative errno if a restart or the unload has the interface
++ */
++static int hdd_ndi_remove_one(struct hdd_context *hdd_ctx,
++			      struct hdd_adapter *adapter)
++{
++	struct net_device *dev = adapter->dev;
++	struct osif_vdev_sync *vdev_sync;
++	bool owned = adapter->ndi_owned;
++	uint8_t what;
++	int errno;
++
++	if (owned)
++		dev_close(dev);
++
++	wiphy_lock(hdd_ctx->wiphy);
++	/* never wait for a restart here, it may need RTNL */
++	errno = osif_vdev_sync_trans_start(dev, &vdev_sync);
++	if (errno)
++		goto unlock;
++	osif_vdev_sync_wait_for_ops(vdev_sync);
++
++	what = READ_ONCE(adapter->ndi_remove);
++	if (what == HDD_NDI_RUNNING && hdd_ndi_has_vdev(adapter)) {
++		hdd_stop_adapter(hdd_ctx, adapter);
++		hdd_deinit_adapter(hdd_ctx, adapter, true);
++	} else if (what != HDD_NDI_STOPPED) {
++		hdd_close_ndi(adapter);
++	}
++
++	if (!owned) {
++		WRITE_ONCE(adapter->ndi_remove, HDD_NDI_KEEP);
++		osif_vdev_sync_trans_stop(vdev_sync);
++		goto unlock;
++	}
++
++	if (what != HDD_NDI_STOPPED)
++		wlan_hdd_release_intf_addr(hdd_ctx, adapter->mac_addr.bytes);
++
++	hdd_nofl_info("NDI %s removed", netdev_name(dev));
++	osif_vdev_sync_unregister(dev);
++	/* the features work must not wait for our RTNL */
++	adapter->delete_in_progress = true;
++	adapter->is_virtual_iface = true;
++	hdd_close_adapter(hdd_ctx, adapter, true);
++	osif_vdev_sync_trans_stop(vdev_sync);
++	osif_vdev_sync_destroy(vdev_sync);
++
++	if (!hdd_is_any_interface_open(hdd_ctx))
++		hdd_psoc_idle_timer_start(hdd_ctx);
++unlock:
++	wiphy_unlock(hdd_ctx->wiphy);
++	return errno;
++}
++
++/**
++ * hdd_ndi_reap() - finish every interface that waits for its removal
++ * @hdd_ctx: hdd context
++ *
++ * Call with RTNL and without the wiphy lock.
++ */
++static void hdd_ndi_reap(struct hdd_context *hdd_ctx)
++{
++	struct hdd_adapter *adapter;
++	int busy = 0;
++
++	ASSERT_RTNL();
++
++	while ((adapter = hdd_ndi_next_remove(hdd_ctx, busy)))
++		if (hdd_ndi_remove_one(hdd_ctx, adapter))
++			busy++;
++
++	if (busy && !READ_ONCE(hdd_ctx->ndi_closing))
++		schedule_delayed_work(&hdd_ctx->ndi_reap_work,
++				      msecs_to_jiffies(HDD_NDI_RETRY_MS));
++}
++
++static void hdd_ndi_reap_work(struct work_struct *work)
++{
++	struct hdd_context *hdd_ctx = container_of(to_delayed_work(work),
++						   struct hdd_context,
++						   ndi_reap_work);
++
++	rtnl_lock();
++	hdd_ndi_reap(hdd_ctx);
++	rtnl_unlock();
++}
++
++static void hdd_ndi_off_work(struct work_struct *work)
++{
++	struct hdd_context *hdd_ctx = container_of(to_delayed_work(work),
++						   struct hdd_context,
++						   ndi_off_work);
++	struct hdd_adapter *adapter, *next_adapter = NULL;
++	bool on = false;
++
++	rtnl_lock();
++	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
++					   NET_DEV_HOLD_NDI_OPEN) {
++		if (!WLAN_HDD_IS_NDI(adapter) &&
++		    test_bit(DEVICE_IFACE_OPENED, &adapter->event_flags))
++			on = true;
++		hdd_adapter_dev_put_debug(adapter, NET_DEV_HOLD_NDI_OPEN);
++	}
++
++	if (!on) {
++		hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter,
++						   next_adapter,
++						   NET_DEV_HOLD_NDI_OPEN) {
++			if (adapter->ndi_owned &&
++			    READ_ONCE(adapter->ndi_remove) == HDD_NDI_KEEP)
++				hdd_ndi_set_remove(hdd_ctx, adapter,
++						   HDD_NDI_RUNNING);
++			hdd_adapter_dev_put_debug(adapter,
++						  NET_DEV_HOLD_NDI_OPEN);
++		}
++		hdd_ndi_reap(hdd_ctx);
++	}
++	rtnl_unlock();
++}
++
++void hdd_ndi_ctx_init(struct hdd_context *hdd_ctx)
++{
++	INIT_DELAYED_WORK(&hdd_ctx->ndi_reap_work, hdd_ndi_reap_work);
++	INIT_DELAYED_WORK(&hdd_ctx->ndi_off_work, hdd_ndi_off_work);
++	init_waitqueue_head(&hdd_ctx->ndi_window_wq);
++	atomic_set(&hdd_ctx->ndi_windows, 0);
++	hdd_ctx->ndi_rtnl_task = NULL;
++	hdd_ctx->ndi_closing = false;
++}
++
++void hdd_ndi_ctx_close(struct hdd_context *hdd_ctx)
++{
++	/* a command opens its window under the wiphy lock: none after this */
++	wiphy_lock(hdd_ctx->wiphy);
++	WRITE_ONCE(hdd_ctx->ndi_closing, true);
++	wiphy_unlock(hdd_ctx->wiphy);
++
++	cancel_delayed_work_sync(&hdd_ctx->ndi_off_work);
++	cancel_delayed_work_sync(&hdd_ctx->ndi_reap_work);
++	wait_event(hdd_ctx->ndi_window_wq,
++		   !atomic_read(&hdd_ctx->ndi_windows));
++
++	/* the last command still holds the wiphy lock until it returned */
++	wiphy_lock(hdd_ctx->wiphy);
++	wiphy_unlock(hdd_ctx->wiphy);
++}
++
++void hdd_ndi_iface_closed(struct hdd_context *hdd_ctx)
++{
++	struct hdd_adapter *adapter, *next_adapter = NULL;
++	bool owned = false;
++
++	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
++					   NET_DEV_HOLD_NDI_OPEN) {
++		if (adapter->ndi_owned)
++			owned = true;
++		hdd_adapter_dev_put_debug(adapter, NET_DEV_HOLD_NDI_OPEN);
++	}
++
++	if (owned && !READ_ONCE(hdd_ctx->ndi_closing))
++		mod_delayed_work(system_wq, &hdd_ctx->ndi_off_work,
++				 msecs_to_jiffies(HDD_NDI_OFF_MS));
++}
++
++/* swap wiphy for RTNL; the caller holds only the wiphy lock */
++static int hdd_ndi_window_open(struct hdd_context *hdd_ctx)
++{
++	if (READ_ONCE(hdd_ctx->ndi_closing))
++		return -ENODEV;
++
++	atomic_inc(&hdd_ctx->ndi_windows);
++	wiphy_unlock(hdd_ctx->wiphy);
++	rtnl_lock();
++
++	return 0;
++}
++
++/* swap RTNL for wiphy; a removed netdev is freed in rtnl_unlock() */
++static void hdd_ndi_window_close(struct hdd_context *hdd_ctx)
++{
++	rtnl_unlock();
++	wiphy_lock(hdd_ctx->wiphy);
++	if (atomic_dec_and_test(&hdd_ctx->ndi_windows))
++		wake_up(&hdd_ctx->ndi_window_wq);
++}
++
++/**
++ * hdd_ndi_create_with_rtnl() - create command that needs a new netdev
++ * @wiphy: wiphy, locked on entry and on return
++ * @wdev: interface the command came in on
++ * @name: name of the NAN data interface
++ * @data: vendor data
++ * @data_len: length of @data
++ *
++ * Return: 0 on success, negative errno on failure
++ */
++static int hdd_ndi_create_with_rtnl(struct wiphy *wiphy,
++				    struct wireless_dev *wdev,
++				    const char *name,
++				    const void *data, int data_len)
++{
++	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
++	struct net_device *dev = wdev->netdev;
++	struct hdd_adapter *adapter;
++	int ret;
++
++	/* wdev lives in the private area of its netdev */
++	dev_hold(dev);
++	ret = hdd_ndi_window_open(hdd_ctx);
++	if (ret) {
++		dev_put(dev);
++		return ret;
++	}
++
++	/* a leftover may still have the name */
++	hdd_ndi_reap(hdd_ctx);
++
++	wiphy_lock(wiphy);
++	if (dev->reg_state != NETREG_REGISTERED || !netif_running(dev)) {
++		ret = -ENETDOWN;
++	} else {
++		hdd_ctx->ndi_rtnl_task = current;
++		ret = __wlan_hdd_cfg80211_process_ndp_cmd(wiphy, wdev,
++							  data, data_len);
++		hdd_ctx->ndi_rtnl_task = NULL;
++		if (ret) {
++			adapter = hdd_get_adapter_by_iface_name(hdd_ctx, name);
++			if (adapter && adapter->ndi_owned &&
++			    !hdd_ndi_has_vdev(adapter))
++				hdd_ndi_set_remove(hdd_ctx, adapter,
++						   HDD_NDI_STOPPED);
++		}
++	}
++	wiphy_unlock(wiphy);
++	/* before rtnl_unlock(): it waits for the references of what we remove */
++	dev_put(dev);
++
++	if (ret)
++		hdd_ndi_reap(hdd_ctx);
++	hdd_ndi_window_close(hdd_ctx);
++
++	return ret;
++}
++
++/**
++ * hdd_ndi_parse_cmd() - get command and interface name of an NDP request
++ * @data: vendor data
++ * @data_len: length of @data
++ * @name: buffer of IFNAMSIZ
++ *
++ * Return: create or delete command, 0 for everything else
++ */
++static uint32_t hdd_ndi_parse_cmd(const void *data, int data_len, char *name)
++{
++	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_NDP_PARAMS_MAX + 1];
++	uint32_t cmd;
++
++	if (wlan_cfg80211_nla_parse(tb, QCA_WLAN_VENDOR_ATTR_NDP_PARAMS_MAX,
++				    data, data_len, vendor_attr_policy) ||
++	    !tb[QCA_WLAN_VENDOR_ATTR_NDP_SUBCMD] ||
++	    !tb[QCA_WLAN_VENDOR_ATTR_NDP_IFACE_STR])
++		return 0;
++
++	cmd = nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_NDP_SUBCMD]);
++	if (cmd != QCA_WLAN_VENDOR_ATTR_NDP_INTERFACE_CREATE &&
++	    cmd != QCA_WLAN_VENDOR_ATTR_NDP_INTERFACE_DELETE)
++		return 0;
++
++	if (nla_strscpy(name, tb[QCA_WLAN_VENDOR_ATTR_NDP_IFACE_STR],
++			IFNAMSIZ) <= 0)
++		return 0;
++
++	return cmd;
++}
++
+ /**
+  * wlan_hdd_cfg80211_process_ndp_cmd() - handle NDP request
+  * @wiphy: pointer to wireless wiphy structure.
+@@ -555,12 +928,54 @@ int wlan_hdd_cfg80211_process_ndp_cmd(st
+ 				      struct wireless_dev *wdev,
+ 				      const void *data, int data_len)
+ {
++	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
++	struct hdd_adapter *adapter = NULL;
++	char name[IFNAMSIZ];
++	uint32_t cmd = 0;
++	int ret;
++
++	if (!wlan_hdd_validate_context(hdd_ctx))
++		cmd = hdd_ndi_parse_cmd(data, data_len, name);
++	if (cmd)
++		adapter = hdd_get_adapter_by_iface_name(hdd_ctx, name);
++
++	/* a restart that failed can leave an interface without a session */
++	if (adapter && adapter->ndi_owned && !hdd_ndi_has_vdev(adapter))
++		hdd_ndi_set_remove(hdd_ctx, adapter, HDD_NDI_STOPPED);
++
++	if (cmd == QCA_WLAN_VENDOR_ATTR_NDP_INTERFACE_CREATE &&
++	    (!adapter || adapter->ndi_remove != HDD_NDI_KEEP))
++		return hdd_ndi_create_with_rtnl(wiphy, wdev, name,
++						data, data_len);
++
++	/* This call is intentionally not protected by op_start/op_stop, due to
++	 * the various protection needs of the callbacks dispatched within.
++	 */
++	ret = __wlan_hdd_cfg80211_process_ndp_cmd(wiphy, wdev,
++						  data, data_len);
++
++	/* the session is gone, now the netdev; wdev may be gone after this */
++	if (cmd == QCA_WLAN_VENDOR_ATTR_NDP_INTERFACE_DELETE &&
++	    adapter && adapter->ndi_remove != HDD_NDI_KEEP &&
++	    !hdd_ndi_window_open(hdd_ctx)) {
++		hdd_ndi_reap(hdd_ctx);
++		hdd_ndi_window_close(hdd_ctx);
++	}
++
++	return ret;
++}
++#else
++int wlan_hdd_cfg80211_process_ndp_cmd(struct wiphy *wiphy,
++				      struct wireless_dev *wdev,
++				      const void *data, int data_len)
++{
+ 	/* This call is intentionally not protected by op_start/op_stop, due to
+ 	 * the various protection needs of the callbacks dispatched within.
+ 	 */
+ 	return __wlan_hdd_cfg80211_process_ndp_cmd(wiphy, wdev,
+ 						   data, data_len);
+ }
++#endif
+ 
+ static int update_ndi_state(struct hdd_adapter *adapter, uint32_t state)
+ {
+@@ -662,7 +1077,7 @@ error_init_txrx:
+ 	return ret_val;
+ }
+ 
+-int hdd_ndi_open(const char *iface_name, bool is_add_virtual_iface)
++static int __hdd_ndi_open(const char *iface_name, bool is_add_virtual_iface)
+ {
+ 	struct hdd_adapter *adapter, *next_adapter = NULL;
+ 	struct qdf_mac_addr random_ndi_mac;
+@@ -721,6 +1136,51 @@ int hdd_ndi_open(const char *iface_name,
+ }
+ 
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++int hdd_ndi_open(const char *iface_name, bool is_add_virtual_iface)
++{
++	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
++	struct osif_vdev_sync *vdev_sync;
++	struct hdd_adapter *adapter;
++	int errno;
++
++	if (!hdd_ctx)
++		return -EINVAL;
++
++	/* userspace added it, use that one */
++	adapter = hdd_get_adapter_by_iface_name(hdd_ctx, iface_name);
++	if (adapter)
++		return adapter->ndi_remove == HDD_NDI_KEEP ? 0 : -EBUSY;
++
++	if (hdd_ctx->ndi_rtnl_task != current) {
++		hdd_err("no RTNL to add %s", iface_name);
++		return -EAGAIN;
++	}
++
++	errno = osif_vdev_sync_create_and_trans(hdd_ctx->parent_dev,
++						&vdev_sync);
++	if (errno)
++		return errno;
++
++	errno = __hdd_ndi_open(iface_name, is_add_virtual_iface);
++	if (!errno) {
++		adapter = hdd_get_adapter_by_iface_name(hdd_ctx, iface_name);
++		if (!adapter)
++			errno = -EINVAL;
++	}
++	if (errno) {
++		osif_vdev_sync_trans_stop(vdev_sync);
++		osif_vdev_sync_destroy(vdev_sync);
++		return errno;
++	}
++
++	adapter->ndi_owned = true;
++	osif_vdev_sync_register(adapter->dev, vdev_sync);
++	osif_vdev_sync_trans_stop(vdev_sync);
++	hdd_nofl_info("NDI %s added by the driver", iface_name);
++
++	return 0;
++}
++
+ int hdd_ndi_set_mode(const char *iface_name)
+ {
+ 	struct hdd_adapter *adapter;
+@@ -738,6 +1198,10 @@ int hdd_ndi_set_mode(const char *iface_n
+ 		return -EINVAL;
+ 	}
+ 
++	/* hdd_ndi_open() made it with its mode and address */
++	if (adapter->ndi_owned)
++		return 0;
++
+ 	if (cfg_nan_get_ndi_mac_randomize(hdd_ctx->psoc)) {
+ 		if (hdd_get_random_nan_mac_addr(hdd_ctx, &random_ndi_mac)) {
+ 			hdd_err("get random mac address failed");
+@@ -757,6 +1221,11 @@ int hdd_ndi_set_mode(const char *iface_n
+ 
+ 	return 0;
+ }
++#else
++int hdd_ndi_open(const char *iface_name, bool is_add_virtual_iface)
++{
++	return __hdd_ndi_open(iface_name, is_add_virtual_iface);
++}
+ #endif
+ 
+ int hdd_ndi_start(char *iface_name, uint16_t transaction_id)
+@@ -777,6 +1246,12 @@ int hdd_ndi_start(char *iface_name, uint
+ 		return -EINVAL;
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++	/* do not bring one back that waits for its removal */
++	if (adapter->ndi_remove != HDD_NDI_KEEP)
++		return -EBUSY;
++#endif
++
+ 	/* create nan vdev */
+ 	status = hdd_init_nan_data_mode(adapter);
+ 	if (QDF_STATUS_SUCCESS != status) {
+@@ -828,6 +1303,7 @@ static int hdd_delete_ndi_intf(struct wi
+ 				   adapter->mac_addr.bytes);
+ 	hdd_stop_adapter(hdd_ctx, adapter);
+ 	hdd_deinit_adapter(hdd_ctx, adapter, true);
++	hdd_ndi_set_remove(hdd_ctx, adapter, HDD_NDI_STOPPED);
+ 
+ 	hdd_exit();
+ 
+@@ -981,8 +1457,16 @@ void hdd_ndi_close(uint8_t vdev_id)
+ 		return;
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++	/*
++	 * This is the firmware event callback: no RTNL, no wiphy lock, and the
++	 * vdev delete waits for further events. hdd_ndi_reap_work() closes it.
++	 */
++	hdd_ndi_set_remove(hdd_ctx, adapter, HDD_NDI_FAILED);
++#else
+ 	adapter->is_virtual_iface = true;
+ 	hdd_close_ndi(adapter);
++#endif
+ }
+ 
+ void hdd_ndi_drv_ndi_delete_rsp_handler(uint8_t vdev_id)
+--- a/core/hdd/src/wlan_hdd_nan_datapath.h
++++ b/core/hdd/src/wlan_hdd_nan_datapath.h
+@@ -147,6 +147,35 @@ static inline int hdd_ndi_set_mode(const
+ 
+ #endif /* WLAN_FEATURE_NAN */
+ 
++struct hdd_context;
++
++#if defined(WLAN_FEATURE_NAN) && \
++	(LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++/**
++ * hdd_ndi_ctx_init() - prepare removal of the driver's NAN data interfaces
++ * @hdd_ctx: hdd context
++ */
++void hdd_ndi_ctx_init(struct hdd_context *hdd_ctx);
++
++/**
++ * hdd_ndi_ctx_close() - stop the workers and wait for commands without wiphy
++ * @hdd_ctx: hdd context
++ *
++ * Call without RTNL and wiphy, before the adapters and the wiphy go away.
++ */
++void hdd_ndi_ctx_close(struct hdd_context *hdd_ctx);
++
++/**
++ * hdd_ndi_iface_closed() - an interface went down, look for Wi-Fi off
++ * @hdd_ctx: hdd context
++ */
++void hdd_ndi_iface_closed(struct hdd_context *hdd_ctx);
++#else
++static inline void hdd_ndi_ctx_init(struct hdd_context *hdd_ctx) {}
++static inline void hdd_ndi_ctx_close(struct hdd_context *hdd_ctx) {}
++static inline void hdd_ndi_iface_closed(struct hdd_context *hdd_ctx) {}
++#endif
++
+ enum nan_datapath_state;
+ struct nan_datapath_inf_create_rsp;
+ 
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -5265,6 +5267,7 @@ int hdd_stop_no_trans(struct net_device
+ 
+ 	/* DeInit the adapter. This ensures datapath cleanup as well */
+ 	hdd_deinit_adapter(hdd_ctx, adapter, true);
++	hdd_ndi_iface_closed(hdd_ctx);
+ 
+ 	if (!hdd_is_any_interface_open(hdd_ctx))
+ 		hdd_psoc_idle_timer_start(hdd_ctx);
+@@ -8138,6 +8141,8 @@ err_destroy_adapter_features_update_work
+ 
+ err_cleanup_adapter:
+ 	if (adapter) {
++		/* registered through cfg80211 means unregister the same way */
++		adapter->is_virtual_iface = params->is_add_virtual_iface;
+ 		hdd_cleanup_adapter(hdd_ctx, adapter, rtnl_held);
+ 		adapter = NULL;
+ 	}
+@@ -10103,6 +10108,7 @@ void hdd_wlan_exit(struct hdd_context *h
+ 
+ 	hdd_enter();
+ 
++	hdd_ndi_ctx_close(hdd_ctx);
+ 	hdd_wait_for_dp_tx();
+ 	wlan_hdd_destroy_mib_stats_lock();
+ 	hdd_debugfs_ini_config_deinit(hdd_ctx);
+@@ -13283,6 +13289,8 @@ static int hdd_context_init(struct hdd_c
+ {
+ 	int ret;
+ 
++	hdd_ndi_ctx_init(hdd_ctx);
++
+ 	hdd_ctx->ioctl_scan_mode = eSIR_ACTIVE_SCAN;
+ 	hdd_ctx->max_intf_count = WLAN_MAX_VDEVS;
+ 
+--- a/core/hdd/inc/wlan_hdd_main.h
++++ b/core/hdd/inc/wlan_hdd_main.h
+@@ -1288,6 +1288,10 @@ enum qdisc_filter_status {
+  *			progress, and any operation using rtnl lock inside
+  *			the driver can be avoided/skipped.
+  * @is_virtual_iface: Indicates that netdev is called from virtual interface
++ * @ndi_owned: the driver itself made this NAN data interface and has to remove
++ *	       it. Set once in hdd_ndi_open(); never set for an interface that
++ *	       userspace added.
++ * @ndi_remove: enum hdd_ndi_remove, what hdd_ndi_reap() has to do
+  * @mon_adapter: hdd_adapter of monitor mode.
+  * @set_mac_addr_req_ctx: Set MAC address command request context
+  * @delta_qtime: delta between host qtime and monotonic time
+@@ -1618,6 +1622,8 @@ struct hdd_adapter {
+ 	bool is_pre_cac_adapter;
+ 	bool delete_in_progress;
+ 	bool is_virtual_iface;
++	bool ndi_owned;
++	uint8_t ndi_remove;
+ #ifdef WLAN_FEATURE_BIG_DATA_STATS
+ 	struct big_data_stats_event big_data_stats;
+ #endif
+@@ -1999,6 +2005,12 @@ struct hdd_rtpm_tput_policy_context {
+  * @bus_bw_work: work for periodically computing DDR bus bandwidth requirements
+  * @g_event_flags: a bitmap of hdd_driver_flags
+  * @psoc_idle_timeout_work: delayed work for psoc idle shutdown
++ * @ndi_reap_work: finishes failed NAN data interfaces outside the callbacks
++ * @ndi_off_work: removes the driver's NAN data interfaces after Wi-Fi off
++ * @ndi_rtnl_task: task that may register a netdev, it holds RTNL and wiphy
++ * @ndi_window_wq: woken when the last vendor command is back under the wiphy
++ * @ndi_windows: vendor commands that have dropped the wiphy lock for now
++ * @ndi_closing: the driver goes away, no new window and no new work
+  * @sar_flag: SAR flags supported by firmware
+  * @dynamic_nss_chains_support: Per vdev dynamic nss chains update capability
+  * @sar_cmd_params: SAR command params to be configured to the FW
+@@ -2233,6 +2245,12 @@ struct hdd_context {
+ 	/* Present state of driver cds modules */
+ 	enum driver_modules_status driver_status;
+ 	struct qdf_delayed_work psoc_idle_timeout_work;
++	struct delayed_work ndi_reap_work;
++	struct delayed_work ndi_off_work;
++	struct task_struct *ndi_rtnl_task;
++	wait_queue_head_t ndi_window_wq;
++	atomic_t ndi_windows;
++	bool ndi_closing;
+ 	bool rps;
+ 	bool dynamic_rps;
+ 	bool enable_rxthread;
+--- a/os_if/nan/src/os_if_nan.c
++++ b/os_if/nan/src/os_if_nan.c
+@@ -270,13 +270,6 @@ static const uint8_t *os_if_ndi_get_if_n
+ 	return osif_priv->wdev->netdev->name;
+ }
+ 
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
+-static int os_if_nan_ndi_open(struct wlan_objmgr_psoc *psoc,
+-			      const char *iface_name)
+-{
+-	return 0;
+-}
+-#else
+ static int os_if_nan_ndi_open(struct wlan_objmgr_psoc *psoc,
+ 			      const char *iface_name)
+ {
+@@ -296,7 +289,6 @@ static int os_if_nan_ndi_open(struct wla
+ 
+ 	return ret;
+ }
+-#endif
+ 
+ static int __os_if_nan_process_ndi_create(struct wlan_objmgr_psoc *psoc,
+ 					  char *iface_name,
+@@ -331,15 +323,16 @@ static int __os_if_nan_process_ndi_creat
+ 		return -EINVAL;
+ 	}
+ 
++	/* opens the interface only if userspace did not add it before */
++	ret = os_if_nan_ndi_open(psoc, iface_name);
++	if (ret)
++		return ret;
++
+ 	if (cb_obj.ndi_set_mode(iface_name)) {
+ 		osif_err("NDI set mode fails");
+ 		return -EINVAL;
+ 	}
+ 
+-	ret = os_if_nan_ndi_open(psoc, iface_name);
+-	if (ret)
+-		return ret;
+-
+ 	return cb_obj.ndi_start(iface_name, transaction_id);
+ }
+ 

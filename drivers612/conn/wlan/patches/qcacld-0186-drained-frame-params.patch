@@ -1,0 +1,72 @@
+qcacld: completion params end with the completion
+
+The drain of the mgmt frames in a recovery got the address of an integer as
+params. It fills the params itself now. The deauth and disassoc completions
+passed the params of their caller on in a scheduler message although they are
+gone by then and nobody reads them, so leave them out.
+
+A frame which was drained is a failure now. The deauth and the DELBA repeat a
+frame which failed, there is no target for that in a recovery.
+
+--- a/core/mac/src/pe/lim/lim_send_management_frames.c
++++ b/core/mac/src/pe/lim/lim_send_management_frames.c
+@@ -3736,8 +3736,8 @@
+ 
+ 	if (buf)
+ 		qdf_nbuf_free(buf);
++	/* The params end with this call and nobody reads them later */
+ 	msg.type = (uint16_t) WMA_DISASSOC_TX_COMP;
+-	msg.bodyptr = params;
+ 	msg.bodyval = tx_success;
+ 
+ 	status_code = lim_post_msg_high_priority(max_ctx, &msg);
+@@ -3785,7 +3785,7 @@
+ 		session = pe_find_session_by_session_id(mac_ctx,
+ 				deauth_req->sessionId);
+ 	if (tx_success != WMI_MGMT_TX_COMP_TYPE_COMPLETE_OK && session &&
+-	    session->deauth_retry.retry_cnt) {
++	    session->deauth_retry.retry_cnt && !qdf_is_recovering()) {
+ 		if (tx_timer_running(
+ 			&mac_ctx->lim.lim_timers.gLimDeauthAckTimer))
+ 			lim_deactivate_and_change_timer(mac_ctx,
+@@ -3797,8 +3797,8 @@
+ 		session->deauth_retry.retry_cnt--;
+ 		return QDF_STATUS_SUCCESS;
+ 	}
++	/* The params end with this call and nobody reads them later */
+ 	msg.type = (uint16_t) WMA_DEAUTH_TX_COMP;
+-	msg.bodyptr = params;
+ 	msg.bodyval = tx_success;
+ 
+ 	status_code = lim_post_msg_high_priority(mac_ctx, &msg);
+--- a/core/wma/src/wma_data.c
++++ b/core/wma/src/wma_data.c
+@@ -3101,7 +3101,8 @@
+ 	}
+ 
+ 	/* DP keeps a DELBA pending until its completion, so tell every drop */
+-	if (wma_drop_delba(wma, vdev_id, cdp_reason_code))
++	if (qdf_is_recovering() ||
++	    wma_drop_delba(wma, vdev_id, cdp_reason_code))
+ 		return -EBUSY;
+ 
+ 	req = qdf_mem_malloc(sizeof(*req));
+--- a/core/wma/src/wma_dev_if.c
++++ b/core/wma/src/wma_dev_if.c
+@@ -499,7 +499,6 @@
+ 	uint8_t vdev_id = del_vdev_req_param->vdev_id;
+ 	struct wma_txrx_node *iface = &wma_handle->interfaces[vdev_id];
+ 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+-	int i;
+ 
+ 	if (!soc) {
+ 		status = QDF_STATUS_E_FAILURE;
+@@ -515,7 +514,7 @@
+ 	wma_cdp_vdev_detach(soc, wma_handle, vdev_id);
+ 	if (qdf_is_recovering())
+ 		wlan_mgmt_txrx_vdev_drain(iface->vdev,
+-					  wma_mgmt_frame_fill_peer_cb, &i);
++					  wma_mgmt_frame_fill_peer_cb);
+ 	wma_debug("Releasing wma reference for vdev:%d", vdev_id);
+ 	wma_release_vdev_ref(iface);
+ 	return status;

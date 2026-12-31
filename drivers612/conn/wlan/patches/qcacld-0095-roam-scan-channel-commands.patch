@@ -1,0 +1,309 @@
+qcacld: bring back SETROAMSCANCHANNELS and GETROAMSCANCHANNELS
+
+The framework's Wi-Fi policy code still sends both. Set the specific channel list of the roam configuration under the SME lock and turn roam scan control on, as 5.4 did; a list that is set before roaming starts is kept. Reading the list from the firmware has a caller again, so limit its channel count to the list.
+
+diff --git a/core/hdd/src/wlan_hdd_ioctl.c b/core/hdd/src/wlan_hdd_ioctl.c
+index 4c40bf0..3f1d777 100644
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -1002,7 +1002,6 @@ hdd_parse_sendactionframe(struct hdd_adapter *adapter, const char *command,
+ 	return ret;
+ }
+ 
+-#ifdef FEATURE_WLAN_ESE
+ /**
+  * hdd_parse_channellist() - HDD Parse channel list
+  * @hdd_ctx: hdd context
+@@ -1119,6 +1118,140 @@ cnt_mismatch:
+ 
+ }
+ 
++/**
++ * hdd_apply_roam_scan_channels() - Validate and set the roam scan channels
++ * @adapter: Adapter upon which the command was received
++ * @hdd_ctx: HDD context
++ * @channel_freq_list: Frequencies of the channels
++ * @num_chan: Number of channels
++ *
++ * Return: 0 for success non-zero for failure
++ */
++static int
++hdd_apply_roam_scan_channels(struct hdd_adapter *adapter,
++			     struct hdd_context *hdd_ctx,
++			     uint32_t *channel_freq_list, uint8_t num_chan)
++{
++	QDF_STATUS status;
++
++	qdf_mtrace(QDF_MODULE_ID_HDD, QDF_MODULE_ID_HDD,
++		   TRACE_CODE_HDD_SETROAMSCANCHANNELS_IOCTL,
++		   adapter->vdev_id, num_chan);
++
++	if (!sme_validate_channel_list(hdd_ctx->mac_handle, channel_freq_list,
++				       num_chan)) {
++		hdd_err("List contains invalid channel(s)");
++		return -EINVAL;
++	}
++
++	status = sme_change_roam_scan_channel_list(hdd_ctx->mac_handle,
++						   adapter->vdev_id,
++						   channel_freq_list,
++						   num_chan);
++	if (QDF_IS_STATUS_ERROR(status)) {
++		hdd_err("Failed to update channel list information");
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++/**
++ * hdd_parse_set_roam_scan_channels_v1() - parse version 1 of the
++ * SETROAMSCANCHANNELS command
++ * @adapter: Adapter upon which the command was received
++ * @hdd_ctx: HDD context
++ * @command: ASCII text command that was received
++ *
++ * This function parses the v1 SETROAMSCANCHANNELS command with the format
++ *
++ *    SETROAMSCANCHANNELS N C1 C2 ... Cn
++ *
++ * Where "N" is the ASCII representation of the number of channels and
++ * C1 thru Cn is the ASCII representation of the channels.  For example
++ *
++ *    SETROAMSCANCHANNELS 4 36 40 44 48
++ *
++ * Return: 0 for success non-zero for failure
++ */
++static int
++hdd_parse_set_roam_scan_channels_v1(struct hdd_adapter *adapter,
++				    struct hdd_context *hdd_ctx,
++				    const uint8_t *command)
++{
++	uint32_t channel_freq_list[CFG_VALID_CHANNEL_LIST_LEN] = { 0 };
++	uint8_t num_chan = 0;
++	int ret;
++
++	ret = hdd_parse_channellist(hdd_ctx, command, channel_freq_list,
++				    &num_chan);
++	if (ret) {
++		hdd_err("Failed to parse channel list information");
++		return ret;
++	}
++
++	return hdd_apply_roam_scan_channels(adapter, hdd_ctx,
++					    channel_freq_list, num_chan);
++}
++
++/**
++ * hdd_parse_set_roam_scan_channels_v2() - parse version 2 of the
++ * SETROAMSCANCHANNELS command
++ * @adapter: Adapter upon which the command was received
++ * @hdd_ctx: HDD context
++ * @value: Binary payload that follows "SETROAMSCANCHANNELS "
++ *
++ * This function parses the v2 SETROAMSCANCHANNELS command with the format
++ *
++ *    SETROAMSCANCHANNELS [N][C1][C2][Cn]
++ *
++ * The command begins with SETROAMSCANCHANNELS followed by a space, but
++ * what follows the space is an array of u08 parameters.  For example
++ *
++ *    SETROAMSCANCHANNELS [0x04 0x24 0x28 0x2c 0x30]
++ *
++ * The command buffer is NUL-terminated, so a payload that is shorter than N
++ * ends at an invalid channel 0.
++ *
++ * Return: 0 for success non-zero for failure
++ */
++static int
++hdd_parse_set_roam_scan_channels_v2(struct hdd_adapter *adapter,
++				    struct hdd_context *hdd_ctx,
++				    const uint8_t *value)
++{
++	uint32_t channel_freq_list[CFG_VALID_CHANNEL_LIST_LEN] = { 0 };
++	uint8_t channel, num_chan;
++	int i;
++
++	num_chan = *value++;
++	if (num_chan > CFG_VALID_CHANNEL_LIST_LEN) {
++		hdd_err("number of channels (%d) supported exceeded max (%d)",
++			num_chan, CFG_VALID_CHANNEL_LIST_LEN);
++		return -EINVAL;
++	}
++
++	for (i = 0; i < num_chan; i++) {
++		channel = *value++;
++		if (!channel) {
++			hdd_err("Channels end at index %d, expected %d",
++				i, num_chan);
++			return -EINVAL;
++		}
++
++		if (channel > WNI_CFG_CURRENT_CHANNEL_STAMAX) {
++			hdd_err("index %d invalid channel %d", i, channel);
++			return -EINVAL;
++		}
++		channel_freq_list[i] =
++			wlan_reg_legacy_chan_to_freq(hdd_ctx->pdev, channel);
++	}
++
++	return hdd_apply_roam_scan_channels(adapter, hdd_ctx,
++					    channel_freq_list, num_chan);
++}
++
++#ifdef FEATURE_WLAN_ESE
+ /**
+  * hdd_parse_plm_cmd() - HDD Parse Plm command
+  * @command: Pointer to input data
+@@ -3366,7 +3499,9 @@ hdd_get_roam_chan_from_fw(struct hdd_adapter *adapter, uint32_t *chan_list,
+ 	}
+ 
+ 	priv = osif_request_priv(request);
+-	*num_channels = priv->roam_ch.num_channels;
++	/* the firmware count is not limited to what the list can hold */
++	*num_channels = QDF_MIN(priv->roam_ch.num_channels,
++				WNI_CFG_VALID_CHANNEL_LIST_LEN);
+ 	for (i = 0; i < *num_channels; i++)
+ 		chan_list[i] = priv->roam_ch.chan_list[i];
+ 
+@@ -3409,6 +3544,70 @@ hdd_get_roam_scan_freq(struct hdd_adapter *adapter, mac_handle_t mac_handle,
+ }
+ #endif
+ 
++/*
++ * There are two versions of the SETROAMSCANCHANNELS command. The parameters of
++ * version 1 are ASCII digits and spaces, version 2 has a binary payload.
++ */
++static int drv_cmd_set_roam_scan_channels(struct hdd_adapter *adapter,
++					  struct hdd_context *hdd_ctx,
++					  uint8_t *command,
++					  uint8_t command_len,
++					  struct hdd_priv_data *priv_data)
++{
++	const uint8_t *payload = command + command_len + 1;
++	const uint8_t *cursor;
++
++	for (cursor = payload; *cursor; cursor++) {
++		if (!isdigit(*cursor) && !isspace(*cursor))
++			return hdd_parse_set_roam_scan_channels_v2(adapter,
++								   hdd_ctx,
++								   payload);
++	}
++
++	return hdd_parse_set_roam_scan_channels_v1(adapter, hdd_ctx, command);
++}
++
++static int drv_cmd_get_roam_scan_channels(struct hdd_adapter *adapter,
++					  struct hdd_context *hdd_ctx,
++					  uint8_t *command,
++					  uint8_t command_len,
++					  struct hdd_priv_data *priv_data)
++{
++	uint32_t freq_list[CFG_VALID_CHANNEL_LIST_LEN] = { 0 };
++	uint8_t num_channels = 0;
++	uint8_t i;
++	/* command name, count and up to CFG_VALID_CHANNEL_LIST_LEN channels */
++	char extra[512] = { 0 };
++	int len, ret;
++
++	ret = hdd_get_roam_scan_freq(adapter, hdd_ctx->mac_handle, freq_list,
++				     &num_channels);
++	if (ret)
++		return ret;
++
++	qdf_mtrace(QDF_MODULE_ID_HDD, QDF_MODULE_ID_HDD,
++		   TRACE_CODE_HDD_GETROAMSCANCHANNELS_IOCTL,
++		   adapter->vdev_id, num_channels);
++
++	/*
++	 * output channel list is of the format
++	 * [Number of roam scan channels][Channel1][Channel2]...
++	 */
++	len = scnprintf(extra, sizeof(extra), "%s %d", command, num_channels);
++	for (i = 0; i < num_channels; i++)
++		len += scnprintf(extra + len, sizeof(extra) - len, " %d",
++				 wlan_reg_freq_to_chan(hdd_ctx->pdev,
++						       freq_list[i]));
++
++	len = QDF_MIN(priv_data->total_len, len + 1);
++	if (copy_to_user(priv_data->buf, &extra, len)) {
++		hdd_err("failed to copy data to user buffer");
++		return -EFAULT;
++	}
++
++	return 0;
++}
++
+ static int drv_cmd_get_ccx_mode(struct hdd_adapter *adapter,
+ 				struct hdd_context *hdd_ctx,
+ 				uint8_t *command,
+@@ -6965,6 +7164,8 @@ static const struct hdd_drv_cmd hdd_drv_cmds[] = {
+ 	{"SETROAMDELTA",              drv_cmd_set_roam_delta, true},
+ 	{"GETROAMDELTA",              drv_cmd_get_roam_delta, false},
+ 	{"GETBAND",                   drv_cmd_get_band, false},
++	{"SETROAMSCANCHANNELS",       drv_cmd_set_roam_scan_channels, true},
++	{"GETROAMSCANCHANNELS",       drv_cmd_get_roam_scan_channels, false},
+ 	{"GETCCXMODE",                drv_cmd_get_ccx_mode, false},
+ 	{"GETOKCMODE",                drv_cmd_get_okc_mode, false},
+ 	{"GETFASTROAM",               drv_cmd_get_fast_roam, false},
+diff --git a/core/sme/src/common/sme_api.c b/core/sme/src/common/sme_api.c
+index a7c2248..f4577f9 100644
+--- a/core/sme/src/common/sme_api.c
++++ b/core/sme/src/common/sme_api.c
+@@ -7315,6 +7315,56 @@ sme_update_roam_scan_freq_list(mac_handle_t mac_handle, uint8_t vdev_id,
+ 						  &src_config);
+ }
+ 
++/**
++ * sme_change_roam_scan_channel_list() - to change scan channel list
++ * @mac_handle: Opaque handle to the global MAC context
++ * @sessionId: sme session id
++ * @channel_freq_list: Frequencies of the new list
++ * @numChannels: Number of frequencies
++ *
++ * Replaces the specific roam scan channel list of the vdev and turns the roam
++ * scan control on; sme_set_roam_scan_control() with 0 clears the list again.
++ *
++ * Return: QDF_STATUS
++ */
++QDF_STATUS sme_change_roam_scan_channel_list(mac_handle_t mac_handle,
++					     uint8_t sessionId,
++					     uint32_t *channel_freq_list,
++					     uint8_t numChannels)
++{
++	struct mac_context *mac = MAC_CONTEXT(mac_handle);
++	struct cm_roam_values_copy src_config = {0};
++	QDF_STATUS status;
++
++	if (sessionId >= WLAN_MAX_VDEVS) {
++		sme_err("Invalid sme session id: %d", sessionId);
++		return QDF_STATUS_E_INVAL;
++	}
++
++	src_config.chan_info.freq_list = channel_freq_list;
++	src_config.chan_info.num_chan = numChannels;
++
++	/* the readers and sme_set_roam_scan_control() hold this lock as well */
++	status = sme_acquire_global_lock(&mac->sme);
++	if (QDF_IS_STATUS_ERROR(status))
++		return status;
++
++	status = wlan_cm_roam_cfg_set_value(mac->psoc, sessionId,
++					    ROAM_SPECIFIC_CHAN, &src_config);
++	/*
++	 * E_INVAL: the list is stored, but roam scan offload is not started.
++	 * The firmware gets the stored list when it starts.
++	 */
++	if (status == QDF_STATUS_E_INVAL)
++		status = QDF_STATUS_SUCCESS;
++	if (QDF_IS_STATUS_SUCCESS(status))
++		status = sme_set_roam_scan_control(mac_handle, sessionId, true);
++
++	sme_release_global_lock(&mac->sme);
++
++	return status;
++}
++
+ /**
+  * sme_get_roam_scan_channel_list() - To get roam scan channel list
+  * @mac_handle: Opaque handle to the global MAC context

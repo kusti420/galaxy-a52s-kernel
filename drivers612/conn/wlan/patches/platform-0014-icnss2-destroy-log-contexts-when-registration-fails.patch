@@ -1,0 +1,24 @@
+Row LEAKS: Failed starts and refused connections left unused memory behind
+
+icnss2: destroy the log contexts when the driver registration fails
+
+icnss_initialize() created the IPC log contexts and left them behind when
+platform_driver_register() failed; the module is not loaded then, so nothing
+destroyed them.
+
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -7492,7 +7492,12 @@
+ 	icnss_debug_init();
+ 
+ 	ret = platform_driver_register(&icnss_driver);
+-	if (!ret && icnss_direct_link_has_valid_dt_node()) {
++	if (ret) {
++		icnss_debug_deinit();
++		return ret;
++	}
++
++	if (icnss_direct_link_has_valid_dt_node()) {
+ 		ret = platform_driver_register(&icnss_direct_link_driver);
+ 		icnss_pr_info("Direct link driver register status:%d", ret);
+ 		if (ret) {

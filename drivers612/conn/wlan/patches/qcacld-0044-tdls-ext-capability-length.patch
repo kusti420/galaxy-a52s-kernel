@@ -1,0 +1,24 @@
+a52sxq: qcacld: copy only the extended capabilities that a TDLS peer sent
+
+--- a/os_if/tdls/src/wlan_cfg80211_tdls.c
++++ b/os_if/tdls/src/wlan_cfg80211_tdls.c
+@@ -377,7 +377,8 @@
+ 
+ 	if (params->ext_capab_len)
+ 		qdf_mem_copy(req_info->extn_capability, params->ext_capab,
+-			     sizeof(req_info->extn_capability));
++			     min_t(size_t, params->ext_capab_len,
++				   sizeof(req_info->extn_capability)));
+ 
+ 	if (params->link_sta_params.ht_capa) {
+ 		req_info->htcap_present = 1;
+@@ -469,7 +470,8 @@
+ 
+ 	if (params->ext_capab_len)
+ 		qdf_mem_copy(req_info->extn_capability, params->ext_capab,
+-			     sizeof(req_info->extn_capability));
++			     min_t(size_t, params->ext_capab_len,
++				   sizeof(req_info->extn_capability)));
+ 
+ 	if (params->ht_capa) {
+ 		req_info->htcap_present = 1;

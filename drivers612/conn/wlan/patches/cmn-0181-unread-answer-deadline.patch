@@ -1,0 +1,319 @@
+--- a/hif/inc/hif.h
++++ b/hif/inc/hif.h
+@@ -546,6 +546,30 @@
+ #endif /* WLAN_FEATURE_DP_EVENT_HISTORY */
+ 
+ bool hif_ipci_retry_ce2(struct hif_opaque_softc *ctx, uint32_t *last_tp, bool retry);
++
++/**
++ * hif_ipci_answer_owed() - a control command leaves, the firmware owes its
++ *	credits, they come back in an answer on CE2
++ * @ctx: hif context
++ * @credits: credits the command took
++ * @asked: the command asks for them, so the answer has a deadline
++ *
++ * When the deadline passes and CE2 holds unread messages without an interrupt,
++ * they are read. Later commands do not move a running deadline.
++ *
++ * Return: none
++ */
++void hif_ipci_answer_owed(struct hif_opaque_softc *ctx, int credits,
++			  bool asked);
++
++/**
++ * hif_ipci_answer_came() - credits came back
++ * @ctx: hif context
++ * @credits: how many; the deadline ends when none are owed
++ *
++ * Return: none
++ */
++void hif_ipci_answer_came(struct hif_opaque_softc *ctx, int credits);
+ void hif_display_ctrl_traffic_pipes_state(struct hif_opaque_softc *hif_ctx);
+ 
+ #if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) || \
+--- a/hif/src/ipcie/if_ipci.c
++++ b/hif/src/ipcie/if_ipci.c
+@@ -87,6 +87,8 @@
+ 	hif_clear_ce_stats(&ipci_ctx->ce_sc);
+ }
+ 
++static void hif_ce2_answer_overdue(struct work_struct *work);
++
+ QDF_STATUS hif_ipci_open(struct hif_softc *hif_ctx, enum qdf_bus_type bus_type)
+ {
+ 	struct hif_ipci_softc *sc = HIF_GET_IPCI_SOFTC(hif_ctx);
+@@ -95,6 +97,8 @@
+ 	hif_pm_runtime_open(hif_ctx);
+ 
+ 	qdf_spinlock_create(&sc->irq_lock);
++	spin_lock_init(&sc->ce2_answer.lock);
++	INIT_DELAYED_WORK(&sc->ce2_answer.work, hif_ce2_answer_overdue);
+ 
+ 	return hif_ce_open(hif_ctx);
+ }
+@@ -167,6 +171,146 @@
+ 	return !ret;
+ }
+ 
++#define HIF_CE2_ANSWER_MS	100
++#define HIF_CE2_ANSWER_MAX_MS	400
++/* Then the wait has lasted 6.3 s, longer than the driver waits for any answer. */
++#define HIF_CE2_ANSWER_LOOKS	17
++
++/* Caller holds the lock. */
++static void hif_ce2_answer_wait(struct hif_ce2_answer *ans)
++{
++	unsigned int ms = HIF_CE2_ANSWER_MS << min(ans->looks, 2u);
++
++	ans->due = jiffies + msecs_to_jiffies(min(ms, HIF_CE2_ANSWER_MAX_MS));
++	mod_delayed_work(system_wq, &ans->work, ans->due - jiffies);
++}
++
++void hif_ipci_answer_owed(struct hif_opaque_softc *ctx, int credits,
++			  bool asked)
++{
++	struct hif_ce2_answer *ans = &HIF_GET_IPCI_SOFTC(ctx)->ce2_answer;
++
++	spin_lock_bh(&ans->lock);
++	if (ans->on) {
++		ans->owed += credits;
++		if (asked && !ans->watch) {
++			ans->watch = true;
++			ans->looks = 0;
++			ans->tail = U32_MAX;
++			ans->since = jiffies;
++			hif_ce2_answer_wait(ans);
++		}
++	}
++	spin_unlock_bh(&ans->lock);
++}
++
++void hif_ipci_answer_came(struct hif_opaque_softc *ctx, int credits)
++{
++	struct hif_ce2_answer *ans = &HIF_GET_IPCI_SOFTC(ctx)->ce2_answer;
++
++	spin_lock_bh(&ans->lock);
++	ans->owed = max(ans->owed - credits, 0);
++	if (ans->watch && ans->owed) {
++		ans->looks = 0;
++		ans->since = jiffies;
++		hif_ce2_answer_wait(ans);
++	} else if (ans->watch) {
++		ans->watch = false;
++		cancel_delayed_work(&ans->work);
++	}
++	spin_unlock_bh(&ans->lock);
++}
++
++/* The entries are in memory: this needs no access to the chip. */
++static bool hif_ce2_unread(struct hif_softc *scn)
++{
++	struct CE_state *pipe = scn->ce_id_to_state[2];
++	uint32_t hp, tp;
++
++	if (!pipe || !pipe->status_ring)
++		return false;
++
++	hal_get_sw_hptp(scn->hal_soc, pipe->status_ring->srng_ctx, &tp, &hp);
++	return hp != tp;
++}
++
++/*
++ * The answer to a command is overdue. The chip can write messages into CE2
++ * whose interrupt never reaches the GIC. Take them through the normal
++ * interrupt path. Without unread messages the firmware is just slow, look
++ * again while the answer is owed.
++ */
++static void hif_ce2_answer_overdue(struct work_struct *work)
++{
++	struct hif_ce2_answer *ans =
++		container_of(work, struct hif_ce2_answer, work.work);
++	struct hif_ipci_softc *sc =
++		container_of(ans, struct hif_ipci_softc, ce2_answer);
++	struct hif_softc *scn = HIF_GET_SOFTC(sc);
++	unsigned long due, since;
++	unsigned int reads;
++	uint32_t tail = 0;
++	bool read;
++
++	spin_lock_bh(&ans->lock);
++	due = ans->due;
++	since = ans->since;
++	if (!ans->watch || time_before(jiffies, due)) {
++		spin_unlock_bh(&ans->lock);
++		return;
++	}
++	spin_unlock_bh(&ans->lock);
++
++	read = hif_ce2_unread(scn) &&
++	       hif_ipci_retry_ce2(GET_HIF_OPAQUE_HDL(scn), &tail, false);
++
++	spin_lock_bh(&ans->lock);
++	if (read)
++		ans->reads++;
++	reads = ans->reads;
++	/* An answer, a new command or a stop during the look has the last word. */
++	if (ans->watch && ans->due == due) {
++		if (read && tail != ans->tail)
++			ans->looks = 0;
++		else
++			ans->looks++;
++		if (read)
++			ans->tail = tail;
++		if (ans->looks < HIF_CE2_ANSWER_LOOKS)
++			hif_ce2_answer_wait(ans);
++		else
++			ans->watch = false;
++	}
++	spin_unlock_bh(&ans->lock);
++
++	if (read)
++		hif_err("CE2 lost interrupt %u: an answer is owed for %u ms, reading the ring",
++			reads, jiffies_to_msecs(jiffies - since));
++}
++
++static void hif_ce2_answer_start(struct hif_softc *scn)
++{
++	struct hif_ce2_answer *ans = &HIF_GET_IPCI_SOFTC(scn)->ce2_answer;
++
++	spin_lock_bh(&ans->lock);
++	ans->on = true;
++	ans->watch = false;
++	ans->owed = 0;
++	spin_unlock_bh(&ans->lock);
++}
++
++static void hif_ce2_answer_stop(struct hif_softc *scn)
++{
++	struct hif_ce2_answer *ans = &HIF_GET_IPCI_SOFTC(scn)->ce2_answer;
++
++	spin_lock_bh(&ans->lock);
++	ans->on = false;
++	ans->watch = false;
++	ans->owed = 0;
++	spin_unlock_bh(&ans->lock);
++	cancel_delayed_work_sync(&ans->work);
++}
++
+ int hif_ipci_bus_configure(struct hif_softc *hif_sc)
+ {
+ 	int status = 0;
+@@ -296,6 +440,7 @@
+ 	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
+ 
+ 	scn->free_irq_done = true;
++	hif_ce2_answer_stop(scn);
+ 	ce_unregister_irq(hif_state, CE_ALL_BITMAP);
+ 
+ 	if (scn->request_irq_done == false)
+@@ -832,6 +977,7 @@
+ 	}
+ end:
+ 	scn->request_irq_done = true;
++	hif_ce2_answer_start(scn);
+ 	return 0;
+ }
+ 
+--- a/hif/src/ipcie/if_ipci.h
++++ b/hif/src/ipcie/if_ipci.h
+@@ -86,6 +86,32 @@
+ #define HIF_IPCI_DEVICE_ID 0
+ #endif
+ 
++/**
++ * struct hif_ce2_answer - what the firmware owes on CE2, and until when
++ * @work: looks at CE2 when the deadline has passed
++ * @lock: protects the fields below
++ * @on: the CE2 interrupt is requested
++ * @watch: a deadline runs
++ * @owed: credits of control commands which have not come back
++ * @looks: looks in this wait which moved nothing
++ * @tail: tail of the ring at the last read
++ * @due: end of the running deadline in jiffies
++ * @since: last sign of the firmware or start of the wait, in jiffies
++ * @reads: CE2 reads without an interrupt since the driver was started
++ */
++struct hif_ce2_answer {
++	struct delayed_work work;
++	spinlock_t lock;
++	bool on;
++	bool watch;
++	int owed;
++	unsigned int looks;
++	uint32_t tail;
++	unsigned long due;
++	unsigned long since;
++	unsigned int reads;
++};
++
+ struct hif_ipci_softc {
+ 	struct HIF_CE_state ce_sc;
+ 	void __iomem *mem;      /* PCI address. */
+@@ -98,6 +124,7 @@
+ 	qdf_spinlock_t register_access_lock;
+ 	qdf_spinlock_t irq_lock;
+ 	bool grp_irqs_disabled;
++	struct hif_ce2_answer ce2_answer;
+ #ifdef FEATURE_RUNTIME_PM
+ 	struct hif_runtime_pm_ctx rpm_ctx;
+ #endif
+--- a/htc/htc_send.c
++++ b/htc/htc_send.c
+@@ -715,6 +715,32 @@
+ }
+ #endif
+ 
++#ifdef HIF_IPCI
++/*
++ * The answer to a WMI command carries the credits of the command. HIF owns the
++ * wait for it. Caller holds the TX lock.
++ */
++static void htc_answer_owed(HTC_ENDPOINT *ep, int credits, bool asked)
++{
++	if (ep->service_id == WMI_CONTROL_SVC)
++		hif_ipci_answer_owed(ep->target->hif_dev, credits, asked);
++}
++
++static void htc_answer_came(HTC_ENDPOINT *ep, int credits)
++{
++	if (ep->service_id == WMI_CONTROL_SVC && credits)
++		hif_ipci_answer_came(ep->target->hif_dev, credits);
++}
++#else
++static void htc_answer_owed(HTC_ENDPOINT *ep, int credits, bool asked)
++{
++}
++
++static void htc_answer_came(HTC_ENDPOINT *ep, int credits)
++{
++}
++#endif
++
+ /* Caller holds the TX lock. Only packets still in the issue queue failed. */
+ static void htc_restore_unsent_credits(HTC_ENDPOINT *ep, HTC_PACKET_QUEUE *queue)
+ {
+@@ -722,6 +748,7 @@
+ 
+ 	HTC_PACKET_QUEUE_ITERATE_ALLOW_REMOVE(queue, pkt) {
+ 		ep->TxCredits += pkt->PktInfo.AsTx.CreditsUsed;
++		htc_answer_came(ep, pkt->PktInfo.AsTx.CreditsUsed);
+ 	} HTC_PACKET_QUEUE_ITERATE_END;
+ }
+ 
+@@ -1286,6 +1313,8 @@
+ 						 pEndpoint->Id));
+ #endif
+ 			}
++			htc_answer_owed(pEndpoint, creditsRequired,
++					sendFlags & HTC_FLAGS_NEED_CREDIT_UPDATE);
+ 		}
+ 
+ 		/* now we can fully dequeue */
+@@ -2823,6 +2852,7 @@
+ 		}
+ 
+ 		pEndpoint->TxCredits += rpt_credits;
++		htc_answer_came(pEndpoint, rpt_credits);
+ 
+ 		if (pEndpoint->TxCredits
+ 		    && HTC_PACKET_QUEUE_DEPTH(&pEndpoint->TxQueue)) {

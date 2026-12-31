@@ -1,0 +1,23 @@
+Row UP2-V7: Some routers could refuse the phone because of an empty login entry
+
+--- a/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
++++ b/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
+@@ -3023,6 +3023,7 @@
+ 					    uint8_t *iebuf,
+ 					    struct wlan_crypto_pmksa *pmksa)
+ {
++	static const uint8_t no_pmkid[PMKID_LEN];
+ 	uint8_t *frm = iebuf;
+ 	uint8_t *selcnt;
+ 	struct wlan_crypto_comp_priv *crypto_priv;
+@@ -3177,6 +3178,10 @@
+ 	}
+ add_rsn_caps:
+ 	WLAN_CRYPTO_ADDSHORT(frm, crypto_params->rsn_caps);
++	/* a PSK roam leaves a PMK without a PMKID, there is none to offer */
++	if (pmksa && qdf_mem_cmp(pmksa->pmkid, no_pmkid, PMKID_LEN) == 0)
++		pmksa = NULL;
++
+ 	/* optional capabilities */
+ 	if (crypto_params->rsn_caps & WLAN_CRYPTO_RSN_CAP_MFP_ENABLED) {
+ 		/* PMK list */

@@ -1,7 +1,7 @@
 #!/bin/bash
 # crc-check.sh: proof that out/sec-battery.ko can replace the shipped one (writes crc/CRC-CHECK.txt)
 set -euo pipefail
-H=$(cd "$(dirname "$0")" && pwd); T=${A52SXQ_ROOT:?set A52SXQ_ROOT to the repo root}/; F=$T/drivers612/realboot/out/rbou3/work/vr/lib/modules
+H=$(cd "$(dirname "$0")" && pwd); T=$HOME/git/a52sxq-mainline; F=$T/drivers612/realboot/out/rbou3/work/vr/lib/modules
 SHIP=$F/sec-battery.ko; NEW=$H/out/sec-battery.ko; C=$H/crc; mkdir -p "$C"
 {
 echo "shipped: $SHIP sha256 $(sha256sum < "$SHIP" | cut -c1-16) (the BTF-stripped copy in the vendor ramdisk of rbou3 + rbich45; = drivers612/power/sec-battery.ko --strip-debug + .BTF removed; rbich45 plan/first copy = same + .BTF, same CRCs)"

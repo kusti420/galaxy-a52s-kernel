@@ -1,0 +1,80 @@
+Row END-LOCK: Ending a connection could block Wi-Fi
+
+objmgr: do not release peers under the vdev lock
+
+The last release of a peer detaches it from the vdev and takes the vdev lock for that.
+wlan_objmgr_iterate_peerobj_list() and wlan_objmgr_vdev_find_peer_by_mac() released with
+that lock held. The iterator now keeps the peer in hand until the next one is referenced
+and releases it with the lock open; the lookup takes a reference only on the peer it
+returns.
+
+--- a/umac/cmn_services/obj_mgr/src/wlan_objmgr_vdev_obj.c
++++ b/umac/cmn_services/obj_mgr/src/wlan_objmgr_vdev_obj.c
+@@ -520,7 +520,7 @@
+ {
+ 	qdf_list_t *peer_list = NULL;
+ 	struct wlan_objmgr_peer *peer = NULL;
+-	struct wlan_objmgr_peer *peer_next = NULL;
++	struct wlan_objmgr_peer *held = NULL;
+ 	uint8_t vdev_id;
+ 
+ 	if (!vdev) {
+@@ -542,19 +542,30 @@
+ 		/* Iterate through VDEV's peer list */
+ 		peer = wlan_vdev_peer_list_peek_head(peer_list);
+ 		while (peer) {
+-			peer_next = wlan_peer_get_next_peer_of_vdev(peer_list,
+-							       peer);
+ 			if (wlan_objmgr_peer_try_get_ref(peer, dbg_id) ==
+ 					QDF_STATUS_SUCCESS) {
+ 				/* Invoke handler for operation */
+ 				handler(vdev, (void *)peer, arg);
+-				wlan_objmgr_peer_release_ref(peer, dbg_id);
++				/*
++				 * The last release takes the vdev lock to
++				 * detach the peer. The peer in hand stays in
++				 * the list as long as we hold it.
++				 */
++				if (held) {
++					wlan_vdev_obj_unlock(vdev);
++					wlan_objmgr_peer_release_ref(held,
++								     dbg_id);
++					wlan_vdev_obj_lock(vdev);
++				}
++				held = peer;
+ 			}
+-			peer = peer_next;
++			peer = wlan_peer_get_next_peer_of_vdev(peer_list, peer);
+ 		}
+ 	}
+-	wlan_objmgr_vdev_release_ref(vdev, dbg_id);
+ 	wlan_vdev_obj_unlock(vdev);
++	if (held)
++		wlan_objmgr_peer_release_ref(held, dbg_id);
++	wlan_objmgr_vdev_release_ref(vdev, dbg_id);
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
+@@ -591,16 +602,13 @@
+ 	while (peer) {
+ 		peer_next = wlan_peer_get_next_peer_of_vdev(peer_list,
+ 							    peer);
+-		if (wlan_objmgr_peer_try_get_ref(peer, dbg_id) ==
++		/* No release here: the last one takes the vdev lock itself */
++		if (!WLAN_ADDR_EQ(peer_mac, wlan_peer_get_macaddr(peer)) &&
++		    wlan_objmgr_peer_try_get_ref(peer, dbg_id) ==
+ 						 QDF_STATUS_SUCCESS) {
+-			if (!WLAN_ADDR_EQ(peer_mac,
+-					  wlan_peer_get_macaddr(peer))) {
+-				wlan_objmgr_vdev_release_ref(vdev,
+-							     dbg_id);
+-				wlan_vdev_obj_unlock(vdev);
+-				return peer;
+-			}
+-			wlan_objmgr_peer_release_ref(peer, dbg_id);
++			wlan_objmgr_vdev_release_ref(vdev, dbg_id);
++			wlan_vdev_obj_unlock(vdev);
++			return peer;
+ 		}
+ 		peer = peer_next;
+ 	}

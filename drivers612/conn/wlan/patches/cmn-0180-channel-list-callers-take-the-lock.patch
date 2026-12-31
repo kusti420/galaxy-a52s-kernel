@@ -1,0 +1,193 @@
+regulatory: the DFS setting, the NOL and the avoid list use the channel list lock
+
+cmn-0126 left three callers computing the list and posting the message
+without chan_list_lock: the DFS setting, the NOL update and the LTE coex avoid
+list. They could run at the same time as a locked change and leave a mixed
+list. A NOL entry ends in a timer, and the avoid list of the firmware arrives
+in a WMI tasklet, where the lock cannot be taken: there a work does it.
+
+The other senders need nothing here: reg_modify_chan_144(),
+reg_modify_pdev_chan_range() and reg_update_pdev_wireless_modes() have no
+caller, reg_update_avoid_ch_ext() is not built.
+
+--- a/umac/regulatory/core/src/reg_callbacks.c
++++ b/umac/regulatory/core/src/reg_callbacks.c
+@@ -412,6 +412,44 @@
+ 	return status;
+ }
+ 
++static QDF_STATUS
++reg_compute_and_send_chan_list(struct wlan_regulatory_pdev_priv_obj
++			       *pdev_priv_obj, enum direction dir)
++{
++	struct wlan_objmgr_pdev *pdev = pdev_priv_obj->pdev_ptr;
++	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
++	struct wlan_lmac_if_reg_tx_ops *tx_ops;
++	QDF_STATUS status;
++
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
++	reg_compute_pdev_current_chan_list(pdev_priv_obj);
++	tx_ops = reg_get_psoc_tx_ops(psoc);
++	if (tx_ops->fill_umac_legacy_chanlist)
++		tx_ops->fill_umac_legacy_chanlist(pdev,
++						  pdev_priv_obj->cur_chan_list);
++	status = reg_send_changed_chan_list(psoc, pdev, dir);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
++
++	return status;
++}
++
++void reg_chan_list_work_handler(void *arg)
++{
++	reg_compute_and_send_chan_list(arg, SOUTHBOUND);
++}
++
++QDF_STATUS reg_update_chan_list(struct wlan_regulatory_pdev_priv_obj
++				*pdev_priv_obj, enum direction dir)
++{
++	/* A NOL timer or a WMI tasklet cannot wait for the lock */
++	if (in_interrupt() || irqs_disabled() || in_atomic()) {
++		qdf_sched_work(NULL, &pdev_priv_obj->chan_list_work);
++		return QDF_STATUS_SUCCESS;
++	}
++
++	return reg_compute_and_send_chan_list(pdev_priv_obj, dir);
++}
++
+ QDF_STATUS reg_send_changed_chan_list(struct wlan_objmgr_psoc *psoc,
+ 				      struct wlan_objmgr_pdev *pdev,
+ 				      enum direction dir)
+--- a/umac/regulatory/core/src/reg_callbacks.h
++++ b/umac/regulatory/core/src/reg_callbacks.h
+@@ -105,6 +105,21 @@
+ 				      enum direction dir);
+ 
+ /**
++ * reg_update_chan_list() - Compute the channel list and tell the consumers,
++ * with the chan_list_lock. From atomic context a work does it.
++ * @pdev_priv_obj: regulatory private object of the pdev
++ * @dir: direction of the message, the work sends southbound
++ */
++QDF_STATUS reg_update_chan_list(struct wlan_regulatory_pdev_priv_obj
++				*pdev_priv_obj, enum direction dir);
++
++/**
++ * reg_chan_list_work_handler() - The work of reg_update_chan_list()
++ * @arg: regulatory private object of the pdev
++ */
++void reg_chan_list_work_handler(void *arg);
++
++/**
+  * reg_send_pending_chan_list() - Tell the consumers about the channel list if
+  * they do not know it yet
+  * @psoc: Pointer to PSOC structure.
+@@ -168,5 +183,16 @@
+ static inline void reg_set_chan_list_pending(struct wlan_objmgr_pdev *pdev)
+ {
+ }
++
++static inline QDF_STATUS
++reg_update_chan_list(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj,
++		     enum direction dir)
++{
++	return QDF_STATUS_SUCCESS;
++}
++
++static inline void reg_chan_list_work_handler(void *arg)
++{
++}
+ #endif
+ #endif
+--- a/umac/regulatory/core/src/reg_services_common.c
++++ b/umac/regulatory/core/src/reg_services_common.c
+@@ -2577,8 +2577,6 @@
+ 	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+ 	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
+ 	struct wlan_objmgr_psoc *psoc;
+-	QDF_STATUS status;
+-	struct wlan_lmac_if_reg_tx_ops *reg_tx_ops;
+ 
+ 	pdev_priv_obj = reg_get_pdev_obj(pdev);
+ 	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
+@@ -2607,20 +2605,7 @@
+ 
+ 	pdev_priv_obj->dfs_enabled = enable;
+ 
+-	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-
+-	reg_tx_ops = reg_get_psoc_tx_ops(psoc);
+-
+-	/* Fill the ic channel list with the updated current channel
+-	 * chan list.
+-	 */
+-	if (reg_tx_ops->fill_umac_legacy_chanlist)
+-		reg_tx_ops->fill_umac_legacy_chanlist(pdev,
+-				pdev_priv_obj->cur_chan_list);
+-
+-	status = reg_send_scheduler_msg_sb(psoc, pdev);
+-
+-	return status;
++	return reg_update_chan_list(pdev_priv_obj, SOUTHBOUND);
+ }
+ 
+ bool reg_is_regdmn_en302502_applicable(struct wlan_objmgr_pdev *pdev)
+@@ -4752,9 +4737,7 @@
+ 		return;
+ 	}
+ 
+-	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-
+-	reg_send_scheduler_msg_sb(psoc, pdev);
++	reg_update_chan_list(pdev_priv_obj, SOUTHBOUND);
+ }
+ 
+ void reg_update_nol_history_ch_for_freq(struct wlan_objmgr_pdev *pdev,
+--- a/umac/regulatory/core/src/reg_lte.c
++++ b/umac/regulatory/core/src/reg_lte.c
+@@ -166,8 +166,7 @@
+ 			psoc_priv_obj->ch_avoid_ind = false;
+ 	}
+ 
+-	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-	status = reg_send_scheduler_msg_nb(psoc, pdev);
++	status = reg_update_chan_list(pdev_priv_obj, NORTHBOUND);
+ 
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		reg_err("channel change msg schedule failed");
+--- a/umac/regulatory/core/src/reg_priv_objs.c
++++ b/umac/regulatory/core/src/reg_priv_objs.c
+@@ -405,6 +405,8 @@
+ 
+ 	reg_init_indoor_channel_list(pdev_priv_obj);
+ 	qdf_mutex_create(&pdev_priv_obj->chan_list_lock);
++	qdf_create_work(NULL, &pdev_priv_obj->chan_list_work,
++			reg_chan_list_work_handler, pdev_priv_obj);
+ 
+ 	status = wlan_objmgr_pdev_component_obj_attach(
+ 			pdev, WLAN_UMAC_COMP_REGULATORY, pdev_priv_obj,
+@@ -500,6 +502,7 @@
+ 	if (!psoc_priv_obj->is_11d_offloaded)
+ 		reg_11d_host_scan_deinit(wlan_pdev_get_psoc(pdev));
+ 
++	qdf_destroy_work(NULL, &pdev_priv_obj->chan_list_work);
+ 	reg_free_afc_pwr_info(pdev_priv_obj);
+ 	pdev_priv_obj->pdev_ptr = NULL;
+ 
+--- a/umac/regulatory/core/src/reg_priv_objs.h
++++ b/umac/regulatory/core/src/reg_priv_objs.h
+@@ -26,6 +26,7 @@
+ #define __REG_PRIV_OBJS_H
+ 
+ #include <wlan_scan_public_structs.h>
++#include <qdf_defer.h>
+ #ifdef CONFIG_AFC_SUPPORT
+ #include "reg_services_common.h"
+ #endif
+@@ -324,6 +325,7 @@
+ 	struct indoor_concurrency_list indoor_list[MAX_INDOOR_LIST_SIZE];
+ #endif
+ 	qdf_mutex_t chan_list_lock;
++	qdf_work_t chan_list_work;
+ 	bool chan_list_pending;
+ };
+ 

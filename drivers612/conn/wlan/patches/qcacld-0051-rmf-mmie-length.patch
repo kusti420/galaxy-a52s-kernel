@@ -1,0 +1,24 @@
+Row CHECKS-1: Internal checks were missing in the Wi-Fi driver, first set
+
+wlan: check the MMIE length of protected disconnect frames
+
+A short frame underflowed the length used for the integrity check.
+
+Origin: git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qcacld-3.0 commit 05ae77716559e477a4d53e359b120f19006033ab
+
+--- a/core/mac/src/pe/lim/lim_api.c
++++ b/core/mac/src/pe/lim/lim_api.c
+@@ -2380,6 +2380,13 @@
+ 	mmie_len = (mgmtcipherset & (1 << WLAN_CRYPTO_CIPHER_AES_CMAC) ?
+ 		    cds_get_mmie_size() : cds_get_gmac_mmie_size());
+ 
++	if (deauth_disassoc_frame_len < mmie_len) {
++		pe_err("Frame len %d less than MMIE len %d",
++		       deauth_disassoc_frame_len, mmie_len);
++		*extracted_length = 0;
++		return NULL;
++	}
++
+ 	efrm = orig_ptr + deauth_disassoc_frame_len;
+ 	if (!mac->pmf_offload &&
+ 	    !wlan_crypto_is_mmie_valid(session->vdev, orig_ptr, efrm)) {

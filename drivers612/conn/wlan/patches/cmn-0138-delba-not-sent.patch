@@ -1,0 +1,125 @@
+qcacmn: a DELBA that is not sent does not stay pending
+
+A DELBA is pending until its completion, and no other one is sent for the TID
+meanwhile. When send_delba could not send it there was no completion, and the
+driver could not end that session any more. Every sender now takes its id back
+when send_delba returns an error. The session stays, and the next reason to end
+it sends a new DELBA.
+
+--- a/dp/wifi3.0/dp_internal.h
++++ b/dp/wifi3.0/dp_internal.h
+@@ -1550,6 +1550,18 @@
+  */
+ uint32_t dp_rx_tid_delba_start(struct dp_rx_tid *rx_tid, uint8_t tid);
+ 
++/**
++ * dp_rx_tid_delba_not_sent() - Forget a delba that ol_if_ops->send_delba refused
++ * @rx_tid: rx tid, tid_lock is not held
++ * @delba_id: id from dp_rx_tid_delba_start()
++ *
++ * No completion comes for this id. The session stays, and the next reason to
++ * end it sends a new delba.
++ *
++ * Return: void
++ */
++void dp_rx_tid_delba_not_sent(struct dp_rx_tid *rx_tid, uint32_t delba_id);
++
+ extern QDF_STATUS dp_rx_tid_setup_wifi3(struct dp_peer *peer, int tid,
+ 					uint32_t ba_window_size,
+ 					uint32_t start_seq);
+--- a/dp/wifi3.0/dp_peer.c
++++ b/dp/wifi3.0/dp_peer.c
+@@ -3927,6 +3927,17 @@
+ 	return rx_tid->delba_tx_id;
+ }
+ 
++void dp_rx_tid_delba_not_sent(struct dp_rx_tid *rx_tid, uint32_t delba_id)
++{
++	qdf_spin_lock_bh(&rx_tid->tid_lock);
++	if (rx_tid->delba_tx_status && rx_tid->delba_tx_id == delba_id) {
++		rx_tid->delba_tx_status = 0;
++		rx_tid->delba_tx_retry = 0;
++		rx_tid->delba_tx_fail_cnt++;
++	}
++	qdf_spin_unlock_bh(&rx_tid->tid_lock);
++}
++
+ /* dp_teardown_256_ba_session() - Teardown sessions using 256
+  *                                window size when a request with
+  *                                64 window size is received.
+@@ -3968,14 +3979,16 @@
+ 					delba_rcode = rx_tid->delba_rcode;
+ 
+ 					qdf_spin_unlock_bh(&rx_tid->tid_lock);
+-					if (peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba)
+-						peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba(
++					if (peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba &&
++					    peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba(
+ 							peer->vdev->pdev->soc->ctrl_psoc,
+ 							peer->vdev->vdev_id,
+ 							peer->mac_addr.raw,
+ 							tid, delba_rcode,
+ 							CDP_DELBA_REASON_NONE,
+-							delba_id);
++							delba_id))
++						dp_rx_tid_delba_not_sent(
++							rx_tid, delba_id);
+ 				} else {
+ 					qdf_spin_unlock_bh(&rx_tid->tid_lock);
+ 				}
+@@ -4436,13 +4449,14 @@
+ 			rx_tid->delba_tx_retry++;
+ 			delba_id = dp_rx_tid_delba_start(rx_tid, tid);
+ 			qdf_spin_unlock_bh(&rx_tid->tid_lock);
+-			if (peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba)
+-				peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba(
++			if (peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba &&
++			    peer->vdev->pdev->soc->cdp_soc.ol_ops->send_delba(
+ 					peer->vdev->pdev->soc->ctrl_psoc,
+ 					peer->vdev->vdev_id,
+ 					peer->mac_addr.raw, tid,
+ 					rx_tid->delba_rcode,
+-					CDP_DELBA_REASON_NONE, delba_id);
++					CDP_DELBA_REASON_NONE, delba_id))
++				dp_rx_tid_delba_not_sent(rx_tid, delba_id);
+ 		}
+ 		goto end;
+ 	} else {
+@@ -4809,14 +4823,15 @@
+ 
+ 			qdf_spin_unlock_bh(&rx_tid->tid_lock);
+ 
+-			if (soc->cdp_soc.ol_ops->send_delba)
+-				soc->cdp_soc.ol_ops->send_delba(
++			if (soc->cdp_soc.ol_ops->send_delba &&
++			    soc->cdp_soc.ol_ops->send_delba(
+ 					peer->vdev->pdev->soc->ctrl_psoc,
+ 					peer->vdev->vdev_id,
+ 					peer->mac_addr.raw,
+ 					tid,
+ 					rx_tid->delba_rcode,
+-					CDP_DELBA_REASON_NONE, delba_id);
++					CDP_DELBA_REASON_NONE, delba_id))
++				dp_rx_tid_delba_not_sent(rx_tid, delba_id);
+ 		}
+ 	} else {
+ 		dp_peer_err("%pK: BA session is not setup for TID:%d ", soc, tid);
+--- a/dp/wifi3.0/dp_rx_err.c
++++ b/dp/wifi3.0/dp_rx_err.c
+@@ -879,13 +879,14 @@
+ 		qdf_spin_unlock_bh(&rx_tid->tid_lock);
+ 		if (soc->cdp_soc.ol_ops->send_delba) {
+ 			DP_STATS_INC(soc, rx.err.rx_2k_jump_delba_sent, 1);
+-			soc->cdp_soc.ol_ops->send_delba(
++			if (soc->cdp_soc.ol_ops->send_delba(
+ 					peer->vdev->pdev->soc->ctrl_psoc,
+ 					peer->vdev->vdev_id,
+ 					peer->mac_addr.raw,
+ 					tid,
+ 					rx_tid->delba_rcode,
+-					CDP_DELBA_2K_JUMP, delba_id);
++					CDP_DELBA_2K_JUMP, delba_id))
++				dp_rx_tid_delba_not_sent(rx_tid, delba_id);
+ 		}
+ 	} else {
+ 		qdf_spin_unlock_bh(&rx_tid->tid_lock);

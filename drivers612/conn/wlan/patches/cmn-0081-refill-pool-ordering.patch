@@ -1,0 +1,46 @@
+--- a/dp/wifi3.0/dp_rx_buffer_pool.c
++++ b/dp/wifi3.0/dp_rx_buffer_pool.c
+@@ -138,7 +138,8 @@
+ 		return;
+ 
+ 	head = buff_pool->head;
+-	tail = buff_pool->tail;
++	/* Pairs with the release in dequeue: slots before tail are read out */
++	tail = smp_load_acquire(&buff_pool->tail);
+ 	if (tail > head)
+ 		total_num_refill = (tail - head - 1);
+ 	else
+@@ -181,7 +182,12 @@
+ 		if (!count)
+ 			break;
+ 
+-		buff_pool->head = head;
++		/*
++		 * The buffers have to be visible before the head which covers
++		 * them. Otherwise the replenish on another CPU takes the old
++		 * content of a slot, a buffer which is in use already.
++		 */
++		smp_store_release(&buff_pool->head, head);
+ 		total_num_refill -= count;
+ 		total_count += count;
+ 	}
+@@ -197,7 +203,8 @@
+ 	qdf_nbuf_t nbuf = NULL;
+ 	uint16_t head, tail;
+ 
+-	head = buff_pool->head;
++	/* Pairs with the release in enqueue: read the slots after the head */
++	head = smp_load_acquire(&buff_pool->head);
+ 	tail = buff_pool->tail;
+ 
+ 	if (head == tail)
+@@ -205,7 +212,8 @@
+ 
+ 	nbuf = buff_pool->buf_elem[tail++];
+ 	tail &= (DP_RX_REFILL_BUFF_POOL_SIZE - 1);
+-	buff_pool->tail = tail;
++	/* The slot may be filled again only after it was read */
++	smp_store_release(&buff_pool->tail, tail);
+ 
+ 	return nbuf;
+ }

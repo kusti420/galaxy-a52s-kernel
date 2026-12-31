@@ -1,0 +1,561 @@
+--- a/dp/wifi3.0/dp_types.h
++++ b/dp/wifi3.0/dp_types.h
+@@ -161,11 +161,26 @@
+ #define DP_SKIP_BAR_UPDATE_TIMEOUT 5000
+ #endif
+ 
++/* the generation of the cookie, 0..15, is added: dp_tx_desc_magic_inuse() */
+ #define DP_TX_MAGIC_PATTERN_INUSE	0xABCD1234
+ #define DP_TX_MAGIC_PATTERN_FREE	0xDEADBEEF
+ /* claimed by the one path which releases it: dp_tx_desc_claim_release() */
+ #define DP_TX_MAGIC_PATTERN_RELEASING	0x5E1EA5ED
+ 
++/**
++ * struct dp_tx_comp_params - what a TX completion says about its packet
++ * @hal_desc: completion ring entry
++ * @cookie: cookie the packet was given to the hardware with
++ * @peer_id: peer the packet was sent to
++ *
++ * Goes into the tx descriptor only after dp_tx_comp_claim().
++ */
++struct dp_tx_comp_params {
++	void *hal_desc;
++	uint32_t cookie;
++	uint16_t peer_id;
++};
++
+ enum rx_pktlog_mode {
+ 	DP_RX_PKTLOG_DISABLED = 0,
+ 	DP_RX_PKTLOG_FULL,
+@@ -655,6 +670,7 @@
+ /**
+  * struct dp_tx_desc_pool_s - Tx Descriptor pool information
+  * @elem_size: Size of each descriptor in the pool
++ * @cookie_gen: Newest generation of the cookies, stays when the pool is freed
+  * @pool_size: Total number of descriptors in the pool
+  * @num_free: Number of free descriptors
+  * @num_allocated: Number of used descriptors
+@@ -667,6 +683,7 @@
+  */
+ struct dp_tx_desc_pool_s {
+ 	uint16_t elem_size;
++	uint8_t cookie_gen;
+ 	uint32_t num_allocated;
+ 	struct dp_tx_desc_s *freelist;
+ 	struct qdf_mem_multi_page_t desc_pages;
+@@ -1704,9 +1721,11 @@
+ 
+ 	 void (*tx_comp_get_params_from_hal_desc)(struct dp_soc *soc,
+ 						  void *tx_comp_hal_desc,
+-						  struct dp_tx_desc_s **desc);
++						  struct dp_tx_desc_s **desc,
++						  struct dp_tx_comp_params *params);
+ 	void (*dp_tx_process_htt_completion)(struct dp_soc *soc,
+ 					     struct dp_tx_desc_s *tx_desc,
++					     const struct dp_tx_comp_params *params,
+ 					     uint8_t *status,
+ 					     uint8_t ring_id);
+ 	uint32_t (*dp_rx_process)(struct dp_intr *int_ctx,
+--- a/dp/wifi3.0/dp_tx_desc.h
++++ b/dp/wifi3.0/dp_tx_desc.h
+@@ -37,6 +37,10 @@
+ #define DP_TX_DESC_ID_PAGE_OS      5
+ #define DP_TX_DESC_ID_OFFSET_MASK  0x00001F
+ #define DP_TX_DESC_ID_OFFSET_OS    0
++/* The cookie has 21 bits. Changes with a release without a completion. */
++#define DP_TX_DESC_ID_GEN_MASK     0x1E0000
++#define DP_TX_DESC_ID_GEN_OS       17
++#define DP_TX_DESC_ID_GEN_MAX      15
+ 
+ /**
+  * Compilation assert on tx desc size
+@@ -93,6 +97,17 @@
+ #endif /* !QCA_LL_TX_FLOW_CONTROL_V2 */
+ #define MAX_POOL_BUFF_COUNT 10000
+ 
++static inline uint32_t dp_tx_desc_id_gen(uint32_t id)
++{
++	return (id & DP_TX_DESC_ID_GEN_MASK) >> DP_TX_DESC_ID_GEN_OS;
++}
++
++/* The magic of a descriptor used by the packet with this cookie */
++static inline uint32_t dp_tx_desc_magic_inuse(uint32_t cookie)
++{
++	return DP_TX_MAGIC_PATTERN_INUSE + dp_tx_desc_id_gen(cookie);
++}
++
+ #ifdef DP_TX_TRACKING
+ static inline void dp_tx_desc_set_magic(struct dp_tx_desc_s *tx_desc,
+ 					uint32_t magic_pattern)
+@@ -101,21 +116,61 @@
+ }
+ 
+ /**
++ * dp_tx_desc_in_use() - check if a packet uses the tx descriptor
++ * @tx_desc: tx descriptor
++ *
++ * Return: true if it is in use and nobody has claimed its release
++ */
++static inline bool dp_tx_desc_in_use(struct dp_tx_desc_s *tx_desc)
++{
++	return READ_ONCE(tx_desc->magic) - DP_TX_MAGIC_PATTERN_INUSE <=
++		DP_TX_DESC_ID_GEN_MAX;
++}
++
++/**
+  * dp_tx_desc_claim_release() - become the one who releases a tx descriptor
+  * @tx_desc: descriptor which was given to the hardware
++ * @cookie: cookie of the packet whose descriptor is to be released
+  *
+  * The TX completion and the forced release of overdue descriptors can meet at
+  * one descriptor. Only one of them may free its buffer, count it as completed
+  * and put it into the free list. INUSE -> RELEASING happens here, once;
+  * dp_tx_desc_free() makes it FREE and dp_tx_desc_alloc() INUSE again.
++ * The generation of the cookie is part of the compared value: a completion
++ * which comes after the forced release of its packet does not get the packet
++ * which uses the descriptor now. Nothing may be written before the claim.
+  *
+  * Return: true if the caller owns the release
+  */
+-static inline bool dp_tx_desc_claim_release(struct dp_tx_desc_s *tx_desc)
++static inline bool dp_tx_desc_claim_release(struct dp_tx_desc_s *tx_desc,
++					    uint32_t cookie)
+ {
+-	return cmpxchg(&tx_desc->magic, DP_TX_MAGIC_PATTERN_INUSE,
+-		       DP_TX_MAGIC_PATTERN_RELEASING) ==
+-		DP_TX_MAGIC_PATTERN_INUSE;
++	uint32_t in_use = dp_tx_desc_magic_inuse(cookie);
++
++	return cmpxchg(&tx_desc->magic, in_use,
++		       DP_TX_MAGIC_PATTERN_RELEASING) == in_use;
++}
++
++/**
++ * dp_tx_desc_retire_cookie() - give a tx descriptor a new cookie
++ * @pool: pool of the descriptor, its lock is held
++ * @tx_desc: descriptor claimed by the caller
++ *
++ * For a release without a completion: the hardware can still return the old
++ * cookie. The pool keeps the newest generation, also when its descriptors are
++ * freed and allocated again. It moves on only when a descriptor which has the
++ * newest one is overdue, so a generation comes back after 16 such timeouts in
++ * a row at the earliest.
++ */
++static inline void dp_tx_desc_retire_cookie(struct dp_tx_desc_pool_s *pool,
++					    struct dp_tx_desc_s *tx_desc)
++{
++	if (dp_tx_desc_id_gen(tx_desc->id) == pool->cookie_gen)
++		pool->cookie_gen = (pool->cookie_gen + 1) &
++					DP_TX_DESC_ID_GEN_MAX;
++
++	tx_desc->id = (tx_desc->id & ~DP_TX_DESC_ID_GEN_MASK) |
++		((uint32_t)pool->cookie_gen << DP_TX_DESC_ID_GEN_OS);
+ }
+ #else
+ static inline void dp_tx_desc_set_magic(struct dp_tx_desc_s *tx_desc,
+@@ -123,12 +178,33 @@
+ {
+ }
+ 
+-static inline bool dp_tx_desc_claim_release(struct dp_tx_desc_s *tx_desc)
++static inline bool dp_tx_desc_claim_release(struct dp_tx_desc_s *tx_desc,
++					    uint32_t cookie)
+ {
+ 	return true;
+ }
+ #endif
+ 
++/**
++ * dp_tx_comp_claim() - take the tx descriptor of a completed packet
++ * @tx_desc: descriptor found with the cookie of the completion
++ * @params: what the completion says
++ * @buffer_src: release source of the completion
++ *
++ * Return: false if this packet does not use the descriptor any more
++ */
++static inline bool dp_tx_comp_claim(struct dp_tx_desc_s *tx_desc,
++				    const struct dp_tx_comp_params *params,
++				    uint8_t buffer_src)
++{
++	if (qdf_unlikely(!dp_tx_desc_claim_release(tx_desc, params->cookie)))
++		return false;
++
++	tx_desc->peer_id = params->peer_id;
++	tx_desc->buffer_src = buffer_src;
++	return true;
++}
++
+ QDF_STATUS dp_tx_desc_pool_alloc(struct dp_soc *soc, uint8_t pool_id,
+ 				 uint16_t num_elem);
+ QDF_STATUS dp_tx_desc_pool_init(struct dp_soc *soc, uint8_t pool_id,
+@@ -338,7 +414,7 @@
+ 			tx_desc->pool_id = desc_pool_id;
+ 			tx_desc->flags = DP_TX_DESC_FLAG_ALLOCATED;
+ 			dp_tx_desc_set_magic(tx_desc,
+-					     DP_TX_MAGIC_PATTERN_INUSE);
++					     dp_tx_desc_magic_inuse(tx_desc->id));
+ 			is_pause = dp_tx_is_threshold_reached(pool,
+ 							      pool->avail_desc);
+ 
+@@ -543,7 +619,7 @@
+ 			tx_desc->pool_id = desc_pool_id;
+ 			tx_desc->flags = DP_TX_DESC_FLAG_ALLOCATED;
+ 			dp_tx_desc_set_magic(tx_desc,
+-					     DP_TX_MAGIC_PATTERN_INUSE);
++					     dp_tx_desc_magic_inuse(tx_desc->id));
+ 			if (qdf_unlikely(pool->avail_desc < pool->stop_th)) {
+ 				pool->status = FLOW_POOL_ACTIVE_PAUSED;
+ 				qdf_spin_unlock_bh(&pool->flow_pool_lock);
+--- a/dp/wifi3.0/dp_tx.c
++++ b/dp/wifi3.0/dp_tx.c
+@@ -4578,7 +4578,7 @@
+ #ifdef DP_TX_TRACKING
+ void dp_tx_desc_check_corruption(struct dp_tx_desc_s *tx_desc)
+ {
+-	if ((tx_desc->magic != DP_TX_MAGIC_PATTERN_INUSE) &&
++	if (!dp_tx_desc_in_use(tx_desc) &&
+ 	    (tx_desc->magic != DP_TX_MAGIC_PATTERN_RELEASING) &&
+ 	    (tx_desc->magic != DP_TX_MAGIC_PATTERN_FREE)) {
+ 		dp_err_rl("tx_desc %u is corrupted", tx_desc->id);
+@@ -4601,6 +4601,7 @@
+ 	uint32_t num_avail_for_reap = 0;
+ 	bool force_break = false;
+ 	struct dp_srng *tx_comp_ring = &soc->tx_comp_ring[ring_id];
++	struct dp_tx_comp_params params;
+ 	int max_reap_limit, ring_near_full;
+ 	uint32_t num_entries;
+ 
+@@ -4688,13 +4689,12 @@
+ 
+ 		soc->arch_ops.tx_comp_get_params_from_hal_desc(soc,
+ 							       tx_comp_hal_desc,
+-							       &tx_desc);
++							       &tx_desc, &params);
+ 		if (!tx_desc) {
+ 			dp_err("unable to retrieve tx_desc!");
+ 			QDF_BUG(0);
+ 			continue;
+ 		}
+-		tx_desc->buffer_src = buffer_src;
+ 		/*
+ 		 * If the release source is FW, process the HTT status
+ 		 */
+@@ -4704,17 +4704,19 @@
+ 
+ 			hal_tx_comp_get_htt_desc(tx_comp_hal_desc,
+ 					htt_tx_status);
+-			/* Collect hw completion contents */
+-			hal_tx_comp_desc_sync(tx_comp_hal_desc,
+-					      &tx_desc->comp, 1);
+ 			soc->arch_ops.dp_tx_process_htt_completion(
+ 							soc,
+ 							tx_desc,
++							&params,
+ 							htt_tx_status,
+ 							ring_id);
+ 		} else {
+-			/* Freed before, or a forced release owns it */
+-			if (qdf_unlikely(!dp_tx_desc_claim_release(tx_desc))) {
++			/*
++			 * Freed before, a forced release owns it, or
++			 * another packet uses it after such a release
++			 */
++			if (qdf_unlikely(!dp_tx_comp_claim(tx_desc, &params,
++							   buffer_src))) {
+ 				dp_tx_comp_info_rl("Descriptor not in use %d",
+ 						   tx_desc->id);
+ 				DP_STATS_INC(soc, tx.tx_comp_exception, 1);
+@@ -4724,7 +4726,6 @@
+ 
+ 			tx_desc->tx_status =
+ 				hal_tx_comp_get_tx_status(tx_comp_hal_desc);
+-			tx_desc->buffer_src = buffer_src;
+ 			/*
+ 			 * If the fast completion mode is enabled extended
+ 			 * metadata from descriptor is not copied
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -12359,7 +12359,7 @@
+ 	}
+ 
+ 	qdf_mb();
+-	if (!timestamp || tx_desc->magic != DP_TX_MAGIC_PATTERN_INUSE ||
++	if (!timestamp || !dp_tx_desc_in_use(tx_desc) ||
+ 	    tx_desc->timestamp != timestamp)
+ 		return;
+ 
+@@ -12609,7 +12609,7 @@
+ {
+ 	bool overdue, claimed;
+ 	uint8_t i;
+-	uint32_t j;
++	uint32_t j, id;
+ 	uint32_t num_desc, page_id, offset;
+ 	uint16_t num_desc_per_page;
+ 	struct dp_tx_desc_s *tx_desc = NULL;
+@@ -12637,8 +12637,7 @@
+ 			tx_desc = dp_tx_desc_find(soc, i, page_id, offset);
+ 			if (tx_desc->magic == DP_TX_MAGIC_PATTERN_FREE) {
+ 				continue;
+-			} else if (tx_desc->magic ==
+-				   DP_TX_MAGIC_PATTERN_INUSE) {
++			} else if (dp_tx_desc_in_use(tx_desc)) {
+ 				scan.in_use++;
+ 				/*
+ 				 * Under the pool lock the descriptor cannot be
+@@ -12647,25 +12646,28 @@
+ 				 */
+ 				claimed = false;
+ 				qdf_spin_lock_bh(&tx_desc_pool->flow_pool_lock);
+-				overdue = tx_desc->magic ==
+-						DP_TX_MAGIC_PATTERN_INUSE &&
++				id = tx_desc->id;
++				overdue = dp_tx_desc_in_use(tx_desc) &&
+ 					  dp_tx_comp_delay_check(
+ 							tx_desc->timestamp);
+ 				if (overdue &&
+ 				    tx_desc->vdev_id == DP_INVALID_VDEV_ID) {
+ 					claimed =
+-					    dp_tx_desc_claim_release(tx_desc);
++					    dp_tx_desc_claim_release(tx_desc, id);
++					if (claimed)
++						dp_tx_desc_retire_cookie(tx_desc_pool,
++									 tx_desc);
+ 					overdue = claimed;
+ 				}
+ 				qdf_spin_unlock_bh(
+ 						&tx_desc_pool->flow_pool_lock);
+ 				if (overdue) {
+ 					dp_err_rl("Tx completion not rcvd for id: %u",
+-						  tx_desc->id);
++						  id);
+ 					if (claimed) {
+ 						tx_desc->flags |= DP_TX_DESC_FLAG_FLUSH;
+ 						dp_err_rl("Freed tx_desc %u",
+-							  tx_desc->id);
++							  id);
+ 						dp_tx_comp_free_buf(soc,
+ 								    tx_desc);
+ 						dp_tx_desc_release(tx_desc, i);
+--- a/dp/wifi3.0/li/dp_li_tx.c
++++ b/dp/wifi3.0/li/dp_li_tx.c
+@@ -35,7 +35,8 @@
+ 
+ void dp_tx_comp_get_params_from_hal_desc_li(struct dp_soc *soc,
+ 					    void *tx_comp_hal_desc,
+-					    struct dp_tx_desc_s **r_tx_desc)
++					    struct dp_tx_desc_s **r_tx_desc,
++					    struct dp_tx_comp_params *params)
+ {
+ 	uint8_t pool_id;
+ 	uint32_t tx_desc_id;
+@@ -58,7 +59,9 @@
+ 		qdf_assert_always(0);
+ 	}
+ 
+-	(*r_tx_desc)->peer_id = hal_tx_comp_get_peer_id(tx_comp_hal_desc);
++	params->hal_desc = tx_comp_hal_desc;
++	params->cookie = tx_desc_id;
++	params->peer_id = hal_tx_comp_get_peer_id(tx_comp_hal_desc);
+ }
+ 
+ static inline
+@@ -86,6 +89,7 @@
+ 
+ void dp_tx_process_htt_completion_li(struct dp_soc *soc,
+ 				     struct dp_tx_desc_s *tx_desc,
++				     const struct dp_tx_comp_params *params,
+ 				     uint8_t *status,
+ 				     uint8_t ring_id)
+ {
+@@ -122,12 +126,16 @@
+ 		return;
+ 	}
+ 
+-	if (qdf_unlikely(!dp_tx_desc_claim_release(tx_desc))) {
++	if (qdf_unlikely(!dp_tx_comp_claim(tx_desc, params,
++					   HAL_TX_COMP_RELEASE_SOURCE_FW))) {
+ 		dp_tx_comp_info_rl("Descriptor not in use %d", tx_desc->id);
+ 		DP_STATS_INC(soc, tx.tx_comp_exception, 1);
+ 		return;
+ 	}
+ 
++	/* Collect hw completion contents */
++	hal_tx_comp_desc_sync(params->hal_desc, &tx_desc->comp, 1);
++
+ 	if (qdf_unlikely(tx_desc->vdev_id == DP_INVALID_VDEV_ID)) {
+ 		dp_tx_comp_info_rl("Invalid vdev_id %d", tx_desc->id);
+ 		tx_desc->flags |= DP_TX_DESC_FLAG_TX_COMP_ERR;
+@@ -484,7 +492,9 @@
+ 		page_id = count / num_desc_per_page;
+ 		offset = count % num_desc_per_page;
+ 		id = ((pool_id_32 << DP_TX_DESC_ID_POOL_OS) |
+-			(page_id << DP_TX_DESC_ID_PAGE_OS) | offset);
++			(page_id << DP_TX_DESC_ID_PAGE_OS) | offset |
++			((uint32_t)tx_desc_pool->cookie_gen <<
++			 DP_TX_DESC_ID_GEN_OS));
+ 
+ 		tx_desc->id = id;
+ 		tx_desc->pool_id = pool_id;
+--- a/dp/wifi3.0/li/dp_li_tx.h
++++ b/dp/wifi3.0/li/dp_li_tx.h
+@@ -47,17 +47,20 @@
+  * @soc: DP soc handle
+  * @tx_comp_hal_desc: HAL TX Comp Descriptor
+  * @r_tx_desc: SW Tx Descriptor retrieved from HAL desc.
++ * @params: what the completion says, nothing is written into the descriptor
+  *
+  * Return: None
+  */
+ void dp_tx_comp_get_params_from_hal_desc_li(struct dp_soc *soc,
+ 					    void *tx_comp_hal_desc,
+-					    struct dp_tx_desc_s **r_tx_desc);
++					    struct dp_tx_desc_s **r_tx_desc,
++					    struct dp_tx_comp_params *params);
+ 
+ /**
+  * dp_tx_process_htt_completion_li() - Tx HTT Completion Indication Handler
+  * @soc: Handle to DP soc structure
+  * @tx_desc: software descriptor head pointer
++ * @params: what the completion says
+  * @status : Tx completion status from HTT descriptor
+  * @ring_id: ring number
+  *
+@@ -67,6 +70,7 @@
+  */
+ void dp_tx_process_htt_completion_li(struct dp_soc *soc,
+ 				     struct dp_tx_desc_s *tx_desc,
++				     const struct dp_tx_comp_params *params,
+ 				     uint8_t *status,
+ 				     uint8_t ring_id);
+ 
+--- a/dp/wifi3.0/be/dp_be_tx.c
++++ b/dp/wifi3.0/be/dp_be_tx.c
+@@ -87,7 +87,8 @@
+ #ifdef DP_HW_COOKIE_CONVERT_EXCEPTION
+ void dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
+ 					    void *tx_comp_hal_desc,
+-					    struct dp_tx_desc_s **r_tx_desc)
++					    struct dp_tx_desc_s **r_tx_desc,
++					    struct dp_tx_comp_params *params)
+ {
+ 	uint32_t tx_desc_id;
+ 
+@@ -103,28 +104,36 @@
+ 		(struct dp_tx_desc_s *)dp_cc_desc_find(soc, tx_desc_id);
+ 	}
+ 
+-	if (*r_tx_desc)
+-		(*r_tx_desc)->peer_id = dp_tx_comp_get_peer_id(soc,
+-							       tx_comp_hal_desc);
++	if (*r_tx_desc) {
++		params->hal_desc = tx_comp_hal_desc;
++		params->cookie = (*r_tx_desc)->id;
++		params->peer_id = dp_tx_comp_get_peer_id(soc,
++							 tx_comp_hal_desc);
++	}
+ }
+ #else
+ void dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
+ 					    void *tx_comp_hal_desc,
+-					    struct dp_tx_desc_s **r_tx_desc)
++					    struct dp_tx_desc_s **r_tx_desc,
++					    struct dp_tx_comp_params *params)
+ {
+ 	*r_tx_desc = (struct dp_tx_desc_s *)
+ 			hal_tx_comp_get_desc_va(tx_comp_hal_desc);
+ 
+-	if (*r_tx_desc)
+-		(*r_tx_desc)->peer_id = dp_tx_comp_get_peer_id(soc,
+-							       tx_comp_hal_desc);
++	if (*r_tx_desc) {
++		params->hal_desc = tx_comp_hal_desc;
++		params->cookie = (*r_tx_desc)->id;
++		params->peer_id = dp_tx_comp_get_peer_id(soc,
++							 tx_comp_hal_desc);
++	}
+ }
+ #endif /* DP_HW_COOKIE_CONVERT_EXCEPTION */
+ #else
+ 
+ void dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
+ 					    void *tx_comp_hal_desc,
+-					    struct dp_tx_desc_s **r_tx_desc)
++					    struct dp_tx_desc_s **r_tx_desc,
++					    struct dp_tx_comp_params *params)
+ {
+ 	uint32_t tx_desc_id;
+ 
+@@ -133,9 +142,12 @@
+ 	*r_tx_desc =
+ 	(struct dp_tx_desc_s *)dp_cc_desc_find(soc, tx_desc_id);
+ 
+-	if (*r_tx_desc)
+-		(*r_tx_desc)->peer_id = dp_tx_comp_get_peer_id(soc,
+-							       tx_comp_hal_desc);
++	if (*r_tx_desc) {
++		params->hal_desc = tx_comp_hal_desc;
++		params->cookie = (*r_tx_desc)->id;
++		params->peer_id = dp_tx_comp_get_peer_id(soc,
++							 tx_comp_hal_desc);
++	}
+ }
+ #endif /* DP_FEATURE_HW_COOKIE_CONVERSION */
+ 
+@@ -166,6 +178,7 @@
+ 
+ void dp_tx_process_htt_completion_be(struct dp_soc *soc,
+ 				     struct dp_tx_desc_s *tx_desc,
++				     const struct dp_tx_comp_params *params,
+ 				     uint8_t *status,
+ 				     uint8_t ring_id)
+ {
+@@ -202,6 +215,16 @@
+ 		return;
+ 	}
+ 
++	if (qdf_unlikely(!dp_tx_comp_claim(tx_desc, params,
++					   HAL_TX_COMP_RELEASE_SOURCE_FW))) {
++		dp_tx_comp_info_rl("Descriptor not in use %d", tx_desc->id);
++		DP_STATS_INC(soc, tx.tx_comp_exception, 1);
++		return;
++	}
++
++	/* Collect hw completion contents */
++	hal_tx_comp_desc_sync(params->hal_desc, &tx_desc->comp, 1);
++
+ 	if (qdf_unlikely(tx_desc->vdev_id == DP_INVALID_VDEV_ID)) {
+ 		dp_tx_comp_info_rl("Invalid vdev_id %d", tx_desc->id);
+ 		tx_desc->flags |= DP_TX_DESC_FLAG_TX_COMP_ERR;
+--- a/dp/wifi3.0/be/dp_be_tx.h
++++ b/dp/wifi3.0/be/dp_be_tx.h
+@@ -63,17 +63,20 @@
+  * @soc: DP soc handle
+  * @tx_comp_hal_desc: HAL TX Comp Descriptor
+  * @r_tx_desc: SW Tx Descriptor retrieved from HAL desc.
++ * @params: what the completion says, nothing is written into the descriptor
+  *
+  * Return: None
+  */
+ void dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
+ 					    void *tx_comp_hal_desc,
+-					    struct dp_tx_desc_s **r_tx_desc);
++					    struct dp_tx_desc_s **r_tx_desc,
++					    struct dp_tx_comp_params *params);
+ 
+ /**
+  * dp_tx_process_htt_completion_be() - Tx HTT Completion Indication Handler
+  * @soc: Handle to DP soc structure
+  * @tx_desc: software descriptor head pointer
++ * @params: what the completion says
+  * @status : Tx completion status from HTT descriptor
+  * @ring_id: ring number
+  *
+@@ -83,6 +86,7 @@
+  */
+ void dp_tx_process_htt_completion_be(struct dp_soc *soc,
+ 				     struct dp_tx_desc_s *tx_desc,
++				     const struct dp_tx_comp_params *params,
+ 				     uint8_t *status,
+ 				     uint8_t ring_id);
+ 

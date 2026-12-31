@@ -1,0 +1,25 @@
+qcacld: remember a new band only after it is set
+
+curr_band was changed first and stayed when the regulatory component refused
+the band.
+
+--- a/core/hdd/src/wlan_hdd_regulatory.c
++++ b/core/hdd/src/wlan_hdd_regulatory.c
+@@ -902,8 +902,6 @@
+ 		return 0;
+ 	}
+ 
+-	hdd_ctx->curr_band = wlan_reg_band_bitmap_to_band_info(band_bitmap);
+-
+ 	if (QDF_IS_STATUS_ERROR(ucfg_reg_set_band(hdd_ctx->pdev,
+ 						  band_bitmap))) {
+ 		hdd_err("Failed to set the band bitmap value to %u",
+@@ -911,6 +909,8 @@
+ 		return -EINVAL;
+ 	}
+ 
++	hdd_ctx->curr_band = wlan_reg_band_bitmap_to_band_info(band_bitmap);
++
+ 	ucfg_cm_set_roam_band_mask(hdd_ctx->psoc, adapter->vdev_id, band_bitmap);
+ 	status = ucfg_cm_set_roam_band_update(hdd_ctx->psoc, adapter->vdev_id);
+ 	if (QDF_IS_STATUS_ERROR(status))

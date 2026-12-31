@@ -1,0 +1,25 @@
+--- a/core/dp/txrx3.0/dp_txrx.c
++++ b/core/dp/txrx3.0/dp_txrx.c
+@@ -874,8 +874,8 @@ void dp_prealloc_get_multi_pages(uint32_t desc_type,
+ 
+ 		if (desc_type == mp->desc_type && !mp->in_use &&
+ 		    mp->pages.num_pages && element_size == mp->element_size &&
+-		    element_num <= mp->element_num) {
+-			mp->in_use = true;
++		    element_num <= mp->element_num &&
++		    !cmpxchg(&mp->in_use, false, true)) {
+ 			*pages = mp->pages;
+ 
+ 			dp_info("i %d: desc_type %d cacheable_pages %pK"
+@@ -909,9 +909,10 @@ void dp_prealloc_put_multi_pages(uint32_t desc_type,
+ 			if (mp_found) {
+ 				dp_info("i %d: desc_type %d returned",
+ 					i, desc_type);
+-				mp->in_use = false;
+ 				qdf_mem_multi_pages_zero(&mp->pages,
+ 							 mp->cacheable);
++				/* the next user can be on another CPU */
++				smp_store_release(&mp->in_use, false);
+ 				break;
+ 			}
+ 		}

@@ -1,0 +1,18 @@
+Row LEAKS: Failed starts and refused connections left unused memory behind
+
+icnss2: free the calibration report buffers when the report fails
+
+wlfw_cal_report_req() returned through "out" without freeing req and resp, once
+for every report that failed.
+
+--- a/icnss2/qmi.c
++++ b/icnss2/qmi.c
+@@ -728,6 +728,8 @@
+ 	return 0;
+ 
+ out:
++	kfree(resp);
++	kfree(req);
+ 	return ret;
+ }
+ 

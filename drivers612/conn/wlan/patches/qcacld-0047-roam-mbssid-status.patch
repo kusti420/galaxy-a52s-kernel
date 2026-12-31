@@ -1,0 +1,36 @@
+a52sxq: qcacld: report a roam beacon that could not be parsed as a failure
+
+--- a/core/mac/src/pe/lim/lim_api.c
++++ b/core/mac/src/pe/lim/lim_api.c
+@@ -1959,6 +1959,7 @@
+ 
+ 	if (!nontx_bcn_prbrsp_len) {
+ 		pe_debug("failed to generate/find MBSSID beacon");
++		status = QDF_STATUS_E_FAILURE;
+ 		goto error;
+ 	}
+ 
+@@ -1992,15 +1993,19 @@
+ 	*ie_len = nontx_bcn_prbrsp_len - ie_offset;
+ 	if (*ie_len) {
+ 		*ie = qdf_mem_malloc(*ie_len);
+-		if (!*ie)
+-			return QDF_STATUS_E_NOMEM;
++		if (!*ie) {
++			status = QDF_STATUS_E_NOMEM;
++			goto error;
++		}
+ 		qdf_mem_copy(*ie, nontx_bcn_prbrsp + ie_offset, *ie_len);
+ 		pe_debug("beacon/probe Ie length: %d", *ie_len);
+ 	}
+ error:
++	/* emptying the list must not change the result */
+ 	for (i = 0; i < list_count; i++) {
+-		status = qdf_list_remove_front(scan_list, &next_node);
+-		if (QDF_IS_STATUS_ERROR(status) || !next_node) {
++		if (QDF_IS_STATUS_ERROR(qdf_list_remove_front(scan_list,
++							      &next_node)) ||
++		    !next_node) {
+ 			pe_debug("list remove failure i:%d, lsize:%d",
+ 				 i, list_count);
+ 			break;

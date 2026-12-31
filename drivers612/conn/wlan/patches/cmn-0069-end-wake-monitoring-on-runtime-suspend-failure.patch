@@ -1,0 +1,20 @@
+hif: end wake IRQ monitoring when runtime suspend fails
+
+After the bus suspends successfully, PMO can still refuse the transition
+and resume the bus without going through hif_pre_runtime_resume(). The
+wake monitor then remains armed, so IPCI treats the next system noirq
+callback as a runtime suspend and skips its pending-tasklet veto.
+
+Retire the wake monitor when completing a failed runtime suspend, before
+publishing HIF as active again.
+
+--- a/hif/src/hif_runtime_pm.c
++++ b/hif/src/hif_runtime_pm.c
+@@ -742,6 +742,7 @@ void hif_process_runtime_suspend_failure(struct hif_opaque_softc *hif_ctx)
+ {
+ 	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+ 
++	hif_pm_runtime_set_monitor_wake_intr(hif_ctx, 0);
+ 	hif_log_runtime_suspend_failure(hif_ctx);
+ 	hif_pm_runtime_mark_last_busy(hif_ctx);
+ 	hif_runtime_pm_set_state_on(scn);

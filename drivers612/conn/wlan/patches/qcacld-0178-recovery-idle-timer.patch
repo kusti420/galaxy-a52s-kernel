@@ -1,0 +1,17 @@
+qcacld: a recovery starts the psoc idle timer again
+
+The re-init starts the modules, which stops the timer. If no interface was open
+nobody started it again and the modules stayed loaded.
+
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -756,6 +756,9 @@
+ 	 */
+ 	if (!qdf_is_fw_down()) {
+ 		cds_set_recovery_in_progress(false);
++		/* The start of the modules stopped the psoc idle timer */
++		if (!hdd_is_any_interface_open(hdd_ctx))
++			hdd_psoc_idle_timer_start(hdd_ctx);
+ 		hdd_handle_cached_commands();
+ 	}
+ 	if (failed_before)

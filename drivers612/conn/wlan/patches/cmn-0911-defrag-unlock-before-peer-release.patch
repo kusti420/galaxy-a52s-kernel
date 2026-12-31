@@ -1,0 +1,19 @@
+Row END-LOCK: Ending a connection could block Wi-Fi
+
+dp: unlock the TID before giving the peer back
+
+The TID lock is part of the peer, so the reference must outlive the unlock, as on the
+other exits of dp_rx_defrag_store_fragment().
+
+--- a/dp/wifi3.0/dp_rx_defrag.c
++++ b/dp/wifi3.0/dp_rx_defrag.c
+@@ -1911,8 +1911,8 @@
+ 			now_ms + pdev->soc->rx.defrag.timeout_ms;
+ 
+ 		dp_rx_defrag_waitlist_add(peer, tid);
+-		dp_peer_unref_delete(peer, DP_MOD_ID_RX_ERR);
+ 		qdf_spin_unlock_bh(&rx_tid->tid_lock);
++		dp_peer_unref_delete(peer, DP_MOD_ID_RX_ERR);
+ 
+ 		return QDF_STATUS_SUCCESS;
+ 	}

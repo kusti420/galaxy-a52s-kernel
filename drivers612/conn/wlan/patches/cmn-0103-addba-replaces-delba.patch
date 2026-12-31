@@ -1,0 +1,34 @@
+Row UP2-V6: A download could stall when router and phone renew a transfer
+
+--- a/dp/wifi3.0/dp_peer.c
++++ b/dp/wifi3.0/dp_peer.c
+@@ -4214,6 +4214,12 @@
+ 	rx_tid = &peer->rx_tid[tid];
+ 	qdf_spin_lock_bh(&rx_tid->tid_lock);
+ 	rx_tid->num_of_addba_req++;
++	/*
++	 * The peer starts a new session. A DELBA that still waits for its TX
++	 * completion was for the old one and must not end the new one.
++	 */
++	rx_tid->delba_tx_status = 0;
++	rx_tid->delba_tx_retry = 0;
+ 	if ((rx_tid->ba_status == DP_RX_BA_ACTIVE &&
+ 	     rx_tid->hw_qdesc_vaddr_unaligned)) {
+ 		dp_rx_tid_update_wifi3(peer, tid, 1, IEEE80211_SEQ_MAX, false);
+@@ -4384,6 +4390,16 @@
+ 	}
+ 	rx_tid = &peer->rx_tid[tid];
+ 	qdf_spin_lock_bh(&rx_tid->tid_lock);
++	if (!rx_tid->delba_tx_status) {
++		/* a new session took the place of the one that was ended */
++		if (status)
++			rx_tid->delba_tx_fail_cnt++;
++		else
++			rx_tid->delba_tx_success_cnt++;
++		qdf_spin_unlock_bh(&rx_tid->tid_lock);
++		goto end;
++	}
++
+ 	if (status) {
+ 		rx_tid->delba_tx_fail_cnt++;
+ 		if (rx_tid->delba_tx_retry >= DP_MAX_DELBA_RETRY) {

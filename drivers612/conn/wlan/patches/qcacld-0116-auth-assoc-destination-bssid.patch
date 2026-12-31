@@ -1,0 +1,65 @@
+Row CHECKS-2: Internal checks were missing in the Wi-Fi driver, second set
+
+a52sxq: qcacld: ignore auth and assoc requests whose destination is not the BSSID
+
+--- a/core/mac/src/pe/lim/lim_utils.h
++++ b/core/mac/src/pe/lim/lim_utils.h
+@@ -2945,4 +2945,15 @@
+ lim_is_power_change_required_for_sta(struct mac_context *mac_ctx,
+ 				     struct pe_session *sta_session,
+ 				     struct pe_session *sap_session);
++
++/**
++ * lim_mismatch_bssid_da() - check if destination address and BSSID differ
++ * @hdr: pointer to the MAC header
++ *
++ * With two access points the session is found by the BSSID. A request which was
++ * sent to the address of the other one must not be answered there.
++ *
++ * Return: true if BSSID and destination address are different
++ */
++bool lim_mismatch_bssid_da(tpSirMacMgmtHdr hdr);
+ #endif /* __LIM_UTILS_H */
+--- a/core/mac/src/pe/lim/lim_utils.c
++++ b/core/mac/src/pe/lim/lim_utils.c
+@@ -10502,3 +10502,15 @@
+ 
+ 	wlan_set_tpc_update_required_for_sta(sap_session->vdev, false);
+ }
++
++bool lim_mismatch_bssid_da(tpSirMacMgmtHdr hdr)
++{
++	if (qdf_mem_cmp(hdr->bssId, hdr->da, sizeof(tSirMacAddr))) {
++		pe_debug("DA: " QDF_MAC_ADDR_FMT " mismatch bssid " QDF_MAC_ADDR_FMT,
++			 QDF_MAC_ADDR_REF(hdr->da),
++			 QDF_MAC_ADDR_REF(hdr->bssId));
++		return true;
++	}
++
++	return false;
++}
+--- a/core/mac/src/pe/lim/lim_process_assoc_req_frame.c
++++ b/core/mac/src/pe/lim/lim_process_assoc_req_frame.c
+@@ -2653,6 +2653,9 @@
+ 	if (false == lim_chk_sa_da(mac_ctx, hdr, session, sub_type))
+ 		return;
+ 
++	if (lim_mismatch_bssid_da(hdr))
++		return;
++
+ 	/* Allocate memory for the Assoc Request frame */
+ 	assoc_req = qdf_mem_malloc(sizeof(*assoc_req));
+ 	if (!assoc_req)
+--- a/core/mac/src/pe/lim/lim_process_auth_frame.c
++++ b/core/mac/src/pe/lim/lim_process_auth_frame.c
+@@ -1337,6 +1337,10 @@
+ 			QDF_MAC_ADDR_REF(mac_hdr->sa));
+ 		return;
+ 	}
++
++	if (LIM_IS_AP_ROLE(pe_session) && lim_mismatch_bssid_da(mac_hdr))
++		return;
++
+ 	curr_seq_num = (mac_hdr->seqControl.seqNumHi << 4) |
+ 		(mac_hdr->seqControl.seqNumLo);
+ 

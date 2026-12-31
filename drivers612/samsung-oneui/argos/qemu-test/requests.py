@@ -24,6 +24,7 @@ host = r"""
 #include <string.h>
 #include <errno.h>
 typedef int32_t s32;
+typedef uint64_t u64;
 struct inode;
 struct file { void *private_data; };
 struct blocking_notifier_head { void *head; };
@@ -43,6 +44,7 @@ struct mutex { int held; };
 #define mutex_lock(m) assert(!(m)->held++)
 #define mutex_trylock(m) (!(m)->held && ++(m)->held)
 #define mutex_unlock(m) assert((m)->held-- == 1)
+#define lockdep_assert_held(m) assert((m)->held == 1)
 #define DEFINE_SPINLOCK(n) DEFINE_MUTEX(n)
 #define spin_lock mutex_lock
 #define spin_unlock mutex_unlock
@@ -66,9 +68,9 @@ static void argos_set_ddr(int n) { ddr = n; }
 """
 host += section('#define TYPE_SHIFT ', 'static int argos_find_index')
 host += section('static int argos_hmpboost_apply(', 'static void argos_set_cpu(')
-host += section('static void argos_freq_lock(', 'void argos_block_enable(')
+host += section('static int argos_wifi_direction(', 'void argos_block_enable(')
 host += section('static void argos_release_all(', 'static int argos_reboot_notifier(')
-host += section('static int argos_pm_qos_notify(', 'static ssize_t nt_read(')
+host += section('static int argos_level(', 'static ssize_t nt_read(')
 host += section('static ssize_t nt_write(', 'static const struct file_operations nt_fops')
 host += r"""
 static void put(struct file *fd, s32 value) {
@@ -92,6 +94,7 @@ int main(void) {
     struct file a, b;
     argos_pdata = &data;
     for (int i = 0; i < N; i++) {
+        devices[i].desc = argos_a52sxq[i].label;
         devices[i].tables = argos_a52sxq[i].tables;
         devices[i].ntables = argos_a52sxq[i].ntables;
         devices[i].prev_level = votes[0][i] = -1;

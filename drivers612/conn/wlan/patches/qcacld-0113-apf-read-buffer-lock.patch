@@ -1,0 +1,79 @@
+Row CHECKS-2: Internal checks were missing in the Wi-Fi driver, second set
+
+a52sxq: qcacld: use the APF read buffer under its lock
+
+--- a/core/hdd/src/wlan_hdd_apf.c
++++ b/core/hdd/src/wlan_hdd_apf.c
+@@ -444,13 +444,17 @@
+ 		return;
+ 	context = &adapter->apf_context;
+ 
++	qdf_spin_lock_bh(&context->lock);
++
+ 	if (context->magic != APF_CONTEXT_MAGIC) {
+ 		/* The caller presumably timed out, nothing to do */
++		qdf_spin_unlock_bh(&context->lock);
+ 		hdd_err("Caller timed out or corrupt magic, simply return");
+ 		return;
+ 	}
+ 
+ 	if (evt->offset <  context->offset) {
++		qdf_spin_unlock_bh(&context->lock);
+ 		hdd_err("Offset in read event(%d) smaller than offset in request(%d)!",
+ 					evt->offset, context->offset);
+ 		return;
+@@ -465,6 +469,7 @@
+ 
+ 	if ((pkt_offset > context->buf_len) ||
+ 	    (context->buf_len - pkt_offset < evt->length)) {
++		qdf_spin_unlock_bh(&context->lock);
+ 		hdd_err("Read chunk exceeding allocated space");
+ 		return;
+ 	}
+@@ -477,6 +482,8 @@
+ 		context->magic = 0;
+ 		qdf_event_set(&context->qdf_apf_event);
+ 	}
++
++	qdf_spin_unlock_bh(&context->lock);
+ 
+ 	hdd_exit();
+ }
+@@ -533,11 +540,13 @@
+ 		return -ENOMEM;
+ 
+ 	qdf_event_reset(&context->qdf_apf_event);
++
++	qdf_spin_lock_bh(&context->lock);
+ 	context->offset = read_mem_params.addr_offset;
+-
+ 	context->buf = bufptr;
+ 	context->buf_len = read_mem_params.length;
+ 	context->magic = APF_CONTEXT_MAGIC;
++	qdf_spin_unlock_bh(&context->lock);
+ 
+ 	status = sme_apf_read_work_memory(hdd_adapter_get_mac_handle(adapter),
+ 					  &read_mem_params,
+@@ -554,7 +563,6 @@
+ 					       WLAN_WAIT_TIME_APF_READ_MEM);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		hdd_err("Target response timed out");
+-		context->magic = 0;
+ 		ret = -ETIMEDOUT;
+ 		goto fail;
+ 	}
+@@ -584,10 +592,14 @@
+ 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_HDD, QDF_TRACE_LEVEL_DEBUG,
+ 			   context->buf, read_mem_params.length);
+ fail:
++	/* The magic is valid only as long as the buffer is */
++	qdf_spin_lock_bh(&context->lock);
++	context->magic = 0;
+ 	if (context->buf) {
+ 		qdf_mem_free(context->buf);
+ 		context->buf = NULL;
+ 	}
++	qdf_spin_unlock_bh(&context->lock);
+ 
+ 	return ret;
+ }

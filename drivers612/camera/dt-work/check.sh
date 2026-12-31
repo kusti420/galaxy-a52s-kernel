@@ -1,7 +1,7 @@
 #!/bin/sh
 # syntax/compile check of a52sxq-camera.dtsi as an overlay (unresolved external labels become __fixups__)
 set -e
-P=$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)
+P=$HOME/git/a52sxq-mainline
 W=$P/drivers612/camera/dt-work
 DTC=$P/bsp612/out/lahaina/scripts/dtc/dtc
 printf '/dts-v1/;\n/plugin/;\n#include "a52sxq-camera.dtsi"\n' > $W/check-overlay.dts

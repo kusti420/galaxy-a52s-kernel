@@ -1,0 +1,65 @@
+qcacld: keep the 5.4 meaning of every SET_FCC_CHANNEL value
+
+The framework sends -1 (off), 0 (on), 1 (Wi-Fi only device with 6 GHz) and 3 (Canada). Only 0 may restrict channels 12/13 and 6 GHz. Without 6 GHz every other value left the band bitmap at 0, so hdd_reg_set_band() refused it and the command failed, also when it only removed the limit. Refuse an unknown value before anything is changed.
+
+diff --git a/core/hdd/src/wlan_hdd_ioctl.c b/core/hdd/src/wlan_hdd_ioctl.c
+index 65953a4..4c40bf0 100644
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -6046,7 +6046,7 @@ static int drv_cmd_invalid(struct hdd_adapter *adapter,
+  * drv_cmd_set_fcc_channel() - Handle fcc constraint request
+  * @adapter: HDD adapter
+  * @hdd_ctx: HDD context
+- * @command: command ptr, SET_FCC_CHANNEL 0/-1 is the command
++ * @command: command ptr, SET_FCC_CHANNEL -1/0/1/3 is the command
+  * @command_len: command len
+  * @priv_data: private data
+  *
+@@ -6072,7 +6072,8 @@ static int drv_cmd_set_fcc_channel(struct hdd_adapter *adapter,
+ 	 * But it can be turned back on. Otherwise; when APM is turned back
+ 	 * off, WLAN would turn back on. So at that point the command is
+ 	 * expected to come down. 0 means reduce power as per fcc constraint
+-	 * and -1 means remove constraint.
++	 * and disable 6 GHz. -1 (off), 1 (constraint for 6 GHz devices only)
++	 * and 3 (country without channels 12/13) remove both again.
+ 	 */
+ 
+ 	err = kstrtos8(command + command_len + 1, 10, &input_value);
+@@ -6081,7 +6082,20 @@ static int drv_cmd_set_fcc_channel(struct hdd_adapter *adapter,
+ 		return err;
+ 	}
+ 
+-	fcc_constraint = (input_value == -1) ? false : true;
++	switch (input_value) {
++	case 0:
++		fcc_constraint = true;
++		break;
++	case -1:
++	case 1:
++	case 3:
++		fcc_constraint = false;
++		break;
++	default:
++		hdd_err("unknown fcc parameter %d", input_value);
++		return -EINVAL;
++	}
++
+ 	hdd_debug("input_value = %d && fcc_constraint = %u",
+ 		  input_value, fcc_constraint);
+ 
+@@ -6095,12 +6109,10 @@ static int drv_cmd_set_fcc_channel(struct hdd_adapter *adapter,
+ 	}
+ 
+ 	if (!rf_test_mode) {
+-		if (!input_value) {
++		if (fcc_constraint)
+ 			band_bitmap |= (BIT(REG_BAND_5G) | BIT(REG_BAND_2G));
+-		} else {
+-			if (wlan_reg_is_6ghz_supported(hdd_ctx->psoc))
+-				band_bitmap = REG_BAND_MASK_ALL;
+-		}
++		else
++			band_bitmap = REG_BAND_MASK_ALL;
+ 		if (hdd_reg_set_band(adapter->dev, band_bitmap))
+ 			status_6G = QDF_STATUS_E_FAILURE;
+ 	}

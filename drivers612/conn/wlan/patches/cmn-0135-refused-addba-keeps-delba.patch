@@ -1,0 +1,38 @@
+Row UP2-V6: A download could stall when router and phone renew a transfer
+
+qcacmn: a refused ADDBA leaves the pending DELBA alone
+
+A second ADDBA while the first one is still being answered is refused and
+changes no session, but it made the driver forget the DELBA that it had sent
+for this session. The session then stayed after the DELBA was delivered.
+Forget the DELBA only when the new session takes the place of the old one.
+
+--- a/dp/wifi3.0/dp_peer.c
++++ b/dp/wifi3.0/dp_peer.c
+@@ -4238,12 +4238,6 @@
+ 	rx_tid = &peer->rx_tid[tid];
+ 	qdf_spin_lock_bh(&rx_tid->tid_lock);
+ 	rx_tid->num_of_addba_req++;
+-	/*
+-	 * The peer starts a new session. A DELBA that still waits for its TX
+-	 * completion was for the old one and must not end the new one.
+-	 */
+-	rx_tid->delba_tx_status = 0;
+-	rx_tid->delba_tx_retry = 0;
+ 	if ((rx_tid->ba_status == DP_RX_BA_ACTIVE &&
+ 	     rx_tid->hw_qdesc_vaddr_unaligned)) {
+ 		dp_rx_tid_update_wifi3(peer, tid, 1, IEEE80211_SEQ_MAX, false);
+@@ -4259,6 +4253,13 @@
+ 		goto fail;
+ 	}
+ 
++	/*
++	 * The peer starts a new session. A DELBA that still waits for its TX
++	 * completion was for the old one and must not end the new one.
++	 */
++	rx_tid->delba_tx_status = 0;
++	rx_tid->delba_tx_retry = 0;
++
+ 	if (rx_tid->rx_ba_win_size_override == DP_RX_BA_SESSION_DISABLE) {
+ 		dp_peer_info("%pK: disable BA session",
+ 			     cdp_soc);

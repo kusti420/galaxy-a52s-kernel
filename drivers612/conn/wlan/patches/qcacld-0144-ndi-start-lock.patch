@@ -1,0 +1,25 @@
+--- a/core/mac/src/pe/lim/lim_utils.c
++++ b/core/mac/src/pe/lim/lim_utils.c
+@@ -49,6 +49,7 @@
+ #include "cds_reg_service.h"
+ #include "nan_datapath.h"
+ #include "wma.h"
++#include <target_if_psoc_wake_lock.h>
+ #include "wlan_reg_services_api.h"
+ #include "wlan_policy_mgr_api.h"
+ #include "wlan_mlme_public_struct.h"
+@@ -9520,9 +9521,12 @@
+ 		session = (struct pe_session *)data;
+ 	}
+ 
+-	if (LIM_IS_NDI_ROLE(session))
++	if (LIM_IS_NDI_ROLE(session)) {
++		/* no vdev up command follows that would end the start */
++		target_if_wake_lock_timeout_release(
++			wlan_vdev_get_psoc(vdev_mlme->vdev), START_WAKELOCK);
+ 		return QDF_STATUS_SUCCESS;
+-
++	}
+ 
+ 	msg.type = SIR_HAL_SEND_AP_VDEV_UP;
+ 	msg.bodyval = session->smeSessionId;

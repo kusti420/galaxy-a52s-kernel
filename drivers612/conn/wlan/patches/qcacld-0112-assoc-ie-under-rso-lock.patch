@@ -1,0 +1,61 @@
+Row CHECKS-2: Internal checks were missing in the Wi-Fi driver, second set
+
+a52sxq: qcacld: read and replace the saved association elements under the RSO lock
+
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -2486,7 +2486,13 @@
+ 		return;
+ 
+ 	rrm_cap_ie_data = wlan_cm_get_rrm_cap_ie_data();
+-	/* Re-Assoc IE TLV parameters */
++	/*
++	 * Re-Assoc IE TLV parameters. cm_update_session_assoc_ie() replaces the
++	 * buffer from another thread. Not every caller holds the lock, and it
++	 * may be taken again by its holder.
++	 */
++	if (QDF_IS_STATUS_ERROR(cm_roam_acquire_lock(vdev)))
++		return;
+ 	if (rso_cfg->assoc_ie.len > sizeof(rso_mode_cfg->assoc_ie)) {
+ 		mlme_err("Assoc IE length %d is too long",
+ 			 rso_cfg->assoc_ie.len);
+@@ -2496,6 +2502,7 @@
+ 		qdf_mem_copy(rso_mode_cfg->assoc_ie, rso_cfg->assoc_ie.ptr,
+ 			     rso_mode_cfg->assoc_ie_length);
+ 	}
++	cm_roam_release_lock(vdev);
+ 
+ 	max_tx_pwr_cap = wlan_get_cfg_max_tx_power(psoc, pdev,
+ 					wlan_get_operation_chan_freq(vdev));
+@@ -5270,6 +5277,10 @@
+ 	if (!rso_cfg)
+ 		goto rel_vdev_ref;
+ 
++	/* cm_update_driver_assoc_ies() copies from the buffer */
++	if (QDF_IS_STATUS_ERROR(cm_roam_acquire_lock(vdev)))
++		goto rel_vdev_ref;
++
+ 	if (rso_cfg->assoc_ie.ptr) {
+ 		qdf_mem_free(rso_cfg->assoc_ie.ptr);
+ 		rso_cfg->assoc_ie.ptr = NULL;
+@@ -5277,16 +5288,18 @@
+ 	}
+ 	if (!assoc_ie->len) {
+ 		sme_debug("Assoc IE len 0");
+-		goto rel_vdev_ref;
++		goto release_lock;
+ 	}
+ 	rso_cfg->assoc_ie.ptr = qdf_mem_malloc(assoc_ie->len);
+ 	if (!rso_cfg->assoc_ie.ptr)
+-		goto rel_vdev_ref;
++		goto release_lock;
+ 
+ 	cm_update_ext_cap_ie_at_source(psoc, assoc_ie);
+ 
+ 	rso_cfg->assoc_ie.len = assoc_ie->len;
+ 	qdf_mem_copy(rso_cfg->assoc_ie.ptr, assoc_ie->ptr, assoc_ie->len);
++release_lock:
++	cm_roam_release_lock(vdev);
+ rel_vdev_ref:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+ }

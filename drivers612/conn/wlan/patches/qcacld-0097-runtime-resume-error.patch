@@ -1,0 +1,23 @@
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -1730,7 +1730,7 @@
+  * Sets the runtime pm state and coordinates resume between hif wma and
+  * ol_txrx.
+  *
+- * Return: success since failure is a bug
++ * Return: 0 on success or the errno of the failed PMO resume
+  */
+ static int wlan_hdd_runtime_resume(struct device *dev)
+ {
+@@ -1781,9 +1781,9 @@
+ 			hdd_bus_bw_compute_timer_try_start(hdd_ctx);
+ 	}
+ 
+-	hdd_debug("Runtime resume done");
++	hdd_debug("Runtime resume done result: %d", status);
+ 
+-	return 0;
++	return qdf_status_to_os_return(status);
+ }
+ #endif
+ 

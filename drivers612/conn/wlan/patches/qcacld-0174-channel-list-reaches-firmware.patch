@@ -1,0 +1,477 @@
+qcacld: bring the channel list of a band or country to the firmware
+
+After a band change a failed update of the roam channels was only logged, and
+the same request returned early, so the firmware kept the old channels. The
+same was true for the scan channels: missing memory, a full queue or a refused
+command on the way through SME and WMA was dropped. The roam channels were not
+updated at all after a country change.
+
+Return the error of the band command and send what is missing with the next
+request for the same band. Mark the regulatory list when the scan channels do
+not reach the firmware, then the same band, FCC or country request sends the
+list again. Keep two band changes apart, so that the band of HDD, of the roam
+code and of the regulatory component are the same one. Missing memory is no
+longer taken for a list without a usable channel. Without roaming or without a
+list for it a band change succeeds as before.
+
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -4075,17 +4075,8 @@
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
+-/**
+- * cm_roam_send_deferred_freqs() - Send a channel list which was set in a roam
+- * @psoc: psoc pointer
+- * @vdev_id: vdev which has RSO enabled again, the caller holds its RSO lock
+- *
+- * No RSO start follows a roam which is aborted.
+- *
+- * Return: QDF_STATUS_SUCCESS if firmware has the list, else error
+- */
+-static QDF_STATUS cm_roam_send_deferred_freqs(struct wlan_objmgr_psoc *psoc,
+-					      uint8_t vdev_id)
++QDF_STATUS cm_roam_send_deferred_freqs(struct wlan_objmgr_psoc *psoc,
++				       uint8_t vdev_id)
+ {
+ 	struct wlan_roam_scan_channel_list chan_info = {0};
+ 	struct wlan_objmgr_vdev *vdev;
+@@ -4102,11 +4093,13 @@
+ 		cm_fill_rso_channel_list(psoc, vdev, rso_cfg, &chan_info,
+ 					 REASON_CHANNEL_LIST_CHANGED);
+ 		status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
+-		if (QDF_IS_STATUS_ERROR(status))
++		if (QDF_IS_STATUS_ERROR(status)) {
+ 			mlme_err("vdev %d: channel list not sent, status %d",
+ 				 vdev_id, status);
+-		else
++			wlan_reg_set_chan_list_pending(wlan_vdev_get_pdev(vdev));
++		} else {
+ 			rso_cfg->is_roam_freqs_deferred = false;
++		}
+ 	}
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+ 
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
+@@ -240,6 +240,19 @@
+ 				  uint8_t vdev_id, uint32_t roam_band_mask);
+ 
+ /**
++ * cm_roam_send_deferred_freqs() - Send the channel list which firmware does not
++ * have yet
++ * @psoc: psoc pointer
++ * @vdev_id: vdev which has RSO enabled, the caller holds its RSO lock
++ *
++ * No RSO start follows a roam which is aborted, or a list which was not sent.
++ *
++ * Return: QDF_STATUS_SUCCESS if firmware has the list, else error
++ */
++QDF_STATUS cm_roam_send_deferred_freqs(struct wlan_objmgr_psoc *psoc,
++				       uint8_t vdev_id);
++
++/**
+  * cm_dump_freq_list() - dump chan list
+  * @chan_info: chan info to dump
+  *
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
+@@ -884,12 +884,26 @@
+  * @psoc: psoc pointer
+  * @vdev_id: vdev id
+  *
+- * Return: QDF_STATUS
++ * Return: QDF_STATUS_SUCCESS if firmware has the channels of the band, gets them
++ * when it can roam again or needs none. After an error
++ * wlan_cm_send_deferred_roam_freqs() sends them.
+  */
+ QDF_STATUS wlan_cm_set_roam_band_update(struct wlan_objmgr_psoc *psoc,
+ 					uint8_t vdev_id);
+ 
+ /**
++ * wlan_cm_send_deferred_roam_freqs() - Send the roam channel list if firmware
++ * did not get it
++ * @psoc: psoc pointer
++ * @vdev_id: vdev id
++ *
++ * Return: QDF_STATUS_SUCCESS if firmware has the list or gets it when it can
++ * roam again, else error
++ */
++QDF_STATUS wlan_cm_send_deferred_roam_freqs(struct wlan_objmgr_psoc *psoc,
++					    uint8_t vdev_id);
++
++/**
+  * wlan_cm_get_roam_scan_scheme_bitmap() - Get roam scan scheme bitmap value
+  * @psoc: PSOC pointer
+  * @vdev_id: VDEV id
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_ucfg_api.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_ucfg_api.h
+@@ -146,6 +146,12 @@
+ 	return wlan_cm_set_roam_band_update(psoc, vdev_id);
+ }
+ 
++static inline QDF_STATUS
++ucfg_cm_send_deferred_roam_freqs(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
++{
++	return wlan_cm_send_deferred_roam_freqs(psoc, vdev_id);
++}
++
+ static inline bool
+ ucfg_cm_is_change_in_band_allowed(struct wlan_objmgr_psoc *psoc,
+ 				  uint8_t vdev_id, uint32_t roam_band_mask)
+@@ -187,6 +193,12 @@
+ {
+ 	return QDF_STATUS_SUCCESS;
+ }
++
++static inline QDF_STATUS
++ucfg_cm_send_deferred_roam_freqs(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
++{
++	return QDF_STATUS_SUCCESS;
++}
+ 
+ static inline bool
+ ucfg_cm_is_change_in_band_allowed(struct wlan_objmgr_psoc *psoc,
+--- a/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
++++ b/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
+@@ -1141,13 +1141,14 @@
+  * connected band
+  * @vdev: vdev common object
+  * @freq_list: Channel list coming from user space
+- * @num_chan: Number of channel present in freq_list buffer
++ * @num_chan: Number of channel present in freq_list buffer, set to the number of
++ * channels which are left
+  *
+- * Return: Number of channels as per SETBAND mask
++ * Return: QDF_STATUS_E_FAILURE if no channel is left
+  */
+-static uint32_t cm_remove_disabled_channels(struct wlan_objmgr_vdev *vdev,
+-					    qdf_freq_t *freq_list,
+-					    uint8_t num_chan)
++static QDF_STATUS cm_remove_disabled_channels(struct wlan_objmgr_vdev *vdev,
++					      qdf_freq_t *freq_list,
++					      uint8_t *num_chan)
+ {
+ 	struct regulatory_channel *cur_chan_list;
+ 	struct wlan_objmgr_pdev *pdev = wlan_vdev_get_pdev(vdev);
+@@ -1160,12 +1161,12 @@
+ 	cur_chan_list =
+ 	     qdf_mem_malloc(NUM_CHANNELS * sizeof(struct regulatory_channel));
+ 	if (!cur_chan_list)
+-		return 0;
++		return QDF_STATUS_E_NOMEM;
+ 
+ 	status = wlan_reg_get_current_chan_list(pdev, cur_chan_list);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		qdf_mem_free(cur_chan_list);
+-		return 0;
++		return QDF_STATUS_E_FAILURE;
+ 	}
+ 
+ 	for (i = 0; i < NUM_CHANNELS; i++) {
+@@ -1173,7 +1174,7 @@
+ 		state = wlan_reg_get_channel_state_for_freq(pdev, freq);
+ 		if (state != CHANNEL_STATE_DISABLE &&
+ 		    state != CHANNEL_STATE_INVALID) {
+-			for (j = 0; j < num_chan; j++) {
++			for (j = 0; j < *num_chan; j++) {
+ 				if (freq == freq_list[j]) {
+ 					filtered_lst[valid_chan_num++] =
+ 								freq_list[j];
+@@ -1188,8 +1189,9 @@
+ 		freq_list[i] = filtered_lst[i];
+ 
+ 	qdf_mem_free(cur_chan_list);
++	*num_chan = valid_chan_num;
+ 
+-	return valid_chan_num;
++	return valid_chan_num ? QDF_STATUS_SUCCESS : QDF_STATUS_E_FAILURE;
+ }
+ 
+ /**
+@@ -1234,9 +1236,9 @@
+ 		num_chan = pref_chan_cnt;
+ 	}
+ 
+-	num_chan = cm_remove_disabled_channels(vdev, freq_list, num_chan);
+-	if (!num_chan)
+-		return QDF_STATUS_E_FAILURE;
++	status = cm_remove_disabled_channels(vdev, freq_list, &num_chan);
++	if (QDF_IS_STATUS_ERROR(status))
++		return status;
+ 
+ 	wlan_cm_roam_cfg_get_value(psoc, vdev_id, ROAM_BAND, &config);
+ 	ucfg_reg_get_band(wlan_vdev_get_pdev(vdev), &current_band);
+@@ -2352,21 +2354,20 @@
+ 	if (!mlme_obj)
+ 		return QDF_STATUS_E_FAILURE;
+ 
++	/* Firmware does not roam, or not for this vdev: it needs no channels */
+ 	if (!mlme_obj->cfg.lfr.roam_scan_offload_enabled)
+-		return QDF_STATUS_E_INVAL;
++		return QDF_STATUS_SUCCESS;
+ 
+ 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+ 						    WLAN_MLME_NB_ID);
+ 	if (!vdev) {
+-		mlme_err("vdev object is NULL");
+-		return QDF_STATUS_E_FAILURE;
++		mlme_debug("vdev object is NULL");
++		return QDF_STATUS_SUCCESS;
+ 	}
+ 
+ 	rso_cfg = wlan_cm_get_rso_config(vdev);
+-	if (!rso_cfg) {
+-		status = QDF_STATUS_E_FAILURE;
++	if (!rso_cfg)
+ 		goto done;
+-	}
+ 	dst_cfg = &rso_cfg->cfg_param;
+ 
+ 	/* The lists are replaced with this lock held */
+@@ -2379,31 +2380,71 @@
+ 		status = cm_roam_refine_channels(vdev, rso_cfg,
+ 						 &chan_info,
+ 						 &dst_cfg->specific_chan_info);
+-		if (QDF_IS_STATUS_ERROR(status))
+-			goto unlock;
+ 		chan_info.chan_cache_type = CHANNEL_LIST_STATIC;
+ 	} else if (dst_cfg->pref_chan_info.num_chan) {
+ 		status = cm_roam_refine_channels(vdev, rso_cfg,
+ 						 &chan_info,
+ 						 &dst_cfg->pref_chan_info);
+-		if (QDF_IS_STATUS_ERROR(status))
+-			goto unlock;
+ 		chan_info.chan_cache_type = CHANNEL_LIST_DYNAMIC;
+-	} else {
++	} else if (!rso_cfg->is_roam_freqs_deferred) {
+ 		goto unlock;
+ 	}
+ 
++	/* No channel of the list is in the band: there is nothing to send */
++	if (status == QDF_STATUS_E_FAILURE) {
++		status = QDF_STATUS_SUCCESS;
++		goto unlock;
++	}
++
++	/* The next RSO start brings the list, or the end of the roam */
+ 	if (!MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, vdev_id)) {
+ 		mlme_debug("CHAN update received while ROAM RSO not started");
+-		status = QDF_STATUS_E_INVAL;
++		rso_cfg->is_roam_freqs_deferred = true;
++		status = QDF_STATUS_SUCCESS;
+ 		goto unlock;
+ 	}
+-	status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
++
++	/* What firmware did not get before goes with it */
++	if (QDF_IS_STATUS_SUCCESS(status) && rso_cfg->is_roam_freqs_deferred)
++		status = cm_roam_send_deferred_freqs(psoc, vdev_id);
++	else if (QDF_IS_STATUS_SUCCESS(status))
++		status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
++	rso_cfg->is_roam_freqs_deferred = QDF_IS_STATUS_ERROR(status);
+ 
+ unlock:
+ 	cm_roam_release_lock(vdev);
+ done:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
++	return status;
++}
++
++QDF_STATUS wlan_cm_send_deferred_roam_freqs(struct wlan_objmgr_psoc *psoc,
++					    uint8_t vdev_id)
++{
++	struct wlan_objmgr_vdev *vdev;
++	QDF_STATUS status;
++
++	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
++						    WLAN_MLME_NB_ID);
++	if (!vdev)
++		return QDF_STATUS_SUCCESS;
++
++	/* There is no lock without an RSO config, and no list either */
++	if (!wlan_cm_get_rso_config(vdev)) {
++		status = QDF_STATUS_SUCCESS;
++		goto done;
++	}
++
++	status = cm_roam_acquire_lock(vdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		goto done;
++
++	if (MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, vdev_id))
++		status = cm_roam_send_deferred_freqs(psoc, vdev_id);
++
++	cm_roam_release_lock(vdev);
++done:
++	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+ 	return status;
+ }
+ 
+--- a/core/hdd/src/wlan_hdd_regulatory.c
++++ b/core/hdd/src/wlan_hdd_regulatory.c
+@@ -833,7 +833,9 @@
+ 		cc_src = ucfg_reg_get_cc_and_src(hdd_ctx->psoc, alpha2);
+ 		if (cc_src == SOURCE_USERSPACE || cc_src == SOURCE_CORE) {
+ 			hdd_debug("country code is the same");
+-			return 0;
++			/* Somebody may not have its channel list yet */
++			status = ucfg_reg_send_pending_chan_list(hdd_ctx->pdev);
++			return qdf_status_to_os_return(status);
+ 		}
+ 	}
+ 
+@@ -881,6 +883,7 @@
+ 	struct hdd_context *hdd_ctx;
+ 	uint32_t current_band;
+ 	QDF_STATUS status;
++	int ret;
+ 
+ 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+ 
+@@ -891,22 +894,30 @@
+ 
+ 	hdd_debug("change band to %u", band_bitmap);
+ 
++	/* A second change waits until the band is the same everywhere */
++	qdf_mutex_acquire(&hdd_ctx->regulatory_status_lock);
+ 	if (ucfg_reg_get_band(hdd_ctx->pdev, &current_band) !=
+ 	    QDF_STATUS_SUCCESS) {
+ 		hdd_debug("Failed to get current band config");
+-		return -EIO;
+-	}
+-
+-	if (current_band == band_bitmap) {
+-		hdd_debug("band is the same so not updating");
+-		return 0;
++		ret = -EIO;
++		goto unlock;
+ 	}
+ 
++	/* The same band is sent again if somebody could not be told about it */
+ 	if (QDF_IS_STATUS_ERROR(ucfg_reg_set_band(hdd_ctx->pdev,
+ 						  band_bitmap))) {
+ 		hdd_err("Failed to set the band bitmap value to %u",
+ 			band_bitmap);
+-		return -EINVAL;
++		ret = -EINVAL;
++		goto unlock;
++	}
++
++	if (current_band == band_bitmap) {
++		hdd_debug("band is the same so not updating");
++		status = ucfg_cm_send_deferred_roam_freqs(hdd_ctx->psoc,
++							  adapter->vdev_id);
++		ret = qdf_status_to_os_return(status);
++		goto unlock;
+ 	}
+ 
+ 	hdd_ctx->curr_band = wlan_reg_band_bitmap_to_band_info(band_bitmap);
+@@ -915,8 +926,12 @@
+ 	status = ucfg_cm_set_roam_band_update(hdd_ctx->psoc, adapter->vdev_id);
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		hdd_err("Failed to send RSO update to fw on set band");
++	ret = qdf_status_to_os_return(status);
++
++unlock:
++	qdf_mutex_release(&hdd_ctx->regulatory_status_lock);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ /**
+@@ -1589,6 +1604,7 @@
+ 	bool freq_changed, phy_changed, width_changed;
+ 	qdf_freq_t oper_freq;
+ 	eCsrPhyMode csr_phy_mode;
++	QDF_STATUS status;
+ 	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_COUNTRY_CHANGE_UPDATE_STA;
+ 
+ 	pdev = hdd_ctx->pdev;
+@@ -1632,6 +1648,15 @@
+ 							false);
+ 				sta_ctx->reg_phymode = csr_phy_mode;
+ 			}
++
++			/* The roam channels which are allowed now */
++			status = ucfg_cm_set_roam_band_update(hdd_ctx->psoc,
++							      adapter->vdev_id);
++			if (QDF_IS_STATUS_ERROR(status)) {
++				hdd_err("vdev %d: roam channels not updated, status %d",
++					adapter->vdev_id, status);
++				wlan_reg_set_chan_list_pending(pdev);
++			}
+ 			break;
+ 		default:
+ 			break;
+@@ -1827,13 +1852,19 @@
+ 
+ static void __hdd_country_change_work_handle(struct hdd_context *hdd_ctx)
+ {
++	QDF_STATUS status;
++
+ 	/*
+ 	 * Loop over STAs first since it may lead to different channel
+ 	 * selection for SAPs
+ 	 */
+ 	hdd_country_change_update_sta(hdd_ctx);
+-	sme_generic_change_country_code(hdd_ctx->mac_handle,
+-					hdd_ctx->reg.alpha2);
++	status = sme_generic_change_country_code(hdd_ctx->mac_handle,
++						 hdd_ctx->reg.alpha2);
++	if (QDF_IS_STATUS_ERROR(status)) {
++		hdd_err("Failed to update the scan channels, status %d", status);
++		wlan_reg_set_chan_list_pending(hdd_ctx->pdev);
++	}
+ 
+ 	qdf_event_set(&hdd_ctx->regulatory_update_event);
+ 	qdf_mutex_acquire(&hdd_ctx->regulatory_status_lock);
+--- a/core/sme/src/csr/csr_api_roam.c
++++ b/core/sme/src/csr/csr_api_roam.c
+@@ -736,8 +736,10 @@
+ 
+ 	csr_init_operating_classes(mac);
+ 	pChanList = qdf_mem_malloc(bufLen);
+-	if (!pChanList)
++	if (!pChanList) {
++		wlan_reg_set_chan_list_pending(mac->pdev);
+ 		return QDF_STATUS_E_NOMEM;
++	}
+ 
+ 	is_5mhz_enabled = cds_is_5_mhz_enabled();
+ 	if (is_5mhz_enabled)
+@@ -897,6 +899,7 @@
+ 							 QDF_MODULE_ID_WMA,
+ 							 &msg)) {
+ 		qdf_mem_free(pChanList);
++		wlan_reg_set_chan_list_pending(mac->pdev);
+ 		return QDF_STATUS_E_FAILURE;
+ 	}
+ 
+--- a/core/wma/src/wma_scan_roam.c
++++ b/core/wma/src/wma_scan_roam.c
+@@ -164,8 +164,10 @@
+ 	len = sizeof(struct channel_param) * chan_list->numChan +
+ 		offsetof(struct scan_chan_list_params, ch_param[0]);
+ 	scan_ch_param = qdf_mem_malloc(len);
+-	if (!scan_ch_param)
++	if (!scan_ch_param) {
++		wlan_reg_set_chan_list_pending(wma_handle->pdev);
+ 		return QDF_STATUS_E_NOMEM;
++	}
+ 
+ 	qdf_mem_zero(scan_ch_param, len);
+ 	wma_debug("no of channels = %d", chan_list->numChan);
+@@ -237,8 +239,10 @@
+ 	qdf_status = wmi_unified_scan_chan_list_cmd_send(wma_handle->wmi_handle,
+ 				scan_ch_param);
+ 
+-	if (QDF_IS_STATUS_ERROR(qdf_status))
++	if (QDF_IS_STATUS_ERROR(qdf_status)) {
+ 		wma_err("Failed to send WMI_SCAN_CHAN_LIST_CMDID");
++		wlan_reg_set_chan_list_pending(wma_handle->pdev);
++	}
+ 
+ 	qdf_mem_free(scan_ch_param);
+ 

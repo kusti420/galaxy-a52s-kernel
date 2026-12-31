@@ -1,0 +1,246 @@
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -12623,18 +12623,21 @@ static void dp_find_missing_tx_comp(struct dp_soc *soc)
+ 		    !(tx_desc_pool->desc_pages.cacheable_pages))
+ 			continue;
+ 
++		/* A pool which is freed meanwhile keeps its descriptors */
++		rcu_read_lock();
++		qdf_spin_lock_bh(&tx_desc_pool->flow_pool_lock);
+ 		num_desc = tx_desc_pool->pool_size;
+ 		num_desc_per_page =
+ 			tx_desc_pool->desc_pages.num_element_per_page;
++		qdf_spin_unlock_bh(&tx_desc_pool->flow_pool_lock);
+ 		for (j = 0; j < num_desc; j++) {
+ 			page_id = j / num_desc_per_page;
+ 			offset = j % num_desc_per_page;
+ 
+-			if (qdf_unlikely(!(tx_desc_pool->
+-					 desc_pages.cacheable_pages)))
++			tx_desc = dp_tx_desc_find(soc, i, page_id, offset);
++			if (qdf_unlikely(!tx_desc))
+ 				break;
+ 
+-			tx_desc = dp_tx_desc_find(soc, i, page_id, offset);
+ 			/* a completion can change it at any time */
+ 			magic = READ_ONCE(tx_desc->magic);
+ 			if (magic == DP_TX_MAGIC_PATTERN_FREE) {
+@@ -12688,6 +12691,7 @@ static void dp_find_missing_tx_comp(struct dp_soc *soc)
+ 					  tx_desc->id, tx_desc->flags);
+ 			}
+ 		}
++		rcu_read_unlock();
+ 	}
+ 
+ 	dp_tx_stall_report(soc, &scan);
+--- a/dp/wifi3.0/dp_tx.c
++++ b/dp/wifi3.0/dp_tx.c
+@@ -4696,6 +4696,9 @@ more_data:
+ 
+ 	dp_srng_dst_inv_cached_descs(soc, hal_ring_hdl, num_avail_for_reap);
+ 
++	/* A freed pool keeps its descriptors until the list is processed */
++	rcu_read_lock();
++
+ 	/* Find head descriptor from completion ring */
+ 	while (qdf_likely(num_avail_for_reap--)) {
+ 
+@@ -4860,6 +4863,8 @@ next_desc:
+ 	if (head_desc)
+ 		dp_tx_comp_process_desc_list(soc, head_desc, ring_id);
+ 
++	rcu_read_unlock();
++
+ 	DP_STATS_INC(soc, tx.tx_comp[ring_id], count);
+ 
+ 	/*
+@@ -5279,6 +5284,9 @@ static void dp_tx_delete_static_pools(struct dp_soc *soc, int num_pool)
+ 
+ 	for (i = 0; i < num_pool; i++)
+ 		dp_tx_desc_pool_free(soc, i);
++
++	/* dp_tx_desc_mem_free() uses the soc */
++	rcu_barrier();
+ }
+ 
+ #endif /* !QCA_LL_TX_FLOW_CONTROL_V2 */
+--- a/dp/wifi3.0/dp_tx_desc.c
++++ b/dp/wifi3.0/dp_tx_desc.c
+@@ -110,22 +110,48 @@ QDF_STATUS dp_tx_desc_pool_alloc(struct dp_soc *soc, uint8_t pool_id,
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
++static void dp_tx_desc_mem_free(struct rcu_head *rcu)
++{
++	struct dp_tx_desc_mem *mem =
++			container_of(rcu, struct dp_tx_desc_mem, rcu);
++
++	dp_desc_multi_pages_mem_free(mem->soc, DP_TX_DESC_TYPE, &mem->pages, 0,
++				     true);
++	qdf_mem_free(mem);
++}
++
+ /**
+  * dp_tx_desc_pool_free() -  Free the tx dexcriptor pools
+  * @soc: Handle to DP SoC structure
+  * @pool_id: pool to free
+  *
++ * TX completions and the scan for overdue descriptors can still look at the
++ * descriptors: the pool gives them up here and they are freed after the last
++ * reader. rcu_barrier() is needed before the soc is freed.
+  */
+ void dp_tx_desc_pool_free(struct dp_soc *soc, uint8_t pool_id)
+ {
+ 	struct dp_tx_desc_pool_s *tx_desc_pool;
++	struct dp_tx_desc_mem *mem;
+ 
+ 	tx_desc_pool = &((soc)->tx_desc[pool_id]);
+ 
+-	if (tx_desc_pool->desc_pages.num_pages)
++	if (!tx_desc_pool->desc_pages.num_pages)
++		return;
++
++	mem = rcu_dereference_raw(tx_desc_pool->mem);
++	if (!mem) {
++		/* the initialization failed, there was no reader */
+ 		dp_desc_multi_pages_mem_free(soc, DP_TX_DESC_TYPE,
+ 					     &tx_desc_pool->desc_pages, 0,
+ 					     true);
++		return;
++	}
++
++	RCU_INIT_POINTER(tx_desc_pool->mem, NULL);
++	qdf_mem_zero(&tx_desc_pool->desc_pages,
++		     sizeof(tx_desc_pool->desc_pages));
++	call_rcu_hurry(&mem->rcu, dp_tx_desc_mem_free);
+ }
+ 
+ /**
+@@ -141,15 +167,21 @@ QDF_STATUS dp_tx_desc_pool_init(struct dp_soc *soc, uint8_t pool_id,
+ 				uint16_t num_elem)
+ {
+ 	struct dp_tx_desc_pool_s *tx_desc_pool;
++	struct dp_tx_desc_mem *mem;
+ 	uint32_t desc_size;
+ 
+ 	desc_size = DP_TX_DESC_SIZE(sizeof(struct dp_tx_desc_s));
+ 
+ 	tx_desc_pool = &soc->tx_desc[pool_id];
++	mem = qdf_mem_malloc(sizeof(*mem));
++	if (!mem)
++		return QDF_STATUS_E_NOMEM;
++
+ 	if (qdf_mem_multi_page_link(soc->osdev,
+ 				    &tx_desc_pool->desc_pages,
+ 				    desc_size, num_elem, true)) {
+ 		dp_err("invalid tx desc allocation -overflow num link");
++		qdf_mem_free(mem);
+ 		return QDF_STATUS_E_FAULT;
+ 	}
+ 
+@@ -159,6 +191,7 @@ QDF_STATUS dp_tx_desc_pool_init(struct dp_soc *soc, uint8_t pool_id,
+ 	if (QDF_STATUS_SUCCESS != soc->arch_ops.dp_tx_desc_pool_init(
+ 						soc, num_elem, pool_id)) {
+ 		dp_err("initialization per target failed");
++		qdf_mem_free(mem);
+ 		return QDF_STATUS_E_FAULT;
+ 	}
+ 
+@@ -167,6 +200,11 @@ QDF_STATUS dp_tx_desc_pool_init(struct dp_soc *soc, uint8_t pool_id,
+ 	dp_tx_desc_pool_counter_initialize(tx_desc_pool, num_elem);
+ 	TX_DESC_LOCK_CREATE(&tx_desc_pool->lock);
+ 
++	mem->pages = tx_desc_pool->desc_pages;
++	mem->elem_size = tx_desc_pool->elem_size;
++	mem->soc = soc;
++	rcu_assign_pointer(tx_desc_pool->mem, mem);
++
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
+--- a/dp/wifi3.0/dp_tx_desc.h
++++ b/dp/wifi3.0/dp_tx_desc.h
+@@ -972,15 +972,21 @@ static inline void dp_tx_desc_update_fast_comp_flag(struct dp_soc *soc,
+  * @return the descriptor object that has the specified ID
+  *
+  *  Use a tx descriptor ID to find the corresponding descriptor object.
+- *
++ *  The last release of a deleted pool frees its pages on any CPU. The caller
++ *  is inside rcu_read_lock() until its last access, or no release can run.
++ *  NULL if the pool has no such descriptor (any more).
+  */
+ static inline struct dp_tx_desc_s *dp_tx_desc_find(struct dp_soc *soc,
+ 		uint8_t pool_id, uint16_t page_id, uint16_t offset)
+ {
+-	struct dp_tx_desc_pool_s *tx_desc_pool = &soc->tx_desc[pool_id];
++	struct dp_tx_desc_mem *mem =
++			rcu_dereference_raw(soc->tx_desc[pool_id].mem);
++
++	if (qdf_unlikely(!mem || page_id >= mem->pages.num_pages ||
++			 offset >= mem->pages.num_element_per_page))
++		return NULL;
+ 
+-	return tx_desc_pool->desc_pages.cacheable_pages[page_id] +
+-		tx_desc_pool->elem_size * offset;
++	return mem->pages.cacheable_pages[page_id] + mem->elem_size * offset;
+ }
+ 
+ /**
+--- a/dp/wifi3.0/dp_tx_flow_control.c
++++ b/dp/wifi3.0/dp_tx_flow_control.c
+@@ -645,6 +645,8 @@ static inline void dp_tx_desc_pool_dealloc(struct dp_soc *soc)
+ void dp_tx_flow_control_deinit(struct dp_soc *soc)
+ {
+ 	dp_tx_desc_pool_dealloc(soc);
++	/* dp_tx_desc_mem_free() uses the soc */
++	rcu_barrier();
+ 
+ 	qdf_spinlock_destroy(&soc->flow_pool_array_lock);
+ }
+--- a/dp/wifi3.0/dp_types.h
++++ b/dp/wifi3.0/dp_types.h
+@@ -666,8 +666,23 @@ struct dp_tx_tso_num_seg_pool_s {
+ 	qdf_spinlock_t lock;
+ };
+ 
++/**
++ * struct dp_tx_desc_mem - Descriptors of a pool, as their readers see them
++ * @pages: Pages of the descriptors
++ * @elem_size: Size of each descriptor
++ * @soc: DP soc, for the return of the pages
++ * @rcu: Frees the pages after the last reader
++ */
++struct dp_tx_desc_mem {
++	struct qdf_mem_multi_page_t pages;
++	uint16_t elem_size;
++	struct dp_soc *soc;
++	struct rcu_head rcu;
++};
++
+ /**
+  * struct dp_tx_desc_pool_s - Tx Descriptor pool information
++ * @mem: Descriptors for dp_tx_desc_find(), NULL when the pool is freed
+  * @elem_size: Size of each descriptor in the pool
+  * @pool_size: Total number of descriptors in the pool
+  * @num_free: Number of free descriptors
+@@ -681,6 +696,7 @@ struct dp_tx_tso_num_seg_pool_s {
+  * @lock- Lock for descriptor allocation/free from/to the pool
+  */
+ struct dp_tx_desc_pool_s {
++	struct dp_tx_desc_mem __rcu *mem;
+ 	uint16_t elem_size;
+ 	uint32_t num_allocated;
+ 	struct dp_tx_desc_s *freelist;
+--- a/dp/wifi3.0/li/dp_li_tx.c
++++ b/dp/wifi3.0/li/dp_li_tx.c
+@@ -51,6 +51,10 @@ void dp_tx_comp_get_params_from_hal_desc_li(struct dp_soc *soc,
+ 							DP_TX_DESC_ID_PAGE_OS,
+ 				     (tx_desc_id & DP_TX_DESC_ID_OFFSET_MASK) >>
+ 						DP_TX_DESC_ID_OFFSET_OS);
++	/* No such descriptor, or its pool was freed */
++	if (qdf_unlikely(!*r_tx_desc))
++		return;
++
+ 	/* Pool id is not matching. Error */
+ 	if ((*r_tx_desc)->pool_id != pool_id) {
+ 		dp_tx_comp_alert("Tx Comp pool id %d not matched %d",

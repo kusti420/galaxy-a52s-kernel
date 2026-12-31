@@ -1,0 +1,787 @@
+regulatory: change the channel list and tell about it in one step
+
+A setting was stored, the list computed in place and the consumers were told
+afterwards. If the message failed the change was taken back, but a message
+which was already queued could show the new list, or a half computed one, to
+the consumers, and nobody told them about the old one again. A list event of
+the firmware and a command could also compute the list at the same time.
+Before the first list of the firmware the message was refused, so the command
+failed although its setting was stored.
+
+One lock now covers the setting, the list and the message, and the consumers
+get their copy with the same lock. The message is posted first: without it
+nothing changes. The device remembers that its list was not told to everybody,
+or that a consumer could not apply it, and the next request for the setting
+which is in force sends it again. Before the first list a setting is stored.
+If the message of an avoidance event is lost the next message brings the
+channels to avoid, and a message which is about both reaches the consumers as
+both.
+
+--- a/umac/regulatory/core/src/reg_build_chan_list.c
++++ b/umac/regulatory/core/src/reg_build_chan_list.c
+@@ -2092,6 +2092,7 @@
+ 	else
+ 		phy_id = pdev_id;
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
+ 	reg_init_pdev_mas_chan_list(
+ 			pdev_priv_obj,
+ 			&psoc_priv_obj->mas_chan_params[phy_id]);
+@@ -2108,11 +2109,9 @@
+ 		reg_tx_ops->fill_umac_legacy_chanlist(
+ 				pdev, pdev_priv_obj->cur_chan_list);
+ 	} else {
+-		if (*dir == NORTHBOUND)
+-			reg_send_scheduler_msg_nb(psoc, pdev);
+-		else
+-			reg_send_scheduler_msg_sb(psoc, pdev);
++		reg_send_changed_chan_list(psoc, pdev, *dir);
+ 	}
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ }
+ 
+ /**
+--- a/umac/regulatory/core/src/reg_callbacks.c
++++ b/umac/regulatory/core/src/reg_callbacks.c
+@@ -38,16 +38,15 @@
+  * change.
+  * @psoc: Pointer to global psoc structure.
+  * @pdev: Pointer to global pdev structure.
+- * @ch_avoid_ind: if chan avoid indicated
+- * @avoid_info: chan avoid info if @ch_avoid_ind is true
+- * @cur_chan_list: room for NUM_CHANNELS channels. It comes with the message, so
+- * that a notification which was posted cannot be lost
++ * @load: Payload of the message. It has the room for the channel list, so that a
++ * notification which was posted cannot be lost
++ *
++ * A consumer which gets an avoidance indication does not look at the channel
++ * list. If the message is about both the callbacks are called for each of them.
+  */
+ static void reg_call_chan_change_cbks(struct wlan_objmgr_psoc *psoc,
+ 				      struct wlan_objmgr_pdev *pdev,
+-				      bool ch_avoid_ind,
+-				      struct avoid_freq_ind_data *avoid_info,
+-				      struct regulatory_channel *cur_chan_list)
++				      struct reg_sched_payload *load)
+ {
+ 	struct chan_change_cbk_entry *cbk_list;
+ 	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
+@@ -68,16 +67,20 @@
+ 		return;
+ 	}
+ 
+-	qdf_mem_copy(cur_chan_list,
++	/* Not in the middle of a change, the message is posted before it */
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
++	qdf_mem_copy(load->chan_list,
+ 		     pdev_priv_obj->cur_chan_list,
+ 		     NUM_CHANNELS *
+ 		     sizeof(struct regulatory_channel));
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ 
+-	if (ch_avoid_ind)
+-		avoid_freq_ind = avoid_info;
++	if (load->ch_avoid_ind)
++		avoid_freq_ind = &load->avoid_info;
+ 
+ 	cbk_list = psoc_priv_obj->cbk_list;
+ 
++call_all:
+ 	for (ctr = 0; ctr < REG_MAX_CHAN_CHANGE_CBKS; ctr++) {
+ 		callback  = NULL;
+ 		qdf_spin_lock_bh(&psoc_priv_obj->cbk_list_lock);
+@@ -85,9 +88,14 @@
+ 			callback = cbk_list[ctr].cbk;
+ 		qdf_spin_unlock_bh(&psoc_priv_obj->cbk_list_lock);
+ 		if (callback)
+-			callback(psoc, pdev, cur_chan_list, avoid_freq_ind,
++			callback(psoc, pdev, load->chan_list, avoid_freq_ind,
+ 				 cbk_list[ctr].arg);
+ 	}
++
++	if (avoid_freq_ind && load->chan_list_ind) {
++		avoid_freq_ind = NULL;
++		goto call_all;
++	}
+ }
+ 
+ #ifdef FEATURE_WLAN_CH_AVOID_EXT
+@@ -103,28 +111,44 @@
+ 
+ 		psoc_priv_obj->ch_avoid_ext_ind = false;
+ }
++
++static inline void
++reg_restore_freq_ext_ind(struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj)
++{
++	psoc_priv_obj->ch_avoid_ext_ind = true;
++}
+ #else
+ static inline void
+ reg_fill_freq_ext_payload(struct reg_sched_payload **payload,
+ 			  struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj)
+ {
+ }
++
++static inline void
++reg_restore_freq_ext_ind(struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj)
++{
++}
+ #endif
+ 
+ /**
+  * reg_alloc_and_fill_payload() - Alloc and fill payload structure.
+  * @psoc: Pointer to global psoc structure.
+  * @pdev: Pointer to global pdev structure.
++ * @payload: Filled with the payload, or NULL
++ *
++ * The payload takes over what is pending, reg_drop_payload() gives it back.
+  */
+ static void reg_alloc_and_fill_payload(struct wlan_objmgr_psoc *psoc,
+ 				       struct wlan_objmgr_pdev *pdev,
+ 				       struct reg_sched_payload **payload)
+ {
+ 	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+ 
+ 	psoc_priv_obj = reg_get_psoc_obj(psoc);
+-	if (!psoc_priv_obj) {
+-		reg_err("reg psoc private obj is NULL");
++	pdev_priv_obj = reg_get_pdev_obj(pdev);
++	if (!psoc_priv_obj || !IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
++		reg_err("reg psoc or pdev private obj is NULL");
+ 		*payload = NULL;
+ 		return;
+ 	}
+@@ -133,6 +157,8 @@
+ 	if (*payload) {
+ 		(*payload)->psoc = psoc;
+ 		(*payload)->pdev = pdev;
++		(*payload)->chan_list_ind = pdev_priv_obj->chan_list_pending;
++		pdev_priv_obj->chan_list_pending = false;
+ 		if (reg_check_coex_unsafe_nb_user_prefer(psoc)) {
+ 			reg_fill_freq_ext_payload(payload, psoc_priv_obj);
+ 		} else {
+@@ -151,6 +177,32 @@
+ }
+ 
+ /**
++ * reg_drop_payload() - Free the payload of a message which was not posted
++ * @payload: Pointer to the payload
++ *
++ * Nobody was told, so what the payload took over is pending again.
++ */
++static void reg_drop_payload(struct reg_sched_payload *payload)
++{
++	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++
++	psoc_priv_obj = reg_get_psoc_obj(payload->psoc);
++	pdev_priv_obj = reg_get_pdev_obj(payload->pdev);
++
++	if (payload->chan_list_ind)
++		pdev_priv_obj->chan_list_pending = true;
++	if (payload->ch_avoid_ind) {
++		if (reg_check_coex_unsafe_nb_user_prefer(payload->psoc))
++			reg_restore_freq_ext_ind(psoc_priv_obj);
++		else
++			psoc_priv_obj->ch_avoid_ind = true;
++	}
++
++	qdf_mem_free(payload);
++}
++
++/**
+  * reg_chan_change_flush_cbk_sb() - Flush south bound channel change callbacks.
+  * @msg: Pointer to scheduler msg structure.
+  */
+@@ -178,8 +230,7 @@
+ 	struct wlan_objmgr_psoc *psoc = load->psoc;
+ 	struct wlan_objmgr_pdev *pdev = load->pdev;
+ 
+-	reg_call_chan_change_cbks(psoc, pdev, load->ch_avoid_ind,
+-				  &load->avoid_info, load->chan_list);
++	reg_call_chan_change_cbks(psoc, pdev, load);
+ 
+ 	wlan_objmgr_pdev_release_ref(pdev, WLAN_REGULATORY_SB_ID);
+ 	wlan_objmgr_psoc_release_ref(psoc, WLAN_REGULATORY_SB_ID);
+@@ -216,8 +267,7 @@
+ 	struct wlan_objmgr_psoc *psoc = load->psoc;
+ 	struct wlan_objmgr_pdev *pdev = load->pdev;
+ 
+-	reg_call_chan_change_cbks(psoc, pdev, load->ch_avoid_ind,
+-				  &load->avoid_info, load->chan_list);
++	reg_call_chan_change_cbks(psoc, pdev, load);
+ 
+ 	wlan_objmgr_pdev_release_ref(pdev, WLAN_REGULATORY_NB_ID);
+ 	wlan_objmgr_psoc_release_ref(psoc, WLAN_REGULATORY_NB_ID);
+@@ -274,9 +324,9 @@
+ 					QDF_MODULE_ID_REGULATORY,
+ 					QDF_MODULE_ID_TARGET_IF, &msg);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
++		reg_drop_payload(payload);
+ 		wlan_objmgr_pdev_release_ref(pdev, WLAN_REGULATORY_SB_ID);
+ 		wlan_objmgr_psoc_release_ref(psoc, WLAN_REGULATORY_SB_ID);
+-		qdf_mem_free(payload);
+ 	}
+ 
+ 	return status;
+@@ -329,14 +379,92 @@
+ 					QDF_MODULE_ID_REGULATORY,
+ 					QDF_MODULE_ID_OS_IF, &msg);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
++		reg_drop_payload(payload);
+ 		wlan_objmgr_pdev_release_ref(pdev, WLAN_REGULATORY_NB_ID);
+ 		wlan_objmgr_psoc_release_ref(psoc, WLAN_REGULATORY_NB_ID);
+-		qdf_mem_free(payload);
+ 	}
+ 
+ 	return status;
+ }
+ 
++QDF_STATUS reg_announce_chan_list(struct wlan_objmgr_psoc *psoc,
++				  struct wlan_objmgr_pdev *pdev)
++{
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++	bool was_pending;
++	QDF_STATUS status;
++
++	pdev_priv_obj = reg_get_pdev_obj(pdev);
++	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
++		reg_err("pdev reg component is NULL");
++		return QDF_STATUS_E_INVAL;
++	}
++
++	if (!pdev_priv_obj->chan_list_recvd)
++		return QDF_STATUS_SUCCESS;
++
++	was_pending = pdev_priv_obj->chan_list_pending;
++	pdev_priv_obj->chan_list_pending = true;
++	status = reg_send_scheduler_msg_sb(psoc, pdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		pdev_priv_obj->chan_list_pending = was_pending;
++
++	return status;
++}
++
++QDF_STATUS reg_send_changed_chan_list(struct wlan_objmgr_psoc *psoc,
++				      struct wlan_objmgr_pdev *pdev,
++				      enum direction dir)
++{
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++
++	pdev_priv_obj = reg_get_pdev_obj(pdev);
++	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
++		reg_err("pdev reg component is NULL");
++		return QDF_STATUS_E_INVAL;
++	}
++
++	pdev_priv_obj->chan_list_pending = true;
++	if (dir == NORTHBOUND)
++		return reg_send_scheduler_msg_nb(psoc, pdev);
++
++	return reg_send_scheduler_msg_sb(psoc, pdev);
++}
++
++void reg_set_chan_list_pending(struct wlan_objmgr_pdev *pdev)
++{
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++
++	pdev_priv_obj = reg_get_pdev_obj(pdev);
++	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
++		reg_err("pdev reg component is NULL");
++		return;
++	}
++
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
++	pdev_priv_obj->chan_list_pending = true;
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
++}
++
++QDF_STATUS reg_send_pending_chan_list(struct wlan_objmgr_psoc *psoc,
++				      struct wlan_objmgr_pdev *pdev)
++{
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++
++	pdev_priv_obj = reg_get_pdev_obj(pdev);
++	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
++		reg_err("pdev reg component is NULL");
++		return QDF_STATUS_E_INVAL;
++	}
++
++	/* Before the first list of firmware there is nothing to tell */
++	if (!pdev_priv_obj->chan_list_pending ||
++	    !pdev_priv_obj->chan_list_recvd)
++		return QDF_STATUS_SUCCESS;
++
++	return reg_send_scheduler_msg_sb(psoc, pdev);
++}
++
+ QDF_STATUS reg_notify_sap_event(struct wlan_objmgr_pdev *pdev,
+ 				bool sap_state)
+ {
+@@ -369,10 +497,12 @@
+ 	if (pdev_priv_obj->sap_state == sap_state)
+ 		return QDF_STATUS_SUCCESS;
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
+ 	pdev_priv_obj->sap_state = sap_state;
+ 
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-	status = reg_send_scheduler_msg_sb(psoc, pdev);
++	status = reg_send_changed_chan_list(psoc, pdev, SOUTHBOUND);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ 
+ 	return status;
+ }
+--- a/umac/regulatory/core/src/reg_callbacks.h
++++ b/umac/regulatory/core/src/reg_callbacks.h
+@@ -71,6 +71,57 @@
+  */
+ QDF_STATUS reg_send_scheduler_msg_nb(struct wlan_objmgr_psoc *psoc,
+ 				     struct wlan_objmgr_pdev *pdev);
++
++/**
++ * reg_announce_chan_list() - Tell the consumers about a change which is about
++ * to be made
++ * @psoc: Pointer to PSOC structure.
++ * @pdev: Pointer to PDEV structure.
++ *
++ * The caller holds the chan_list_lock and releases it when the new channel list
++ * is computed. The consumers read the list with the lock held, so they see the
++ * new one. If this fails the caller must not change anything.
++ *
++ * Return: QDF_STATUS_SUCCESS if the change can be made. This is also the case
++ * before the first channel list of firmware, which tells everybody.
++ */
++QDF_STATUS reg_announce_chan_list(struct wlan_objmgr_psoc *psoc,
++				  struct wlan_objmgr_pdev *pdev);
++
++/**
++ * reg_send_changed_chan_list() - Tell the consumers about a change which cannot
++ * be refused
++ * @psoc: Pointer to PSOC structure.
++ * @pdev: Pointer to PDEV structure.
++ * @dir: queue to use
++ *
++ * If this fails the next message about the channel list, or the next request
++ * for the setting which is already in force, makes up for it.
++ *
++ * Return: QDF_STATUS
++ */
++QDF_STATUS reg_send_changed_chan_list(struct wlan_objmgr_psoc *psoc,
++				      struct wlan_objmgr_pdev *pdev,
++				      enum direction dir);
++
++/**
++ * reg_send_pending_chan_list() - Tell the consumers about the channel list if
++ * they do not know it yet
++ * @psoc: Pointer to PSOC structure.
++ * @pdev: Pointer to PDEV structure.
++ *
++ * Return: QDF_STATUS_SUCCESS if nothing is pending any more
++ */
++QDF_STATUS reg_send_pending_chan_list(struct wlan_objmgr_psoc *psoc,
++				      struct wlan_objmgr_pdev *pdev);
++
++/**
++ * reg_set_chan_list_pending() - A consumer could not apply the channel list
++ * @pdev: Pointer to PDEV structure.
++ *
++ * Return: none
++ */
++void reg_set_chan_list_pending(struct wlan_objmgr_pdev *pdev);
+ #else
+ static inline void reg_register_chan_change_callback(
+ 		struct wlan_objmgr_psoc *psoc, reg_chan_change_callback cbk,
+@@ -94,5 +145,28 @@
+ {
+ 	return QDF_STATUS_SUCCESS;
+ }
++
++static inline QDF_STATUS reg_announce_chan_list(
++		struct wlan_objmgr_psoc *psoc, struct wlan_objmgr_pdev *pdev)
++{
++	return QDF_STATUS_SUCCESS;
++}
++
++static inline QDF_STATUS reg_send_changed_chan_list(
++		struct wlan_objmgr_psoc *psoc, struct wlan_objmgr_pdev *pdev,
++		enum direction dir)
++{
++	return QDF_STATUS_SUCCESS;
++}
++
++static inline QDF_STATUS reg_send_pending_chan_list(
++		struct wlan_objmgr_psoc *psoc, struct wlan_objmgr_pdev *pdev)
++{
++	return QDF_STATUS_SUCCESS;
++}
++
++static inline void reg_set_chan_list_pending(struct wlan_objmgr_pdev *pdev)
++{
++}
+ #endif
+ #endif
+--- a/umac/regulatory/core/src/reg_priv_objs.c
++++ b/umac/regulatory/core/src/reg_priv_objs.c
+@@ -404,12 +404,14 @@
+ 		psoc_priv_obj->chan_list_recvd[phy_id];
+ 
+ 	reg_init_indoor_channel_list(pdev_priv_obj);
++	qdf_mutex_create(&pdev_priv_obj->chan_list_lock);
+ 
+ 	status = wlan_objmgr_pdev_component_obj_attach(
+ 			pdev, WLAN_UMAC_COMP_REGULATORY, pdev_priv_obj,
+ 			QDF_STATUS_SUCCESS);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		reg_err("Obj attach failed");
++		qdf_mutex_destroy(&pdev_priv_obj->chan_list_lock);
+ 		qdf_mem_free(pdev_priv_obj);
+ 		return status;
+ 	}
+@@ -515,6 +517,7 @@
+ 
+ 	reg_destroy_afc_cb_spinlock(pdev_priv_obj);
+ 	qdf_spinlock_destroy(&pdev_priv_obj->reg_rules_lock);
++	qdf_mutex_destroy(&pdev_priv_obj->chan_list_lock);
+ 
+ 	qdf_mem_free(pdev_priv_obj);
+ 
+--- a/umac/regulatory/core/src/reg_priv_objs.h
++++ b/umac/regulatory/core/src/reg_priv_objs.h
+@@ -245,6 +245,9 @@
+  * take action when AFC Power event is received
+  * @sta_sap_scc_on_indoor_channel: Value of sap+sta scc on indoor support
+  * @indoor_concurrency_list: List of current indoor station interfaces
++ * @chan_list_lock: held while a setting changes, the lists are computed and the
++ * consumers are told, and while the list is read for them
++ * @chan_list_pending: @cur_chan_list has changed and no message was posted yet
+  */
+ struct wlan_regulatory_pdev_priv_obj {
+ 	struct regulatory_channel cur_chan_list[NUM_CHANNELS];
+@@ -320,6 +323,8 @@
+ #ifdef CONFIG_REG_CLIENT
+ 	struct indoor_concurrency_list indoor_list[MAX_INDOOR_LIST_SIZE];
+ #endif
++	qdf_mutex_t chan_list_lock;
++	bool chan_list_pending;
+ };
+ 
+ /**
+--- a/umac/regulatory/core/src/reg_services_common.c
++++ b/umac/regulatory/core/src/reg_services_common.c
+@@ -6320,7 +6320,7 @@
+ 					       enum reg_6g_ap_type ap_pwr_type)
+ {
+ 	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+-	QDF_STATUS status;
++	QDF_STATUS status = QDF_STATUS_SUCCESS;
+ 
+ 	pdev_priv_obj = reg_get_pdev_obj(pdev);
+ 	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
+@@ -6328,21 +6328,27 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
+ 	if (pdev_priv_obj->reg_cur_6g_ap_pwr_type == ap_pwr_type)
+-		return QDF_STATUS_SUCCESS;
++		goto unlock;
+ 
+-	if (!reg_get_num_rules_of_ap_pwr_type(pdev, ap_pwr_type))
+-		return QDF_STATUS_E_FAILURE;
++	if (!reg_get_num_rules_of_ap_pwr_type(pdev, ap_pwr_type)) {
++		status = QDF_STATUS_E_FAILURE;
++		goto unlock;
++	}
+ 
+ 	status = reg_set_cur_6g_ap_pwr_type(pdev, ap_pwr_type);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		reg_debug("failed to set AP power type to %d", ap_pwr_type);
+-		return status;
++		goto unlock;
+ 	}
+ 
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+ 
+-	return QDF_STATUS_SUCCESS;
++unlock:
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
++
++	return status;
+ }
+ #endif
+ 
+--- a/umac/regulatory/core/src/reg_utils.c
++++ b/umac/regulatory/core/src/reg_utils.c
+@@ -646,7 +646,6 @@
+ 	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
+ 	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+ 	struct wlan_objmgr_psoc *psoc;
+-	uint32_t old_band;
+ 	QDF_STATUS status;
+ 
+ 	pdev_priv_obj = reg_get_pdev_obj(pdev);
+@@ -656,11 +655,6 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
+-	if (pdev_priv_obj->band_capability == band_bitmap) {
+-		reg_info("same band %d", band_bitmap);
+-		return QDF_STATUS_SUCCESS;
+-	}
+-
+ 	psoc = wlan_pdev_get_psoc(pdev);
+ 	if (!psoc) {
+ 		reg_err("psoc is NULL");
+@@ -673,18 +667,24 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
++	if (pdev_priv_obj->band_capability == band_bitmap) {
++		reg_info("same band %d", band_bitmap);
++		status = reg_send_pending_chan_list(psoc, pdev);
++		goto unlock;
++	}
++
+ 	reg_info("set band bitmap: %d", band_bitmap);
+-	old_band = pdev_priv_obj->band_capability;
+-	pdev_priv_obj->band_capability = band_bitmap;
++	/* See reg_set_fcc_constraint() */
++	status = reg_announce_chan_list(psoc, pdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		goto unlock;
+ 
++	pdev_priv_obj->band_capability = band_bitmap;
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+ 
+-	status = reg_send_scheduler_msg_sb(psoc, pdev);
+-	/* Nobody was told, see reg_set_fcc_constraint() */
+-	if (QDF_IS_STATUS_ERROR(status) && pdev_priv_obj->chan_list_recvd) {
+-		pdev_priv_obj->band_capability = old_band;
+-		reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-	}
++unlock:
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ 
+ 	return status;
+ }
+@@ -726,9 +726,11 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
+ 	pdev_priv_obj->disable_cached_channels = false;
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-	status = reg_send_scheduler_msg_sb(psoc, pdev);
++	status = reg_send_changed_chan_list(psoc, pdev, SOUTHBOUND);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ 	return status;
+ }
+ 
+@@ -750,9 +752,11 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
+ 	pdev_priv_obj->disable_cached_channels = true;
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-	status = reg_send_scheduler_msg_sb(psoc, pdev);
++	status = reg_send_changed_chan_list(psoc, pdev, SOUTHBOUND);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ 	return status;
+ }
+ 
+@@ -830,11 +834,6 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
+-	if (pdev_priv_obj->set_fcc_channel == fcc_constraint) {
+-		reg_info("same fcc_constraint %d", fcc_constraint);
+-		return QDF_STATUS_SUCCESS;
+-	}
+-
+ 	psoc = wlan_pdev_get_psoc(pdev);
+ 	if (!psoc) {
+ 		reg_err("psoc is NULL");
+@@ -847,23 +846,29 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
++	if (pdev_priv_obj->set_fcc_channel == fcc_constraint) {
++		reg_info("same fcc_constraint %d", fcc_constraint);
++		status = reg_send_pending_chan_list(psoc, pdev);
++		goto unlock;
++	}
++
+ 	reg_info("set fcc_constraint: %d", fcc_constraint);
+-	pdev_priv_obj->set_fcc_channel = fcc_constraint;
++	/*
++	 * The message comes first: if nobody can be told nothing changes, and no
++	 * consumer ever sees a list which is taken back. As long as the channel
++	 * list of firmware is missing the setting is stored, it is applied when
++	 * the list comes.
++	 */
++	status = reg_announce_chan_list(psoc, pdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		goto unlock;
+ 
++	pdev_priv_obj->set_fcc_channel = fcc_constraint;
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+ 
+-	status = reg_send_scheduler_msg_sb(psoc, pdev);
+-	/*
+-	 * Nobody was told. Take the setting back: the state has to be the one
+-	 * which the consumers have, and the next request for the same setting
+-	 * must not be taken for done. As long as the channel list of firmware
+-	 * is missing there is nobody to tell, the setting stays and is applied
+-	 * when the list comes.
+-	 */
+-	if (QDF_IS_STATUS_ERROR(status) && pdev_priv_obj->chan_list_recvd) {
+-		pdev_priv_obj->set_fcc_channel = !fcc_constraint;
+-		reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-	}
++unlock:
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ 
+ 	return status;
+ }
+@@ -958,6 +963,7 @@
+ 		return;
+ 	}
+ 
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
+ 	pdev_priv_obj->dfs_enabled = psoc_priv_obj->dfs_enabled;
+ 	pdev_priv_obj->indoor_chan_enabled = psoc_priv_obj->indoor_chan_enabled;
+ 	pdev_priv_obj->force_ssc_disable_indoor_channel =
+@@ -968,7 +974,8 @@
+ 
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+ 
+-	reg_send_scheduler_msg_sb(psoc, pdev);
++	reg_send_changed_chan_list(psoc, pdev, SOUTHBOUND);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
+ }
+ 
+ QDF_STATUS reg_set_config_vars(struct wlan_objmgr_psoc *psoc,
+--- a/umac/regulatory/dispatcher/inc/reg_services_public_struct.h
++++ b/umac/regulatory/dispatcher/inc/reg_services_public_struct.h
+@@ -1602,6 +1602,7 @@
+  * @psoc: psoc ptr
+  * @pdev: pdev ptr
+  * @ch_avoid_ind: if avoidance event indicated
++ * @chan_list_ind: if the message tells about a new channel list
+  * @avoid_info: chan avoid info if @ch_avoid_ind is true
+  * @chan_list: room for the channel list which the callbacks get
+  */
+@@ -1609,6 +1610,7 @@
+ 	struct wlan_objmgr_psoc *psoc;
+ 	struct wlan_objmgr_pdev *pdev;
+ 	bool ch_avoid_ind;
++	bool chan_list_ind;
+ 	struct avoid_freq_ind_data avoid_info;
+ 	struct regulatory_channel chan_list[NUM_CHANNELS];
+ };
+--- a/umac/regulatory/dispatcher/inc/wlan_reg_services_api.h
++++ b/umac/regulatory/dispatcher/inc/wlan_reg_services_api.h
+@@ -1743,6 +1743,17 @@
+ 				     struct wlan_objmgr_pdev *pdev);
+ #endif
+ 
++/**
++ * wlan_reg_set_chan_list_pending() - A consumer could not apply the current
++ * channel list or could not bring it to firmware
++ * @pdev: pointer to pdev
++ *
++ * The next request for the setting which is in force sends the list again.
++ *
++ * Return: none
++ */
++void wlan_reg_set_chan_list_pending(struct wlan_objmgr_pdev *pdev);
++
+ #if defined(CONFIG_BAND_6GHZ)
+ /**
+  * wlan_reg_get_cur_6g_ap_pwr_type() - Get the current 6G regulatory AP power
+--- a/umac/regulatory/dispatcher/inc/wlan_reg_ucfg_api.h
++++ b/umac/regulatory/dispatcher/inc/wlan_reg_ucfg_api.h
+@@ -45,6 +45,15 @@
+ 			     uint32_t band_bitmap);
+ 
+ /**
++ * ucfg_reg_send_pending_chan_list() - Send the channel list to its consumers
++ * again if one of them does not have it
++ * @pdev: The physical pdev
++ *
++ * Return: QDF_STATUS_SUCCESS if they have it or get it now
++ */
++QDF_STATUS ucfg_reg_send_pending_chan_list(struct wlan_objmgr_pdev *pdev);
++
++/**
+  * ucfg_reg_get_band() - Gets the band information for the PDEV
+  * @pdev: The physical pdev to get the band for
+  * @band_bitmap: The band parameter of the physical device
+--- a/umac/regulatory/dispatcher/src/wlan_reg_services_api.c
++++ b/umac/regulatory/dispatcher/src/wlan_reg_services_api.c
+@@ -1536,12 +1536,18 @@
+ 
+ qdf_export_symbol(wlan_reg_is_chwidth_supported);
+ 
++void wlan_reg_set_chan_list_pending(struct wlan_objmgr_pdev *pdev)
++{
++	reg_set_chan_list_pending(pdev);
++}
++
+ #ifdef CONFIG_REG_CLIENT
+ QDF_STATUS
+ wlan_reg_recompute_current_chan_list(struct wlan_objmgr_psoc *psoc,
+ 				     struct wlan_objmgr_pdev *pdev)
+ {
+ 	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++	QDF_STATUS status;
+ 
+ 	pdev_priv_obj = reg_get_pdev_obj(pdev);
+ 	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
+@@ -1550,8 +1556,12 @@
+ 	}
+ 
+ 	reg_err("Recomputing the current channel list");
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
+ 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
+-	return reg_send_scheduler_msg_nb(psoc, pdev);
++	status = reg_send_changed_chan_list(psoc, pdev, NORTHBOUND);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
++
++	return status;
+ }
+ 
+ QDF_STATUS
+--- a/umac/regulatory/dispatcher/src/wlan_reg_ucfg_api.c
++++ b/umac/regulatory/dispatcher/src/wlan_reg_ucfg_api.c
+@@ -124,6 +124,24 @@
+ 	return reg_set_band(pdev, band_bitmap);
+ }
+ 
++QDF_STATUS ucfg_reg_send_pending_chan_list(struct wlan_objmgr_pdev *pdev)
++{
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++	QDF_STATUS status;
++
++	pdev_priv_obj = reg_get_pdev_obj(pdev);
++	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
++		reg_err("pdev reg component is NULL");
++		return QDF_STATUS_E_INVAL;
++	}
++
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
++	status = reg_send_pending_chan_list(wlan_pdev_get_psoc(pdev), pdev);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
++
++	return status;
++}
++
+ QDF_STATUS ucfg_reg_get_band(struct wlan_objmgr_pdev *pdev,
+ 			     uint32_t *band_bitmap)
+ {

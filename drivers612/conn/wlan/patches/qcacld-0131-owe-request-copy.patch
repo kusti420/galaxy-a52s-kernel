@@ -1,0 +1,90 @@
+Row CHECKS-3: Internal checks were missing in the Wi-Fi driver, third set
+
+--- a/core/sap/src/sap_fsm.c
++++ b/core/sap/src/sap_fsm.c
+@@ -2017,6 +2017,9 @@ QDF_STATUS sap_signal_hdd_event(struct s
+ 					 csr_roaminfo->owe_pending_assoc_ind)) {
+ 				sap_err("Failed to fill OWE IE");
+ 				qdf_mem_free(csr_roaminfo->
++					     owe_pending_assoc_ind->
++					     assocReqPtr);
++				qdf_mem_free(csr_roaminfo->
+ 					     owe_pending_assoc_ind);
+ 				csr_roaminfo->owe_pending_assoc_ind = NULL;
+ 				qdf_mem_free(sap_ap_event);
+@@ -2026,6 +2029,9 @@ QDF_STATUS sap_signal_hdd_event(struct s
+ 					 csr_roaminfo->owe_pending_assoc_ind)) {
+ 				sap_err("Failed to save assoc ind");
+ 				qdf_mem_free(csr_roaminfo->
++					     owe_pending_assoc_ind->
++					     assocReqPtr);
++				qdf_mem_free(csr_roaminfo->
+ 					     owe_pending_assoc_ind);
+ 				csr_roaminfo->owe_pending_assoc_ind = NULL;
+ 				qdf_mem_free(sap_ap_event);
+--- a/core/sap/src/sap_module.c
++++ b/core/sap/src/sap_module.c
+@@ -279,6 +279,7 @@ static void wlansap_owe_cleanup(struct s
+ 			assoc_ind->owe_ie_len = 0;
+ 			assoc_ind->owe_status = STATUS_UNSPECIFIED_FAILURE;
+ 			status = sme_update_owe_info(mac, assoc_ind);
++			qdf_mem_free(assoc_ind->assocReqPtr);
+ 			qdf_mem_free(assoc_ind);
+ 		} else {
+ 			sap_err("Failed to remove assoc ind");
+@@ -2890,6 +2891,7 @@ QDF_STATUS wlansap_update_owe_info(struc
+ 		assoc_ind->owe_ie_len = ie_len;
+ 		assoc_ind->owe_status = owe_status;
+ 		status = sme_update_owe_info(mac, assoc_ind);
++		qdf_mem_free(assoc_ind->assocReqPtr);
+ 		qdf_mem_free(assoc_ind);
+ 	}
+ 
+--- a/core/sme/src/csr/csr_api_roam.c
++++ b/core/sme/src/csr/csr_api_roam.c
+@@ -4346,13 +4346,42 @@ csr_roam_chk_lnk_assoc_ind(struct mac_co
+ 		if (csr_akm_type == eCSR_AUTH_TYPE_OWE) {
+ 			roam_info->owe_pending_assoc_ind = qdf_mem_malloc(
+ 							    sizeof(*pAssocInd));
+-			if (roam_info->owe_pending_assoc_ind)
+-				qdf_mem_copy(roam_info->owe_pending_assoc_ind,
+-					     pAssocInd, sizeof(*pAssocInd));
++			if (roam_info->owe_pending_assoc_ind) {
++				struct assoc_ind *owe_ind =
++					roam_info->owe_pending_assoc_ind;
++
++				qdf_mem_copy(owe_ind, pAssocInd,
++					     sizeof(*pAssocInd));
++				/*
++				 * The request belongs to PE and is released
++				 * with the association response, the pending
++				 * indication lives longer.
++				 */
++				owe_ind->assocReqPtr = NULL;
++				owe_ind->assocReqLength = 0;
++				if (pAssocInd->assocReqPtr &&
++				    pAssocInd->assocReqLength)
++					owe_ind->assocReqPtr = qdf_mem_malloc(
++						pAssocInd->assocReqLength);
++				if (owe_ind->assocReqPtr) {
++					qdf_mem_copy(owe_ind->assocReqPtr,
++						     pAssocInd->assocReqPtr,
++						     pAssocInd->assocReqLength);
++					owe_ind->assocReqLength =
++						pAssocInd->assocReqLength;
++				}
++			}
+ 		}
+ 		status = csr_roam_call_callback(mac_ctx, sessionId,
+ 					roam_info, 0, eCSR_ROAM_INFRA_IND,
+ 					eCSR_ROAM_RESULT_INFRA_ASSOCIATION_IND);
++		/* Still here: SAP did not take it over, e.g. a refused station */
++		if (roam_info->owe_pending_assoc_ind) {
++			qdf_mem_free(roam_info->owe_pending_assoc_ind->
++				     assocReqPtr);
++			qdf_mem_free(roam_info->owe_pending_assoc_ind);
++			roam_info->owe_pending_assoc_ind = NULL;
++		}
+ 		if (!QDF_IS_STATUS_SUCCESS(status)) {
+ 			/* Refused due to Mac filtering */
+ 			roam_info->status_code = eSIR_SME_ASSOC_REFUSED;

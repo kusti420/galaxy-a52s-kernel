@@ -1,0 +1,100 @@
+Row CHECKS-1: Internal checks were missing in the Wi-Fi driver, first set
+
+wlan: check TX/RX descriptor cookie indices from the firmware
+
+A bad index in a completion indexed outside the descriptor pools or hit a forced crash; drop it instead.
+
+Origin: git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qca-wifi-host-cmn commit a8598cbbe82df37d332be28559f7c19f6ab26070
+
+--- a/dp/wifi3.0/dp_rx.h
++++ b/dp/wifi3.0/dp_rx.h
+@@ -463,6 +463,13 @@ struct dp_rx_desc *dp_get_rx_desc_from_cookie(struct dp_soc *soc,
+ 		return NULL;
+ 
+ 	rx_desc_pool = &pool[pool_id];
++
++	if (qdf_unlikely(!rx_desc_pool->desc_pages.cacheable_pages ||
++			 page_id >= rx_desc_pool->desc_pages.num_pages ||
++			 offset >= rx_desc_pool->desc_pages
++				   .num_element_per_page))
++		return NULL;
++
+ 	rx_desc_elem = (union dp_rx_desc_list_elem_t *)
+ 		(rx_desc_pool->desc_pages.cacheable_pages[page_id] +
+ 		rx_desc_pool->elem_size * offset);
+@@ -485,6 +492,13 @@ struct dp_rx_desc *dp_get_rx_mon_status_desc_from_cookie(struct dp_soc *soc,
+ 		return NULL;
+ 
+ 	rx_desc_pool = &pool[pool_id];
++
++	if (qdf_unlikely(!rx_desc_pool->desc_pages.cacheable_pages ||
++			 page_id >= rx_desc_pool->desc_pages.num_pages ||
++			 offset >= rx_desc_pool->desc_pages
++				   .num_element_per_page))
++		return NULL;
++
+ 	rx_desc_elem = (union dp_rx_desc_list_elem_t *)
+ 		(rx_desc_pool->desc_pages.cacheable_pages[page_id] +
+ 		rx_desc_pool->elem_size * offset);
+--- a/dp/wifi3.0/dp_tx.c
++++ b/dp/wifi3.0/dp_tx.c
+@@ -4757,8 +4757,7 @@ more_data:
+ 							       tx_comp_hal_desc,
+ 							       &tx_desc, &params);
+ 		if (!tx_desc) {
+-			dp_err("unable to retrieve tx_desc!");
+-			QDF_BUG(0);
++			dp_err_rl("invalid tx comp cookie, dropping entry");
+ 			continue;
+ 		}
+ 		/*
+--- a/dp/wifi3.0/li/dp_li_tx.c
++++ b/dp/wifi3.0/li/dp_li_tx.c
+@@ -40,17 +40,32 @@ void dp_tx_comp_get_params_from_hal_desc_li(struct dp_soc *soc,
+ {
+ 	uint8_t pool_id;
+ 	uint32_t tx_desc_id;
++	uint16_t page_id, offset;
++	struct dp_tx_desc_pool_s *pool;
+ 
++	*r_tx_desc = NULL;
+ 	tx_desc_id = hal_tx_comp_get_desc_id(tx_comp_hal_desc);
+ 	pool_id = (tx_desc_id & DP_TX_DESC_ID_POOL_MASK) >>
+ 			DP_TX_DESC_ID_POOL_OS;
++	page_id = (tx_desc_id & DP_TX_DESC_ID_PAGE_MASK) >>
++			DP_TX_DESC_ID_PAGE_OS;
++	offset = (tx_desc_id & DP_TX_DESC_ID_OFFSET_MASK) >>
++			DP_TX_DESC_ID_OFFSET_OS;
++
++	pool = &soc->tx_desc[pool_id];
++
++	/* FW-echoed cookie: bounds-check page_id/offset before dereferencing */
++	if (qdf_unlikely(!pool->desc_pages.cacheable_pages ||
++			 page_id >= pool->desc_pages.num_pages ||
++			 offset >= pool->desc_pages.num_element_per_page)) {
++		dp_tx_comp_alert(
++			"Invalid tx comp cookie 0x%x: pool %u page %u off %u",
++			tx_desc_id, pool_id, page_id, offset);
++		return;
++	}
+ 
+ 	/* Find Tx descriptor */
+-	*r_tx_desc = dp_tx_desc_find(soc, pool_id,
+-				     (tx_desc_id & DP_TX_DESC_ID_PAGE_MASK) >>
+-							DP_TX_DESC_ID_PAGE_OS,
+-				     (tx_desc_id & DP_TX_DESC_ID_OFFSET_MASK) >>
+-						DP_TX_DESC_ID_OFFSET_OS);
++	*r_tx_desc = dp_tx_desc_find(soc, pool_id, page_id, offset);
+ 	/* No such descriptor, or its pool was freed */
+ 	if (qdf_unlikely(!*r_tx_desc))
+ 		return;
+@@ -60,7 +75,8 @@ void dp_tx_comp_get_params_from_hal_desc_li(struct dp_soc *soc,
+ 		dp_tx_comp_alert("Tx Comp pool id %d not matched %d",
+ 				 pool_id, (*r_tx_desc)->pool_id);
+ 
+-		qdf_assert_always(0);
++		*r_tx_desc = NULL;
++		return;
+ 	}
+ 
+ 	params->hal_desc = tx_comp_hal_desc;

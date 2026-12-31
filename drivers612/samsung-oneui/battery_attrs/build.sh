@@ -2,7 +2,7 @@
 # Build the COPY of drivers612/power in ./tree (same make line as drivers612/power/build.sh, M= the copy),
 # then strip the replaced module(s) like drivers612/samsung-oneui/build.sh into ./out.
 set -e
-P=$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)
+P=$HOME/git/a52sxq-mainline
 W=$(cd "$(dirname "$0")" && pwd)
 CL=${ANDROID_TREE:-$HOME/android}/prebuilts/clang/host/linux-x86/clang-r547379/bin
 KBUILD_BUILD_USER=android-build KBUILD_BUILD_HOST=localhost make -s -C $P/bsp612/kernel ARCH=arm64 \

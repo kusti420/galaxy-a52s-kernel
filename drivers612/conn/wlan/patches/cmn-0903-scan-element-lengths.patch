@@ -1,0 +1,27 @@
+a52sxq: qca-wifi-host-cmn: check element lengths in scoring and WAPI parsing
+
+--- a/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
++++ b/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
+@@ -3319,7 +3319,8 @@
+ 	/* unicast ciphers */
+ 	n = LE_READ_2(frm);
+ 	frm += 2, len -= 2;
+-	if (len < n*4+2)
++	/* the 4 byte multicast suite follows the unicast list */
++	if (len < n*4+4)
+ 		return QDF_STATUS_E_INVAL;
+ 
+ 	for (; n > 0; n--) {
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_bss_scoring.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_bss_scoring.c
+@@ -1405,7 +1405,9 @@
+ 		etp_param.airtime_fraction = entry->air_time_fraction;
+ 		esp_ie = (struct wlan_esp_ie *)
+ 			util_scan_entry_esp_info(entry);
+-		if (esp_ie) {
++		/* the AC_BE record must lie inside the element */
++		if (esp_ie && esp_ie->esp_len + sizeof(struct ie_header) >=
++		    offsetof(struct wlan_esp_ie, esp_info_AC_VI)) {
+ 			esp = &esp_ie->esp_info_AC_BE;
+ 			etp_param.ba_window_size =
+ 				cm_etp_get_ba_win_size_from_esp(esp->ba_window_size);

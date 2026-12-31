@@ -1,0 +1,21 @@
+Row UP2-V1: Connecting took long after the router had already refused
+
+--- a/core/mac/src/pe/lim/lim_process_deauth_frame.c
++++ b/core/mac/src/pe/lim/lim_process_deauth_frame.c
+@@ -85,7 +85,15 @@
+ 	if (LIM_IS_STA_ROLE(pe_session) &&
+ 	    !(lim_is_sb_disconnect_allowed(pe_session) ||
+ 	      (pe_session->limMlmState == eLIM_MLM_WT_SAE_AUTH_STATE &&
+-	       pe_session->limSmeState == eLIM_SME_WT_AUTH_STATE))) {
++	       pe_session->limSmeState == eLIM_SME_WT_AUTH_STATE) ||
++	      /*
++	       * A deauth ends the join attempt also while the (re)assoc
++	       * response is awaited: lim_perform_deauth() has a handler for
++	       * each of these states, the AP will not answer any more.
++	       */
++	      pe_session->limMlmState == eLIM_MLM_WT_ASSOC_RSP_STATE ||
++	      pe_session->limMlmState == eLIM_MLM_WT_REASSOC_RSP_STATE ||
++	      pe_session->limMlmState == eLIM_MLM_WT_FT_REASSOC_RSP_STATE)) {
+ 		/*Every 15th deauth frame will be logged in kmsg */
+ 		if (!(mac->lim.deauthMsgCnt & 0xF)) {
+ 			pe_debug("received Deauth frame in DEAUTH_WT_STATE"

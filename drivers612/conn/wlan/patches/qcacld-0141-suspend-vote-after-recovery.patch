@@ -1,0 +1,95 @@
+--- a/core/hdd/inc/wlan_hdd_main.h
++++ b/core/hdd/inc/wlan_hdd_main.h
+@@ -2111,6 +2111,9 @@
+ 	/* Flag keeps track of wiphy suspend/resume */
+ 	bool is_wiphy_suspended;
+ 
++	/* runtime PM vote of the system suspend, returned on resume */
++	bool suspend_rtpm_vote;
++
+ #ifdef WLAN_FEATURE_DP_BUS_BANDWIDTH
+ 	struct qdf_periodic_work bus_bw_work;
+ 	int cur_vote_level;
+--- a/core/hdd/src/wlan_hdd_power.c
++++ b/core/hdd/src/wlan_hdd_power.c
+@@ -1906,6 +1906,26 @@
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
++/**
++ * hdd_return_suspend_vote() - Return the runtime PM vote of a system suspend
++ * @hdd_ctx: HDD context
++ *
++ * The vote is on the device and outlives the HIF context of a recovery. It
++ * stays marked while there is no HIF context to return it through.
++ *
++ * Return: void
++ */
++static void hdd_return_suspend_vote(struct hdd_context *hdd_ctx)
++{
++	void *hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
++
++	if (!hif_ctx || !hdd_ctx->suspend_rtpm_vote)
++		return;
++
++	hdd_ctx->suspend_rtpm_vote = false;
++	hif_pm_runtime_put(hif_ctx, RTPM_ID_SUSPEND_RESUME);
++}
++
+ #ifdef FEATURE_WLAN_DIAG_SUPPORT
+ /**
+  * hdd_wlan_ssr_reinit_event()- send ssr reinit state
+@@ -2124,6 +2144,9 @@
+ 	if (hdd_ctx->hdd_wlan_suspended)
+ 		hdd_ctx->hdd_wlan_suspended = false;
+ 
++	/* a resume during the recovery could not return it */
++	hdd_return_suspend_vote(hdd_ctx);
++
+ 	return QDF_STATUS_SUCCESS;
+ 
+ err_re_init:
+@@ -2401,19 +2424,16 @@
+ 
+ static int _wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
+ {
+-	void *hif_ctx;
+ 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+ 	int errno;
+ 
+-	hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
+-	if (hif_ctx)
+-		hif_pm_runtime_put(hif_ctx, RTPM_ID_SUSPEND_RESUME);
+-
+ 	if (!hdd_ctx) {
+ 		hdd_err_rl("hdd context is null");
+ 		return -ENODEV;
+ 	}
+ 
++	hdd_return_suspend_vote(hdd_ctx);
++
+ 	/* If Wifi is off, return success for system resume */
+ 	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED) {
+ 		hdd_debug("Driver Modules not Enabled ");
+@@ -2776,13 +2796,17 @@
+ 	if (!hif_ctx)
+ 		return -EINVAL;
+ 
+-	errno = hif_pm_runtime_get_sync(hif_ctx, RTPM_ID_SUSPEND_RESUME);
+-	if (errno)
+-		return errno;
++	if (!hdd_ctx->suspend_rtpm_vote) {
++		errno = hif_pm_runtime_get_sync(hif_ctx,
++						RTPM_ID_SUSPEND_RESUME);
++		if (errno)
++			return errno;
++		hdd_ctx->suspend_rtpm_vote = true;
++	}
+ 
+ 	errno = __wlan_hdd_cfg80211_suspend_wlan(wiphy, wow);
+ 	if (errno) {
+-		hif_pm_runtime_put(hif_ctx, RTPM_ID_SUSPEND_RESUME);
++		hdd_return_suspend_vote(hdd_ctx);
+ 		return errno;
+ 	}
+ 

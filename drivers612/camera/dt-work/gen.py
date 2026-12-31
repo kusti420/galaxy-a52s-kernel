@@ -5,7 +5,7 @@ Run from the project root:  python3 drivers612/camera/dt-work/gen.py
 Reads only; writes drivers612/camera/a52sxq-camera.dtsi and dt-work/gen-report.txt."""
 import re, os, sys, collections
 
-ROOT = './'
+ROOT = '$HOME/git/a52sxq-mainline'
 PHONE = ROOT + '/downstream-dt/a52sxq-r02.dts'
 BASE = ROOT + '/drivers612/camera/dt-work/yupik-base612.dts'
 K54 = os.path.expanduser(os.path.expandvars('$ANDROID_TREE/kernel/samsung/sm7325/include/dt-bindings'))

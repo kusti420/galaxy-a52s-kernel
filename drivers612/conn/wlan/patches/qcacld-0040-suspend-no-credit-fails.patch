@@ -1,0 +1,22 @@
+Row SLEEP-DEAD: The phone could fall asleep with dead Wi-Fi
+
+pmo: fail the suspend when the firmware returns no credit
+
+Without a credit the host cannot send the wakeup command, so the driver already starts a firmware
+recovery here. It still reported success (5.4 too), and the phone went to sleep with dead Wi-Fi and
+the recovery pending. Undo it like the missing acknowledge above: the suspend is refused once, the
+recovery runs and the next suspend works.
+
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -940,6 +940,10 @@
+ 			 "cannot resume back", host_credits, wmi_pending_cmds);
+ 		htc_dump_counter_info(pmo_core_psoc_get_htc_handle(psoc));
+ 		qdf_trigger_self_recovery(psoc, QDF_SUSPEND_NO_CREDIT);
++		pmo_tgt_update_target_suspend_flag(psoc, false);
++		pmo_tgt_update_target_suspend_acked_flag(psoc, false);
++		status = QDF_STATUS_E_FAILURE;
++		goto out;
+ 	}
+ 	pmo_debug("WOW enabled successfully in fw: credits:%d pending_cmds: %d",
+ 		host_credits, wmi_pending_cmds);

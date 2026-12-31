@@ -1,0 +1,63 @@
+Row UP2-V8: With many known access points the login to a new one was slower
+
+--- a/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
++++ b/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
+@@ -348,6 +348,42 @@
+ QDF_STATUS wlan_crypto_del_pmksa(struct wlan_crypto_params *crypto_params,
+ 				 struct wlan_crypto_pmksa *pmksa);
+ 
++/**
++ * wlan_crypto_pmksa_evict_slot() - Pick the entry that makes room in a full
++ * PMKSA cache
++ * @crypto_params: crypto params with the full PMKSA table
++ *
++ * An expired entry goes first, then the oldest entry without a lifetime (added
++ * by a roam), then the oldest of the others.
++ *
++ * Return: slot index
++ */
++static uint8_t
++wlan_crypto_pmksa_evict_slot(struct wlan_crypto_params *crypto_params)
++{
++	qdf_time_t now = qdf_get_system_timestamp();
++	struct wlan_crypto_pmksa *entry, *victim;
++	uint8_t i, slot = 0;
++
++	for (i = 0; i < WLAN_CRYPTO_MAX_PMKID; i++) {
++		entry = crypto_params->pmksa[i];
++		if (entry->pmk_lifetime && entry->pmk_entry_ts &&
++		    now - entry->pmk_entry_ts >=
++		    (qdf_time_t)entry->pmk_lifetime * 1000)
++			return i;
++
++		victim = crypto_params->pmksa[slot];
++		if (!entry->pmk_lifetime != !victim->pmk_lifetime) {
++			if (!entry->pmk_lifetime)
++				slot = i;
++		} else if (entry->pmk_entry_ts < victim->pmk_entry_ts) {
++			slot = i;
++		}
++	}
++
++	return slot;
++}
++
+ static
+ QDF_STATUS wlan_crypto_set_pmksa(struct wlan_crypto_params *crypto_params,
+ 				 struct wlan_crypto_pmksa *pmksa)
+@@ -368,8 +404,13 @@
+ 	}
+ 
+ 	if (i == WLAN_CRYPTO_MAX_PMKID && !slot_found) {
+-		crypto_err("no entry available for pmksa");
+-		return QDF_STATUS_E_INVAL;
++		first_available_slot =
++			wlan_crypto_pmksa_evict_slot(crypto_params);
++		crypto_debug("PMKSA: cache full, drop the entry at index=%d",
++			     first_available_slot);
++		qdf_mem_zero(crypto_params->pmksa[first_available_slot],
++			     sizeof(struct wlan_crypto_pmksa));
++		qdf_mem_free(crypto_params->pmksa[first_available_slot]);
+ 	}
+ 	crypto_params->pmksa[first_available_slot] = pmksa;
+ 	crypto_debug("PMKSA: Added the PMKSA entry at index=%d",

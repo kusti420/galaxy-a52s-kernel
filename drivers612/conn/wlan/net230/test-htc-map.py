@@ -33,6 +33,7 @@ static int locked;
  for(int i=0;i<(q)->n && (assert(locked), ((pkt)=(q)->p[i]));i++)
 #define HTC_PACKET_QUEUE_ITERATE_END
 #define QDF_STATUS_E_FAILURE 1
+#define htc_answer_came(ep,n) assert(locked)   /* cmn-0181 */
 """ + restore + r"""
 int main(void) {
  int fails=0,total=0;

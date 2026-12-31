@@ -1,0 +1,54 @@
+Row U2: Waking the Wi-Fi chip could be given up too early
+
+--- a/hif/src/ipcie/if_ipci.c
++++ b/hif/src/ipcie/if_ipci.c
+@@ -1057,7 +1057,7 @@
+ 		if (qdf_in_interrupt())
+ 			qdf_mdelay(FORCE_WAKE_DELAY_MS);
+ 		else
+-			qdf_sleep(FORCE_WAKE_DELAY_MS);
++			qdf_sleep_uninterruptible(FORCE_WAKE_DELAY_MS);
+ 
+ 		timeout += FORCE_WAKE_DELAY_MS;
+ 	}
+--- a/qdf/inc/qdf_threads.h
++++ b/qdf/inc/qdf_threads.h
+@@ -39,6 +39,17 @@
+ 
+ void qdf_sleep(uint32_t ms_interval);
+ 
++/**
++ *  qdf_sleep_uninterruptible() - sleep for the whole interval
++ *  @ms_interval : Number of milliseconds to suspend the current thread.
++ *
++ *  Unlike qdf_sleep() a pending signal does not end it, so that a caller may
++ *  count the interval as time which has passed.
++ *
++ *  Return: none
++ */
++void qdf_sleep_uninterruptible(uint32_t ms_interval);
++
+ void qdf_sleep_us(uint32_t us_interval);
+ 
+ void qdf_busy_wait(uint32_t us_interval);
+--- a/qdf/linux/src/qdf_threads.c
++++ b/qdf/linux/src/qdf_threads.c
+@@ -66,6 +66,18 @@
+ }
+ qdf_export_symbol(qdf_sleep);
+ 
++void qdf_sleep_uninterruptible(uint32_t ms_interval)
++{
++	if (in_interrupt()) {
++		QDF_TRACE(QDF_MODULE_ID_QDF, QDF_TRACE_LEVEL_ERROR,
++			  "%s cannot be called from interrupt context!!!",
++			  __func__);
++		return;
++	}
++	msleep(ms_interval);
++}
++qdf_export_symbol(qdf_sleep_uninterruptible);
++
+ /**
+  *  qdf_sleep_us() - sleep
+  *  @us_interval : Number of microseconds to suspend the current thread.

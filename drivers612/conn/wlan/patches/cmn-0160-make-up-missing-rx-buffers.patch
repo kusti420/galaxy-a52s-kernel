@@ -1,0 +1,111 @@
+wlan: dp: make up RX buffers which could not be allocated
+
+A poll asks the refill only for the buffers it took from the ring. If an
+allocation fails the rest of that request is dropped and nobody asks for it
+again; the low threshold interrupt belongs to no group with MSI. Every short
+memory shortage left the ring smaller for good, down to no reception at all.
+Keep the missing number with the ring and add up to 64 of it to the next
+refills. The start of the driver does the same with a partly filled ring and
+gives its unused descriptors back. 5.4 has the same fault.
+
+A ring which is completely empty gets no poll and is not repaired by this.
+
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -2165,6 +2165,7 @@
+ 	if (srng->cached)
+ 		ring_params.flags |= HAL_SRNG_CACHED_DESC;
+ 
++	srng->refill_debt = 0;
+ 	srng->hal_srng = hal_srng_setup(hal_soc, ring_type, ring_num,
+ 					mac_id, &ring_params);
+ 
+--- a/dp/wifi3.0/dp_rx.c
++++ b/dp/wifi3.0/dp_rx.c
+@@ -297,6 +297,8 @@
+ 	struct dp_pdev *dp_pdev = dp_get_pdev_for_lmac_id(dp_soc, mac_id);
+ 	uint32_t num_entries_avail;
+ 	uint32_t count;
++	uint32_t num_append;
++	uint32_t made_up = 0;
+ 	int sync_hw_ptr = 1;
+ 	struct dp_rx_nbuf_frag_info nbuf_frag_info = {0};
+ 	void *rxdma_ring_entry;
+@@ -339,14 +341,26 @@
+ 	} else if (num_entries_avail < num_req_buffers) {
+ 		num_desc_to_free = num_req_buffers - num_entries_avail;
+ 		num_req_buffers = num_entries_avail;
+-	} else if ((*desc_list) &&
+-		   dp_rxdma_srng->num_entries - num_entries_avail <
+-		   CRITICAL_BUFFER_THRESHOLD) {
+-		/* Append some free descriptors to tail */
++	} else if ((*desc_list) && num_entries_avail > num_req_buffers &&
++		   (dp_rxdma_srng->num_entries - num_entries_avail <
++		    CRITICAL_BUFFER_THRESHOLD ||
++		    dp_rxdma_srng->refill_debt)) {
++		/*
++		 * Append some free descriptors. The callers ask only for what
++		 * they took from the ring, so buffers which could not be
++		 * allocated earlier have to be made up here.
++		 */
++		num_append = CRITICAL_BUFFER_THRESHOLD;
++		if (dp_rxdma_srng->num_entries - num_entries_avail >=
++		    CRITICAL_BUFFER_THRESHOLD)
++			num_append = qdf_min(num_append,
++					     dp_rxdma_srng->refill_debt);
++		num_append = qdf_min(num_append,
++				     num_entries_avail - num_req_buffers);
+ 		num_alloc_desc =
+ 			dp_rx_get_free_desc_list(dp_soc, mac_id,
+ 						 rx_desc_pool,
+-						 CRITICAL_BUFFER_THRESHOLD,
++						 num_append,
+ 						 &desc_list_append,
+ 						 &tail_append);
+ 
+@@ -355,6 +369,7 @@
+ 			*desc_list = desc_list_append;
+ 			tail_append->next = temp_list;
+ 			num_req_buffers += num_alloc_desc;
++			made_up = num_alloc_desc;
+ 
+ 			DP_STATS_DEC(dp_pdev,
+ 				     replenish.free_list,
+@@ -453,6 +468,13 @@
+ 	dp_rx_refill_ring_record_entry(dp_soc, dp_pdev->lmac_id, rxdma_srng,
+ 				       num_req_buffers, count);
+ 
++	/* Remember what is still missing, never more than the free entries */
++	dp_rxdma_srng->refill_debt += num_req_buffers - count -
++				      qdf_min(made_up,
++					      dp_rxdma_srng->refill_debt);
++	dp_rxdma_srng->refill_debt = qdf_min(dp_rxdma_srng->refill_debt,
++					     num_entries_avail - count);
++
+ 	hal_srng_access_end(dp_soc->hal_soc, rxdma_srng);
+ 
+ 	dp_rx_schedule_refill_thread(dp_soc);
+@@ -2382,6 +2404,12 @@
+ 	dp_info("filled %u RX buffers for driver attach", nr_nbuf_total);
+ 	qdf_mem_free(nf_info);
+ 
++	/* No interrupt runs yet. The first polls make up what is missing. */
++	dp_rxdma_srng->refill_debt = num_req_buffers - nr_nbuf_total;
++	if (desc_list)
++		dp_rx_add_desc_list_to_free_list(dp_soc, &desc_list, &tail,
++						 mac_id, rx_desc_pool);
++
+ 	if (!nr_nbuf_total) {
+ 		dp_err("No nbuf's allocated");
+ 		QDF_BUG(0);
+--- a/dp/wifi3.0/dp_types.h
++++ b/dp/wifi3.0/dp_types.h
+@@ -733,6 +733,8 @@
+ 	uint8_t cached;
+ 	int irq;
+ 	uint32_t num_entries;
++	/* RX buffers this ring still lacks after failed allocations, ring lock */
++	uint32_t refill_debt;
+ #ifdef DP_MEM_PRE_ALLOC
+ 	uint8_t is_mem_prealloc;
+ #endif

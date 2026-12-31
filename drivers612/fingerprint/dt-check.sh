@@ -8,7 +8,7 @@
 #      TLMM 56..59 in qcom,gpios-reserved.
 # Output in dt-work/ (overlay .dtbo, merged .dtb). Read-only on everything outside this directory.
 set -e
-P=$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)
+P=$HOME/git/a52sxq-mainline
 H=$P/drivers612/fingerprint
 W=$H/dt-work
 BASE=${BASE:-$P/out-ack/kx/android-r02.dtb}

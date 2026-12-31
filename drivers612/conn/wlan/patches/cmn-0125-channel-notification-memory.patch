@@ -1,0 +1,83 @@
+qcacmn: a posted channel list notification cannot get lost
+
+The callbacks got a copy of the channel list which was allocated when the
+message ran. Without memory they were not called and nobody knew. Allocate the
+copy with the message, the caller then gets the error.
+
+--- a/umac/regulatory/dispatcher/inc/reg_services_public_struct.h
++++ b/umac/regulatory/dispatcher/inc/reg_services_public_struct.h
+@@ -1603,12 +1603,14 @@
+  * @pdev: pdev ptr
+  * @ch_avoid_ind: if avoidance event indicated
+  * @avoid_info: chan avoid info if @ch_avoid_ind is true
++ * @chan_list: room for the channel list which the callbacks get
+  */
+ struct reg_sched_payload {
+ 	struct wlan_objmgr_psoc *psoc;
+ 	struct wlan_objmgr_pdev *pdev;
+ 	bool ch_avoid_ind;
+ 	struct avoid_freq_ind_data avoid_info;
++	struct regulatory_channel chan_list[NUM_CHANNELS];
+ };
+ 
+ #define FIVEG_STARTING_FREQ        5000
+--- a/umac/regulatory/core/src/reg_callbacks.c
++++ b/umac/regulatory/core/src/reg_callbacks.c
+@@ -40,16 +40,18 @@
+  * @pdev: Pointer to global pdev structure.
+  * @ch_avoid_ind: if chan avoid indicated
+  * @avoid_info: chan avoid info if @ch_avoid_ind is true
++ * @cur_chan_list: room for NUM_CHANNELS channels. It comes with the message, so
++ * that a notification which was posted cannot be lost
+  */
+ static void reg_call_chan_change_cbks(struct wlan_objmgr_psoc *psoc,
+ 				      struct wlan_objmgr_pdev *pdev,
+ 				      bool ch_avoid_ind,
+-				      struct avoid_freq_ind_data *avoid_info)
++				      struct avoid_freq_ind_data *avoid_info,
++				      struct regulatory_channel *cur_chan_list)
+ {
+ 	struct chan_change_cbk_entry *cbk_list;
+ 	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
+ 	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+-	struct regulatory_channel *cur_chan_list;
+ 	uint32_t ctr;
+ 	struct avoid_freq_ind_data *avoid_freq_ind = NULL;
+ 	reg_chan_change_callback callback;
+@@ -66,10 +68,6 @@
+ 		return;
+ 	}
+ 
+-	cur_chan_list = qdf_mem_malloc(NUM_CHANNELS * sizeof(*cur_chan_list));
+-	if (!cur_chan_list)
+-		return;
+-
+ 	qdf_mem_copy(cur_chan_list,
+ 		     pdev_priv_obj->cur_chan_list,
+ 		     NUM_CHANNELS *
+@@ -90,7 +88,6 @@
+ 			callback(psoc, pdev, cur_chan_list, avoid_freq_ind,
+ 				 cbk_list[ctr].arg);
+ 	}
+-	qdf_mem_free(cur_chan_list);
+ }
+ 
+ #ifdef FEATURE_WLAN_CH_AVOID_EXT
+@@ -182,7 +179,7 @@
+ 	struct wlan_objmgr_pdev *pdev = load->pdev;
+ 
+ 	reg_call_chan_change_cbks(psoc, pdev, load->ch_avoid_ind,
+-				  &load->avoid_info);
++				  &load->avoid_info, load->chan_list);
+ 
+ 	wlan_objmgr_pdev_release_ref(pdev, WLAN_REGULATORY_SB_ID);
+ 	wlan_objmgr_psoc_release_ref(psoc, WLAN_REGULATORY_SB_ID);
+@@ -220,7 +217,7 @@
+ 	struct wlan_objmgr_pdev *pdev = load->pdev;
+ 
+ 	reg_call_chan_change_cbks(psoc, pdev, load->ch_avoid_ind,
+-				  &load->avoid_info);
++				  &load->avoid_info, load->chan_list);
+ 
+ 	wlan_objmgr_pdev_release_ref(pdev, WLAN_REGULATORY_NB_ID);
+ 	wlan_objmgr_psoc_release_ref(psoc, WLAN_REGULATORY_NB_ID);

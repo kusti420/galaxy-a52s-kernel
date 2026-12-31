@@ -1,0 +1,61 @@
+Row SLEEP-LOG: Wi-Fi logging could keep the phone from falling asleep
+
+Reap the FW diag ring until it is empty before bus suspend. One service pass ends after the yield time, and what was
+left was taken for an endless loop, which aborted the suspend. -EBUSY now only when a pass reaps nothing although frames
+are pending, or when more frames than the ring holds were reaped and some are left.
+
+diff --git a/hif/src/ce/ce_tasklet.c b/hif/src/ce/ce_tasklet.c
+index b766932f6..f84232201 100644
+--- a/hif/src/ce/ce_tasklet.c
++++ b/hif/src/ce/ce_tasklet.c
+@@ -675,12 +675,23 @@ static inline bool hif_tasklet_schedule(struct hif_opaque_softc *hif_ctx,
+  * This function needs to be called once after all the irqs are disabled
+  * and tasklets are drained during bus suspend.
+  *
+- * Return: 0 on success, unlikely -EBUSY if reaping goes infinite loop
++ * One service pass ends after ce_service_max_yield_time to be fair to other
++ * softirqs. That says nothing about the ring, and there is no tasklet here
++ * which would run the next pass, so go on until the ring is empty. Everything
++ * that was queued on entry fits in the ring once: if more frames than that
++ * were reaped and there are still some, the target keeps producing them.
++ *
++ * Return: 0 when the ring is empty, -EBUSY if the target keeps filling it or
++ * a pass reaps nothing although frames are pending
+  */
+ static int ce_poll_reap_by_id(struct hif_softc *scn, enum ce_id_type ce_id)
+ {
+ 	struct HIF_CE_state *hif_ce_state = (struct HIF_CE_state *)scn;
+ 	struct CE_state *CE_state = scn->ce_id_to_state[ce_id];
++	unsigned int limit = CE_state->dest_ring ?
++			     CE_state->dest_ring->nentries : 0;
++	unsigned int reaped = 0;
++	int count;
+ 
+ 	if (scn->ce_latency_stats)
+ 		hif_record_tasklet_exec_entry_ts(scn, ce_id);
+@@ -688,14 +699,18 @@ static int ce_poll_reap_by_id(struct hif_softc *scn, enum ce_id_type ce_id)
+ 	hif_record_ce_desc_event(scn, ce_id, HIF_CE_REAP_ENTRY,
+ 				 NULL, NULL, -1, 0);
+ 
+-	ce_per_engine_service(scn, ce_id);
++	do {
++		count = ce_per_engine_service(scn, ce_id);
++		if (!ce_check_rx_pending(CE_state))
++			break;
+ 
+-	/*
+-	 * In an unlikely case, if frames are still pending to reap,
+-	 * could be an infinite loop, so return -EBUSY.
+-	 */
+-	if (ce_check_rx_pending(CE_state))
+-		return -EBUSY;
++		if (count <= 0 || reaped + count > limit) {
++			hif_err("CE %u: frames still pending after %u, last pass %d, ring %u",
++				ce_id, reaped, count, limit);
++			return -EBUSY;
++		}
++		reaped += count;
++	} while (true);
+ 
+ 	hif_record_ce_desc_event(scn, ce_id, HIF_CE_REAP_EXIT,
+ 				 NULL, NULL, -1, 0);

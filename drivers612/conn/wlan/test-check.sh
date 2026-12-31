@@ -26,6 +26,9 @@ for f in "$gki" "$root/bsp612/soc-repo-staging/build/Module.symvers" \
 done
 cp "$gki" "$root/base"
 printf '0x00000000\tneeded\tvmlinux\tEXPORT_SYMBOL\t\n' >>"$gki"
+# check() reads the header Kbuild generated: a release one has none of the debug options.
+mkdir -p "$wk/qcacld-3.0/configs"
+echo '#define CONFIG_QCA_CLD_WLAN 1' >"$wk/qcacld-3.0/configs/kbuild_defines.h"
 expect 1 'missing module'
 clang --target=aarch64-linux-gnu -c -x c -o "$root/example" - <<'C'
 __attribute__((section(".modinfo"))) const char version[] = "vermagic=6.12.81";

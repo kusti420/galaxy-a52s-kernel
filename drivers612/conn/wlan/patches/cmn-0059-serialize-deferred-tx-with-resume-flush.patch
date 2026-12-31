@@ -1,0 +1,182 @@
+Subject: [PATCH] wlan: serialize deferred ring updates with PM resume
+
+A TX or REO producer can sample the old PM state, then publish its
+deferred flush after resume has already scanned the ring. Publish
+the mark under the ring lock and take that lock before consuming it.
+Preserve the unmarked path without a peer pointer read or doorbell
+update.
+
+diff --git a/dp/wifi3.0/dp_main.c b/dp/wifi3.0/dp_main.c
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -12213,27 +12213,30 @@
+ 
+ #if defined(DP_POWER_SAVE) || defined(FEATURE_RUNTIME_PM)
+ /**
+- * dp_flush_ring_hptp() - Update ring shadow
+- *			  register HP/TP address when runtime
+- *                        resume
+- * @opaque_soc: DP soc context
+- *
+- * Return: None
+- */
+-static
+-void dp_flush_ring_hptp(struct dp_soc *soc, hal_ring_handle_t hal_srng)
+-{
+-	if (hal_srng && hal_srng_get_clear_event(hal_srng,
+-						 HAL_SRNG_FLUSH_EVENT)) {
+-		/* Acquire the lock */
+-		hal_srng_access_start(soc->hal_soc, hal_srng);
+-
+-		hal_srng_access_end(soc->hal_soc, hal_srng);
+-
+-		hal_srng_set_flush_last_ts(hal_srng);
+-
+-		dp_debug("flushed");
+-	}
++ * dp_flush_ring_hptp() - publish a deferred ring pointer after resume
++ * @soc: datapath context
++ * @hal_srng: ring to flush
++ */
++static void dp_flush_ring_hptp(struct dp_soc *soc, hal_ring_handle_t hal_srng)
++{
++	if (!hal_srng)
++		return;
++
++	/*
++	 * A producer that sampled the old PM state publishes its flush
++	 * event before dropping this lock. Wait for that publication
++	 * before deciding that there is nothing to flush.
++	 */
++	hal_srng_lock(hal_srng);
++	if (!hal_srng_get_clear_event(hal_srng, HAL_SRNG_FLUSH_EVENT)) {
++		hal_srng_unlock(hal_srng);
++		return;
++	}
++
++	hal_srng_access_start_unlocked(soc->hal_soc, hal_srng);
++	hal_srng_access_end(soc->hal_soc, hal_srng);
++	hal_srng_set_flush_last_ts(hal_srng);
++	dp_debug("flushed");
+ }
+ #endif
+ 
+diff --git a/dp/wifi3.0/dp_tx.c b/dp/wifi3.0/dp_tx.c
+--- a/dp/wifi3.0/dp_tx.c
++++ b/dp/wifi3.0/dp_tx.c
+@@ -1549,9 +1549,9 @@
+ 	switch (ret) {
+ 	case 0:
+ 		if (hif_system_pm_state_check(soc->hif_handle)) {
+-			dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 			hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 			hal_srng_inc_flush_cnt(hal_ring_hdl);
++			dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 		} else {
+ 			dp_tx_ring_access_end(soc, hal_ring_hdl, coalesce);
+ 		}
+@@ -1572,19 +1572,19 @@
+ 		    HIF_PM_LINK_STATE_UP) {
+ 			dp_tx_ring_access_end(soc, hal_ring_hdl, coalesce);
+ 		} else {
+-			dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 			hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 			qdf_atomic_inc(&soc->tx_pending_rtpm);
+ 			hal_srng_inc_flush_cnt(hal_ring_hdl);
++			dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 		}
+ 		dp_runtime_put(soc);
+ 		break;
+ 	default:
+ 		dp_runtime_get(soc);
+-		dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		qdf_atomic_inc(&soc->tx_pending_rtpm);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 		dp_runtime_put(soc);
+ 	}
+ }
+@@ -1597,9 +1597,9 @@
+ 			      int coalesce)
+ {
+ 	if (hif_system_pm_state_check(soc->hif_handle)) {
+-		dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		dp_tx_hal_ring_access_end_reap(soc, hal_ring_hdl);
+ 	} else {
+ 		dp_tx_ring_access_end(soc, hal_ring_hdl, coalesce);
+ 	}
+diff --git a/hal/wifi3.0/be/hal_be_reo.c b/hal/wifi3.0/be/hal_be_reo.c
+--- a/hal/wifi3.0/be/hal_be_reo.c
++++ b/hal/wifi3.0/be/hal_be_reo.c
+@@ -366,9 +366,9 @@
+ 		hif_pm_runtime_put(hal_soc->hif_handle,
+ 				   RTPM_ID_HAL_REO_CMD);
+ 	} else {
+-		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 	}
+ 
+ 	val = reo_desc[CMD_HEADER_DW_OFFSET];
+@@ -510,9 +510,9 @@
+ 		hif_pm_runtime_put(hal_soc->hif_handle,
+ 				   RTPM_ID_HAL_REO_CMD);
+ 	} else {
+-		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 	}
+ 
+ 	val = reo_desc[CMD_HEADER_DW_OFFSET];
+@@ -844,9 +844,9 @@
+ 		hif_pm_runtime_put(hal_soc->hif_handle,
+ 				   RTPM_ID_HAL_REO_CMD);
+ 	} else {
+-		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 	}
+ 
+ 	val = reo_desc[CMD_HEADER_DW_OFFSET];
+diff --git a/hal/wifi3.0/li/hal_li_reo.c b/hal/wifi3.0/li/hal_li_reo.c
+--- a/hal/wifi3.0/li/hal_li_reo.c
++++ b/hal/wifi3.0/li/hal_li_reo.c
+@@ -361,9 +361,9 @@
+ 		hif_pm_runtime_put(hal_soc->hif_handle,
+ 				   RTPM_ID_HAL_REO_CMD);
+ 	} else {
+-		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 	}
+ 
+ 	val = reo_desc[CMD_HEADER_DW_OFFSET];
+@@ -504,9 +504,9 @@
+ 		hif_pm_runtime_put(hal_soc->hif_handle,
+ 				   RTPM_ID_HAL_REO_CMD);
+ 	} else {
+-		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 	}
+ 
+ 	val = reo_desc[CMD_HEADER_DW_OFFSET];
+@@ -834,9 +834,9 @@
+ 		hif_pm_runtime_put(hal_soc->hif_handle,
+ 				   RTPM_ID_HAL_REO_CMD);
+ 	} else {
+-		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 		hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+ 		hal_srng_inc_flush_cnt(hal_ring_hdl);
++		hal_srng_access_end_reap(hal_soc_hdl, hal_ring_hdl);
+ 	}
+ 
+ 	val = reo_desc[CMD_HEADER_DW_OFFSET];

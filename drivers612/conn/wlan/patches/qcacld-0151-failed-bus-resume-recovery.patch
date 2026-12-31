@@ -1,0 +1,22 @@
+qcacld: a failed bus resume starts the recovery
+
+Only a missing answer of the firmware requested the recovery. After any other
+error, a wake-up message which could not be sent for example, the PM core logs
+the error and the chip stays asleep.
+
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -1554,6 +1554,13 @@
+ 	if (status != -ETIMEDOUT)
+ 		QDF_BUG(false);
+ 
++	/*
++	 * The PM core only logs the error, so nobody else would wake the chip.
++	 * After a timeout PMO has requested the recovery already, a second
++	 * request does nothing.
++	 */
++	cds_trigger_recovery(QDF_RESUME_TIMEOUT);
++
+ 	return status;
+ }
+ 

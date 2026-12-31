@@ -1,0 +1,32 @@
+Row STAT-LOCK: Reading Wi-Fi statistics could block Wi-Fi
+
+cp_stats: release the statistics lock when there are no statistics
+
+Three functions returned with the psoc statistics lock held when obj_stats is NULL.
+
+--- a/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_ucfg_api.c
++++ b/components/cp_stats/dispatcher/src/wlan_cp_stats_mc_ucfg_api.c
+@@ -432,6 +432,7 @@
+ 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
+ 
+ 	if (!psoc_mc_stats) {
++		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+ 		cp_stats_err("psoc mc stats is null");
+ 		return QDF_STATUS_E_NULL_VALUE;
+ 	}
+@@ -484,6 +485,7 @@
+ 	wlan_cp_stats_psoc_obj_lock(psoc_cp_stats_priv);
+ 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
+ 	if (!psoc_mc_stats) {
++		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+ 		cp_stats_err("psoc mc stats is null");
+ 		return QDF_STATUS_E_NULL_VALUE;
+ 	}
+@@ -647,6 +649,7 @@
+ 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
+ 
+ 	if (!psoc_mc_stats) {
++		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+ 		cp_stats_err("psoc mc stats is null");
+ 		return QDF_STATUS_E_NULL_VALUE;
+ 	}

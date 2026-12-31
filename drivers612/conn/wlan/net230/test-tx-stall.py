@@ -42,6 +42,16 @@ prefix = r'''
 #define DP_TX_COMP_MAX_LATENCY_MS 60000
 #define DP_TX_MAGIC_PATTERN_INUSE 0xABCD
 #define DP_TX_MAGIC_PATTERN_FREE 0xDEAD
+#define DP_TX_MAGIC_PATTERN_RELEASING 0xBEEF
+#define DP_TX_MAGIC_PATTERN_LOST 0xFACE
+#define DP_TX_DESC_MAX_LOST(n) ((n) / 4)
+#define READ_ONCE(x) (*(volatile __typeof__(x) *)&(x))
+#define qdf_spin_lock_bh(l) assert(!(*(l))++)
+#define qdf_spin_unlock_bh(l) assert(!--(*(l)))
+#define rcu_read_lock() assert(!readers++)
+#define rcu_read_unlock() assert(!--readers)
+#define qdf_trigger_self_recovery(...) (recoveries++)
+#define QDF_TX_DESC_LEAK 0
 #define DP_INVALID_VDEV_ID 0xff
 #define DP_TX_DESC_FLAG_FLUSH 0x2000
 #define DP_MOD_ID_CDP 0
@@ -74,7 +84,7 @@ struct nbuf { uint32_t prio; int qmap; };
 typedef struct nbuf *qdf_nbuf_t;
 struct dp_tx_desc_s { uint32_t magic, id; uint16_t length, flags; uint8_t vdev_id;
     uint64_t timestamp; qdf_nbuf_t nbuf; };
-struct dp_tx_desc_pool_s { uint32_t pool_size;
+struct dp_tx_desc_pool_s { uint32_t pool_size; uint16_t num_lost; int flow_pool_lock;
     struct { void *cacheable_pages; uint16_t num_element_per_page; } desc_pages; };
 struct dp_vdev { uint8_t vdev_id; int refs; };
 struct dp_peer { struct dp_vdev *vdev; uint16_t peer_id;
@@ -100,7 +110,7 @@ static struct dp_vdev vdevs[MAX_VDEV_CNT];
 static struct dp_peer peers[MAX_VDEV_CNT];
 static int present[MAX_VDEV_CNT];
 static struct dp_soc soc_; static struct dp_pdev pdev_;
-static int pending, free_during_walk = -1, free_during_copy = -1, forced_free;
+static int pending, free_during_walk = -1, free_during_copy = -1, given_up, readers, recoveries;
 static char out[8192]; static int lines;
 
 static void log_line(const char *fmt, ...)
@@ -128,13 +138,19 @@ static void release(struct dp_tx_desc_s *d)
 }
 static struct dp_tx_desc_s *dp_tx_desc_find(struct dp_soc *s, int pool, int page, int off)
 {
-    int id = page * 8 + off;
+    int id = page * 8 + off; assert(readers == 1);
     if (free_during_walk >= 0 && id == 0 && pool == 0)
         release(&desc[0][free_during_walk]);
     return &desc[pool][id];
 }
-static void dp_tx_comp_free_buf(struct dp_soc *s, struct dp_tx_desc_s *d) {forced_free++;}
-static void dp_tx_desc_release(struct dp_tx_desc_s *d, int pool) {release(d);}
+/* no dp_tx_comp_free_buf(), no dp_tx_desc_release(): the scan leaves the packet to the hardware */
+static bool dp_tx_desc_in_use(struct dp_tx_desc_s *d) {return d->magic == DP_TX_MAGIC_PATTERN_INUSE;}
+static bool dp_tx_desc_give_up(struct dp_tx_desc_pool_s *p, struct dp_tx_desc_s *d)
+{
+    assert(p->flow_pool_lock && dp_tx_desc_in_use(d) && d->nbuf);
+    d->magic = DP_TX_MAGIC_PATTERN_LOST; p->num_lost++; given_up++; pending--;
+    return true;
+}
 static uint32_t qdf_nbuf_get_priority(qdf_nbuf_t b) {return b->prio;}
 static struct dp_vdev *dp_vdev_get_ref_by_id(struct dp_soc *s, uint8_t id, int mod)
 {
@@ -204,7 +220,7 @@ int main(int argc, char **argv)
     soc_.reo_cmd_ring.hal_srng = &srngs[9];
     srngs[2].srng_event = 1; srngs[3].reg_write_in_progress = 1;
     for (int i = 0; i < MAX_TXDESC_POOLS; i++) {
-        soc_.tx_desc[i] = (struct dp_tx_desc_pool_s){POOL, {desc, 8}};
+        soc_.tx_desc[i] = (struct dp_tx_desc_pool_s){.pool_size = POOL, .desc_pages = {desc, 8}};
         for (int j = 0; j < POOL; j++) release(&desc[i][j]);
     }
     soc_.num_tcl_data_rings = 3;
@@ -289,7 +305,8 @@ int main(int argc, char **argv)
     assert(has("overdue=6 in_use=7 freed_no_vdev=1\n") && !has("id=12 "));
     assert(has("per vdev: v0=1 v1=1 v2=1 v3=1 other=2\n"));
     assert(has("oldest: id=32768 pool=1 vdev=0 "));
-    assert(forced_free == 1);   /* stock force free, once */
+    assert(given_up == 1 && desc[0][12].nbuf);   /* once, and it keeps its buffer */
+    dp_runtime_suspend(cdp(), 0); assert(given_up == 1 && !recoveries && !has("corrupted"));
     return 0;
 }
 '''

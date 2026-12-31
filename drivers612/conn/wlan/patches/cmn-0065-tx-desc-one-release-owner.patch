@@ -1,0 +1,144 @@
+Row U7: A sent packet could be released twice and upset Wi-Fi
+
+--- a/dp/wifi3.0/dp_types.h
++++ b/dp/wifi3.0/dp_types.h
+@@ -163,6 +163,8 @@
+ 
+ #define DP_TX_MAGIC_PATTERN_INUSE	0xABCD1234
+ #define DP_TX_MAGIC_PATTERN_FREE	0xDEADBEEF
++/* claimed by the one path which releases it: dp_tx_desc_claim_release() */
++#define DP_TX_MAGIC_PATTERN_RELEASING	0x5E1EA5ED
+ 
+ enum rx_pktlog_mode {
+ 	DP_RX_PKTLOG_DISABLED = 0,
+--- a/dp/wifi3.0/dp_tx_desc.h
++++ b/dp/wifi3.0/dp_tx_desc.h
+@@ -99,11 +99,34 @@
+ {
+ 	tx_desc->magic = magic_pattern;
+ }
++
++/**
++ * dp_tx_desc_claim_release() - become the one who releases a tx descriptor
++ * @tx_desc: descriptor which was given to the hardware
++ *
++ * The TX completion and the forced release of overdue descriptors can meet at
++ * one descriptor. Only one of them may free its buffer, count it as completed
++ * and put it into the free list. INUSE -> RELEASING happens here, once;
++ * dp_tx_desc_free() makes it FREE and dp_tx_desc_alloc() INUSE again.
++ *
++ * Return: true if the caller owns the release
++ */
++static inline bool dp_tx_desc_claim_release(struct dp_tx_desc_s *tx_desc)
++{
++	return cmpxchg(&tx_desc->magic, DP_TX_MAGIC_PATTERN_INUSE,
++		       DP_TX_MAGIC_PATTERN_RELEASING) ==
++		DP_TX_MAGIC_PATTERN_INUSE;
++}
+ #else
+ static inline void dp_tx_desc_set_magic(struct dp_tx_desc_s *tx_desc,
+ 					uint32_t magic_pattern)
+ {
+ }
++
++static inline bool dp_tx_desc_claim_release(struct dp_tx_desc_s *tx_desc)
++{
++	return true;
++}
+ #endif
+ 
+ QDF_STATUS dp_tx_desc_pool_alloc(struct dp_soc *soc, uint8_t pool_id,
+--- a/dp/wifi3.0/dp_tx.c
++++ b/dp/wifi3.0/dp_tx.c
+@@ -4579,6 +4579,7 @@
+ void dp_tx_desc_check_corruption(struct dp_tx_desc_s *tx_desc)
+ {
+ 	if ((tx_desc->magic != DP_TX_MAGIC_PATTERN_INUSE) &&
++	    (tx_desc->magic != DP_TX_MAGIC_PATTERN_RELEASING) &&
+ 	    (tx_desc->magic != DP_TX_MAGIC_PATTERN_FREE)) {
+ 		dp_err_rl("tx_desc %u is corrupted", tx_desc->id);
+ 		qdf_trigger_self_recovery(NULL, QDF_TX_DESC_LEAK);
+@@ -4711,6 +4712,15 @@
+ 							htt_tx_status,
+ 							ring_id);
+ 		} else {
++			/* Freed before, or a forced release owns it */
++			if (qdf_unlikely(!dp_tx_desc_claim_release(tx_desc))) {
++				dp_tx_comp_info_rl("Descriptor not in use %d",
++						   tx_desc->id);
++				DP_STATS_INC(soc, tx.tx_comp_exception, 1);
++				dp_tx_desc_check_corruption(tx_desc);
++				continue;
++			}
++
+ 			tx_desc->tx_status =
+ 				hal_tx_comp_get_tx_status(tx_comp_hal_desc);
+ 			tx_desc->buffer_src = buffer_src;
+--- a/dp/wifi3.0/li/dp_li_tx.c
++++ b/dp/wifi3.0/li/dp_li_tx.c
+@@ -138,6 +138,12 @@
+ 		return;
+ 	}
+ 
++	if (qdf_unlikely(!dp_tx_desc_claim_release(tx_desc))) {
++		dp_tx_comp_info_rl("Descriptor not in use %d", tx_desc->id);
++		DP_STATS_INC(soc, tx.tx_comp_exception, 1);
++		return;
++	}
++
+ 	if (qdf_unlikely(tx_desc->vdev_id == DP_INVALID_VDEV_ID)) {
+ 		dp_tx_comp_info_rl("Invalid vdev_id %d", tx_desc->id);
+ 		tx_desc->flags |= DP_TX_DESC_FLAG_TX_COMP_ERR;
+--- a/dp/wifi3.0/dp_main.c
++++ b/dp/wifi3.0/dp_main.c
+@@ -12607,6 +12607,7 @@
+  */
+ static void dp_find_missing_tx_comp(struct dp_soc *soc)
+ {
++	bool overdue, claimed;
+ 	uint8_t i;
+ 	uint32_t j;
+ 	uint32_t num_desc, page_id, offset;
+@@ -12639,11 +12640,29 @@
+ 			} else if (tx_desc->magic ==
+ 				   DP_TX_MAGIC_PATTERN_INUSE) {
+ 				scan.in_use++;
+-				if (dp_tx_comp_delay_check(
+-							tx_desc->timestamp)) {
++				/*
++				 * Under the pool lock the descriptor cannot be
++				 * freed and given to a new packet between the
++				 * check and the claim.
++				 */
++				claimed = false;
++				qdf_spin_lock_bh(&tx_desc_pool->flow_pool_lock);
++				overdue = tx_desc->magic ==
++						DP_TX_MAGIC_PATTERN_INUSE &&
++					  dp_tx_comp_delay_check(
++							tx_desc->timestamp);
++				if (overdue &&
++				    tx_desc->vdev_id == DP_INVALID_VDEV_ID) {
++					claimed =
++					    dp_tx_desc_claim_release(tx_desc);
++					overdue = claimed;
++				}
++				qdf_spin_unlock_bh(
++						&tx_desc_pool->flow_pool_lock);
++				if (overdue) {
+ 					dp_err_rl("Tx completion not rcvd for id: %u",
+ 						  tx_desc->id);
+-					if (tx_desc->vdev_id == DP_INVALID_VDEV_ID) {
++					if (claimed) {
+ 						tx_desc->flags |= DP_TX_DESC_FLAG_FLUSH;
+ 						dp_err_rl("Freed tx_desc %u",
+ 							  tx_desc->id);
+@@ -12662,7 +12681,8 @@
+ 								&scan);
+ 					}
+ 				}
+-			} else {
++			} else if (tx_desc->magic !=
++				   DP_TX_MAGIC_PATTERN_RELEASING) {
+ 				dp_err_rl("tx desc %u corrupted, flags: 0x%x",
+ 					  tx_desc->id, tx_desc->flags);
+ 			}

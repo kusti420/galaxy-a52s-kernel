@@ -1,0 +1,171 @@
+qcacld-3.0: send a missing roam blacklist at the next event
+
+When the blacklist which came during a roam cannot be sent after its abort,
+RSO is enabled and firmware has the old list. An ordinary RSO update leaves
+the filter out, so only the next blacklist command, abort or successful roam
+sends it.
+
+Two more events look for it: a request to enable RSO which finds it enabled,
+and the resume, because commands fail while the target is suspended. A start
+of RSO which failed is repeated there too. A failure is logged and stays
+noted, it does not make the resume fail.
+
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -3758,6 +3758,36 @@ QDF_STATUS cm_roam_send_deferred_blackli
+ 	return status;
+ }
+ 
++/**
++ * cm_roam_retry_blacklist() - Send the blacklist if firmware misses it
++ * @psoc: psoc pointer
++ * @vdev_id: vdev id
++ *
++ * A failure is logged and stays noted for the next event.
++ */
++static void cm_roam_retry_blacklist(struct wlan_objmgr_psoc *psoc,
++				    uint8_t vdev_id)
++{
++	struct wlan_objmgr_vdev *vdev;
++
++	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
++						    WLAN_MLME_CM_ID);
++	if (!vdev)
++		return;
++
++	if (wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE)
++		cm_roam_send_deferred_blacklist(psoc, vdev);
++	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
++}
++
++void cm_roam_resume_blacklist(struct wlan_objmgr_psoc *psoc)
++{
++	uint8_t vdev_id;
++
++	for (vdev_id = 0; vdev_id < WLAN_MAX_VDEVS; vdev_id++)
++		cm_roam_retry_blacklist(psoc, vdev_id);
++}
++
+ QDF_STATUS cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev)
+ {
+ 	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
+@@ -4332,6 +4362,10 @@ cm_roam_switch_to_rso_enable(struct wlan
+ 		wlan_mlme_defer_pmk_set_in_roaming(psoc, vdev_id, false);
+ 	}
+ 
++	/* Other than a start, this update has not brought the blacklist */
++	if (rso_command == ROAM_SCAN_OFFLOAD_UPDATE_CFG)
++		cm_roam_retry_blacklist(psoc, vdev_id);
++
+ 	/*
+ 	 * If supplicant disabled roaming, driver does not send
+ 	 * RSO cmd to fw. This causes roam invoke to fail in FW
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
+@@ -192,6 +192,14 @@ QDF_STATUS cm_roam_send_deferred_blackli
+ 					   struct wlan_objmgr_vdev *vdev);
+ 
+ /**
++ * cm_roam_resume_blacklist() - Send the blacklist to roam filters missing it
++ * @psoc: psoc pointer, the target is resumed
++ *
++ * Return: None
++ */
++void cm_roam_resume_blacklist(struct wlan_objmgr_psoc *psoc);
++
++/**
+  * cm_rso_set_roam_trigger() - Send roam trigger bitmap firmware
+  * @pdev: Pointer to pdev
+  * @vdev_id: vdev id
+--- a/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
++++ b/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
+@@ -129,6 +129,11 @@ QDF_STATUS wlan_cm_roam_update_blacklist
+ 	return cm_roam_update_blacklist(pdev);
+ }
+ 
++void wlan_cm_roam_resume_blacklist(struct wlan_objmgr_psoc *psoc)
++{
++	cm_roam_resume_blacklist(psoc);
++}
++
+ #endif
+ 
+ char *cm_roam_get_requestor_string(enum wlan_cm_rso_control_requestor requestor)
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
+@@ -112,6 +112,15 @@ wlan_roam_update_cfg(struct wlan_objmgr_
+ QDF_STATUS wlan_cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev);
+ 
+ /**
++ * wlan_cm_roam_resume_blacklist() - Send the blacklist to roam filters which
++ * miss it since a failure
++ * @psoc: psoc pointer, the target is resumed
++ *
++ * Return: None
++ */
++void wlan_cm_roam_resume_blacklist(struct wlan_objmgr_psoc *psoc);
++
++/**
+  * wlan_cm_send_beacon_miss() - initiate beacon miss
+  * @vdev_id: vdev id
+  * @rssi: AP rssi
+@@ -160,6 +169,11 @@ wlan_cm_roam_update_blacklist(struct wla
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
++static inline void
++wlan_cm_roam_resume_blacklist(struct wlan_objmgr_psoc *psoc)
++{
++}
++
+ static inline
+ QDF_STATUS wlan_cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
+ 				     uint8_t vdev_id,
+--- a/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c
++++ b/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c
+@@ -23,6 +23,7 @@
+ #include <wlan_blm_core.h>
+ #include <wlan_blm_api.h>
+ #include "wlan_pmo_obj_mgmt_api.h"
++#include "wlan_cm_roam_api.h"
+ #include "qdf_platform.h"
+ 
+ QDF_STATUS ucfg_blm_init(void)
+@@ -153,6 +154,8 @@ ucfg_blm_suspend_handler(struct wlan_obj
+ static QDF_STATUS
+ ucfg_blm_resume_handler(struct wlan_objmgr_psoc *psoc, void *arg)
+ {
++	QDF_STATUS status;
++
+ 	ucfg_blm_psoc_set_suspended(psoc, false);
+ 
+ 	/* The recovery throws the target and the pdev with its list away */
+@@ -160,7 +163,14 @@ ucfg_blm_resume_handler(struct wlan_objm
+ 		return QDF_STATUS_SUCCESS;
+ 
+ 	/* A change during the suspend is reported as done, so this must work */
+-	return blm_update_reject_ap_list_to_fw(psoc);
++	status = blm_update_reject_ap_list_to_fw(psoc);
++	if (QDF_IS_STATUS_ERROR(status))
++		return status;
++
++	/* Commands for a roam filter fail while the target is suspended */
++	wlan_cm_roam_resume_blacklist(psoc);
++
++	return QDF_STATUS_SUCCESS;
+ }
+ 
+ static inline void
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -4997,8 +4997,8 @@ static int hdd_set_blacklist_bssid(struc
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		/*
+ 		 * The new list is in force. Firmware roams with the old one
+-		 * until this command is repeated or the next RSO start, which
+-		 * comes with every roam and connection.
++		 * until this command is repeated or the next RSO start or
++		 * resume, there the roam code sends what is missing.
+ 		 */
+ 		hdd_err("Blacklist of the roam filter not updated, status %d",
+ 			status);

@@ -2,7 +2,7 @@
 # Compile check of ../../a52sxq-conn.dtsi on top of the 6.12 yupik base.
 # Reads bsp612 (devicetree, soc-repo/include, kernel/include); writes only here.
 # usage: ./check.sh [-DA52SXQ_CONN_NO_WLAN] [-DA52SXQ_CONN_NO_BT]
-P=$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)
+P=$HOME/git/a52sxq-mainline
 D=$(cd "$(dirname "$0")" && pwd)
 C=$P/drivers612/conn
 cat > $D/test.dts <<EOT

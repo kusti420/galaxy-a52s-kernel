@@ -1,0 +1,221 @@
+qcacld-3.0: count the hints of a repeated blacklist command once
+
+The blacklist command returns an error when a roam filter was not updated.
+The hints of the command are in the avoid list by then and each has counted
+as a bad BSSID report. When userspace repeats the command after the error, it
+counts again, and after bad_bssid_counter_thresh reports the BSSID is
+blacklisted instead of avoided.
+
+The hints of a command which is reported as failed are marked. The same hint
+in the next command is a repetition and does not count, every other hint
+counts as before.
+
+--- a/components/blacklist_mgr/core/src/wlan_blm_core.c
++++ b/components/blacklist_mgr/core/src/wlan_blm_core.c
+@@ -1335,6 +1335,16 @@ blm_add_userspace_bssid(qdf_list_t *kept
+ 		qdf_list_insert_back(added, &blm_entry->node);
+ 	}
+ 
++	if (reject_ap_type == USERSPACE_AVOID_TYPE &&
++	    blm_entry->is_hint_failed) {
++		blm_entry->is_hint_failed = false;
++		/* Counted already, so it is not one more bad BSSID report */
++		if (blm_entry->driver_blacklist)
++			return QDF_STATUS_SUCCESS;
++		if (blm_entry->bad_bssid_counter)
++			blm_entry->bad_bssid_counter--;
++	}
++
+ 	qdf_mem_zero(&ap_info, sizeof(ap_info));
+ 	ap_info.bssid = *bssid;
+ 	ap_info.reject_ap_type = reject_ap_type;
+@@ -1348,6 +1358,55 @@ blm_add_userspace_bssid(qdf_list_t *kept
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
++/**
++ * blm_forget_failed_hints() - Only the next command can repeat a failed one
++ * @reject_ap_list: list of the entries
++ *
++ * Return: None
++ */
++static void blm_forget_failed_hints(qdf_list_t *reject_ap_list)
++{
++	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
++
++	qdf_list_peek_front(reject_ap_list, &cur_node);
++
++	while (cur_node) {
++		qdf_container_of(cur_node, struct blm_reject_ap,
++				 node)->is_hint_failed = false;
++		qdf_list_peek_next(reject_ap_list, cur_node, &next_node);
++		cur_node = next_node;
++		next_node = NULL;
++	}
++}
++
++void
++blm_userspace_hints_failed(struct wlan_objmgr_pdev *pdev,
++			   struct qdf_mac_addr *bssid_avoid_list,
++			   uint8_t num_of_avoid_bssid)
++{
++	struct blm_pdev_priv_obj *blm_ctx = blm_get_pdev_obj(pdev);
++	struct blm_reject_ap *blm_entry;
++	uint8_t i;
++
++	if (!blm_ctx)
++		return;
++
++	if (QDF_IS_STATUS_ERROR(qdf_mutex_acquire(
++					&blm_ctx->reject_ap_list_lock))) {
++		blm_err("failed to acquire reject_ap_list_lock");
++		return;
++	}
++
++	for (i = 0; i < num_of_avoid_bssid; i++) {
++		blm_entry = blm_find_bssid_in_list(&blm_ctx->reject_ap_list,
++						   &bssid_avoid_list[i]);
++		if (blm_entry)
++			blm_entry->is_hint_failed = true;
++	}
++
++	qdf_mutex_release(&blm_ctx->reject_ap_list_lock);
++}
++
+ QDF_STATUS
+ blm_add_userspace_black_list(struct wlan_objmgr_pdev *pdev,
+ 			     struct qdf_mac_addr *bssid_black_list,
+@@ -1421,6 +1480,7 @@ blm_add_userspace_black_list(struct wlan
+ 		/* The old entries go to kept_list, which is empty now */
+ 		qdf_list_join(&kept_list, &blm_ctx->reject_ap_list);
+ 		qdf_list_join(&blm_ctx->reject_ap_list, &new_list);
++		blm_forget_failed_hints(&blm_ctx->reject_ap_list);
+ 	} else {
+ 		blm_err("Userspace blacklist not replaced, status %d", status);
+ 	}
+--- a/components/blacklist_mgr/core/inc/wlan_blm_core.h
++++ b/components/blacklist_mgr/core/inc/wlan_blm_core.h
+@@ -123,6 +123,8 @@ struct blm_reject_ap_timestamp {
+  * @reject_ap_type: what is the type of rejection for the AP (avoid, black etc.)
+  * @reject_ap_reason: reason for adding the BSSID to BLM
+  * @connect_timestamp: Timestamp when the STA got connected with this BSSID
++ * @is_hint_failed: The last hint of userspace was counted, but its command was
++ * reported as failed. The same hint in the next command is this one repeated.
+  */
+ struct blm_reject_ap {
+ 	qdf_list_node_t node;
+@@ -160,6 +162,7 @@ struct blm_reject_ap {
+ 	};
+ 	enum blm_reject_ap_source source;
+ 	qdf_time_t connect_timestamp;
++	bool is_hint_failed;
+ };
+ 
+ /**
+@@ -242,6 +245,22 @@ blm_add_userspace_black_list(struct wlan
+ 			     uint8_t num_of_avoid_bssid);
+ 
+ /**
++ * blm_userspace_hints_failed() - The command with the hints is reported as
++ * failed, though blm_add_userspace_black_list() has done its part
++ * @pdev: pdev object
++ * @bssid_avoid_list: BSSIDs of the command which are only avoided
++ * @num_of_avoid_bssid: num of bssids to be avoided
++ *
++ * Userspace may repeat the command, the hints are not counted again then.
++ *
++ * Return: None
++ */
++void
++blm_userspace_hints_failed(struct wlan_objmgr_pdev *pdev,
++			   struct qdf_mac_addr *bssid_avoid_list,
++			   uint8_t num_of_avoid_bssid);
++
++/**
+  * blm_update_bssid_connect_params() - Inform the BLM about connect/disconnect
+  * with the current AP.
+  * @pdev: pdev object
+--- a/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c
++++ b/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c
+@@ -223,6 +223,14 @@ ucfg_blm_add_userspace_black_list(struct
+ }
+ 
+ void
++ucfg_blm_userspace_hints_failed(struct wlan_objmgr_pdev *pdev,
++				struct qdf_mac_addr *bssid_avoid_list,
++				uint8_t num_of_avoid_bssid)
++{
++	blm_userspace_hints_failed(pdev, bssid_avoid_list, num_of_avoid_bssid);
++}
++
++void
+ ucfg_blm_dump_black_list_ap(struct wlan_objmgr_pdev *pdev)
+ {
+ 	return wlan_blm_dump_blcklist_bssid(pdev);
+--- a/components/blacklist_mgr/dispatcher/inc/wlan_blm_ucfg_api.h
++++ b/components/blacklist_mgr/dispatcher/inc/wlan_blm_ucfg_api.h
+@@ -110,6 +110,23 @@ ucfg_blm_add_userspace_black_list(struct
+ 				  uint8_t num_of_avoid_bssid);
+ 
+ /**
++ * ucfg_blm_userspace_hints_failed() - Do not count the hints of a command again
++ * when userspace repeats it
++ * @pdev: pdev object
++ * @bssid_avoid_list: BSSIDs which userspace only wants to be avoided.
++ * @num_of_avoid_bssid: num of bssids to be avoided.
++ *
++ * To be called if a command is reported as failed after
++ * ucfg_blm_add_userspace_black_list() was successful.
++ *
++ * Return: None
++ */
++void
++ucfg_blm_userspace_hints_failed(struct wlan_objmgr_pdev *pdev,
++				struct qdf_mac_addr *bssid_avoid_list,
++				uint8_t num_of_avoid_bssid);
++
++/**
+  * ucfg_blm_dump_black_list_ap() - get blacklisted bssid.
+  * @pdev: pdev object
+  *
+@@ -212,6 +229,13 @@ ucfg_blm_add_userspace_black_list(struct
+ }
+ 
+ static inline void
++ucfg_blm_userspace_hints_failed(struct wlan_objmgr_pdev *pdev,
++				struct qdf_mac_addr *bssid_avoid_list,
++				uint8_t num_of_avoid_bssid)
++{
++}
++
++static inline void
+ ucfg_blm_update_bssid_connect_params(struct wlan_objmgr_pdev *pdev,
+ 				     struct qdf_mac_addr bssid,
+ 				     enum blm_connection_state con_state)
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -4986,8 +4986,8 @@ static int hdd_set_blacklist_bssid(struc
+ 	status = ucfg_blm_add_userspace_black_list(hdd_ctx->pdev,
+ 						   black_list_bssid, j,
+ 						   avoid_list_bssid, num_avoid);
+-	qdf_mem_free(black_list_bssid);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
++		qdf_mem_free(black_list_bssid);
+ 		hdd_err("Blacklist BSSID not replaced, status %d", status);
+ 		return qdf_status_to_os_return(status);
+ 	}
+@@ -5000,10 +5000,14 @@ static int hdd_set_blacklist_bssid(struc
+ 		 * until this command is repeated or the next RSO start or
+ 		 * resume, there the roam code sends what is missing.
+ 		 */
++		ucfg_blm_userspace_hints_failed(hdd_ctx->pdev,
++						avoid_list_bssid, num_avoid);
++		qdf_mem_free(black_list_bssid);
+ 		hdd_err("Blacklist of the roam filter not updated, status %d",
+ 			status);
+ 		return qdf_status_to_os_return(status);
+ 	}
++	qdf_mem_free(black_list_bssid);
+ 
+ 	return 0;
+ fail:

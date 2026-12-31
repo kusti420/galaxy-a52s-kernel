@@ -1,0 +1,17 @@
+Row LEAKS: Failed starts and refused connections left unused memory behind
+
+connection manager: free the scan filter of a refused 6 GHz connect
+
+A connect request for a 6 GHz channel with a security type that is not allowed
+there is refused before the scan filter is used. The filter was not freed.
+
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
+@@ -1279,6 +1279,7 @@
+ 		mlme_info(CM_PREFIX_FMT "6ghz freq (%d) given and 6Ghz not allowed for the security in connect req",
+ 			  CM_PREFIX_REF(vdev_id, cm_req->cm_id),
+ 			  cm_req->req.chan_freq);
++		qdf_mem_free(filter);
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 	cm_connect_prepare_scan_filter(pdev, cm_ctx, cm_req, filter,

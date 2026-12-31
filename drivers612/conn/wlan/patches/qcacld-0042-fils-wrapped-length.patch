@@ -1,0 +1,58 @@
+a52sxq: qcacld: lim: check the lengths in FILS auth wrapped data
+
+--- a/core/mac/src/pe/lim/lim_process_fils.c	2026-12-23 12:41:57.880148402 +0200
++++ b/core/mac/src/pe/lim/lim_process_fils.c	2026-12-23 12:41:57.901983251 +0200
+@@ -761,6 +761,12 @@
+ 
+ 	pe_debug("trying to process the wrappped data");
+ 
++	/* code, identifier, length, type, flags, sequence and cryptosuite */
++	if (data_len < 9) {
++		pe_err("wrapped data too short: %d", data_len);
++		return QDF_STATUS_E_FAILURE;
++	}
++
+ 	code = *wrapped_data;
+ 	wrapped_data++;
+ 	remaining_len--;
+@@ -801,23 +807,30 @@
+ 
+ 	wrapped_data += remaining_len - new_len;
+ 	remaining_len = new_len;
++	if (!remaining_len) {
++		pe_err("no cryptosuite in wrapped data");
++		return QDF_STATUS_E_FAILURE;
++	}
+ 	/* Remove cryptosuite */
+ 	crypto = *wrapped_data;
+ 	wrapped_data++;
+ 	remaining_len--;
+ 
++	/* an unknown cryptosuite gives a length above the hash size */
+ 	auth_tag_len = lim_get_auth_tag_len(crypto);
++	if (auth_tag_len > sizeof(hash) || remaining_len != auth_tag_len) {
++		pe_err("invalid remaining len %d, crypto %d",
++			remaining_len, crypto);
++		return QDF_STATUS_E_FAILURE;
++	}
+ 	input_len[0] -= auth_tag_len;
+-	/* if we have auth tag remaining */
+-	if (remaining_len == auth_tag_len) {
+-		qdf_get_hmac_hash(HMAC_SHA256_CRYPTO_TYPE,
+-				fils_info->fils_rik,
+-				fils_info->fils_rik_len,
+-				SINGLE_ELEMENT_HASH_CNT,
+-				input_data, input_len, hash);
+-	} else {
+-		pe_err("invalid remaining len %d",
+-			remaining_len);
++	if (qdf_get_hmac_hash(HMAC_SHA256_CRYPTO_TYPE,
++			      fils_info->fils_rik,
++			      fils_info->fils_rik_len,
++			      SINGLE_ELEMENT_HASH_CNT,
++			      input_data, input_len, hash)) {
++		pe_err("hash calculation failed");
++		return QDF_STATUS_E_FAILURE;
+ 	}
+ 	if (qdf_mem_cmp(wrapped_data, hash, auth_tag_len)) {
+ 		pe_err("integratity check failed for auth, crypto %d",

@@ -1,0 +1,196 @@
+Row REC-WIFI: Wi-Fi stayed dead until a phone restart after a failed chip recovery
+
+qcacld: Wi-Fi on starts again after a failed recovery
+
+When the reinit after a firmware restart failed, the driver stayed "recovering"
+although no recovery was left. Every later Wi-Fi on waited 20 s for it and was
+refused, interface up returned -EBUSY and system suspend was refused, until a
+reboot.
+
+A failed reinit leaves the modules closed, exactly like an idle shutdown. End
+the recovery there: only the bad state stays, no recovery is in progress. It
+still blocks every request to the closed modules. The next interface up starts
+them through the normal idle restart, which runs in the platform's event work
+and so never beside a recovery. A firmware that went down during the reinit
+keeps the recovering state, its own recovery follows. Suspend and interface
+down treat the failed state as closed modules.
+
+The waiters are completed once, after the transition has ended.
+(test: net230/test-recovery-failed.py)
+
+--- a/core/hdd/inc/wlan_hdd_main.h
++++ b/core/hdd/inc/wlan_hdd_main.h
+@@ -5172,6 +5172,17 @@
+  */
+ int hdd_stop_no_trans(struct net_device *dev);
+ 
++/**
++ * hdd_is_recovery_failed() - the last recovery failed and none is running
++ * @hdd_ctx: HDD context
++ *
++ * The modules are closed as after an idle shutdown. Nothing can be sent to the
++ * firmware until an interface is opened, which starts the modules again.
++ *
++ * Return: true in the failed state
++ */
++bool hdd_is_recovery_failed(struct hdd_context *hdd_ctx);
++
+ #if defined(CLD_PM_QOS)
+ /**
+  * wlan_hdd_set_pm_qos_request() - Function to set pm_qos config in wlm mode
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -5109,6 +5109,12 @@
+ 	return errno;
+ }
+ 
++bool hdd_is_recovery_failed(struct hdd_context *hdd_ctx)
++{
++	return cds_is_driver_in_bad_state() && !cds_is_driver_recovering() &&
++	       hdd_ctx->driver_status == DRIVER_MODULES_CLOSED;
++}
++
+ int hdd_stop_no_trans(struct net_device *dev)
+ {
+ 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+@@ -5123,8 +5129,12 @@
+ 		   adapter->vdev_id, adapter->device_mode);
+ 
+ 	ret = wlan_hdd_validate_context(hdd_ctx);
+-	if (ret)
++	if (ret) {
++		/* The recovery shutdown stopped it, only the close is new. */
++		if (hdd_ctx && hdd_is_recovery_failed(hdd_ctx))
++			clear_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
+ 		return ret;
++	}
+ 
+ 	/* Nothing to be done if the interface is not opened */
+ 	if (false == test_bit(DEVICE_IFACE_OPENED, &adapter->event_flags)) {
+@@ -13363,13 +13373,26 @@
+ static int __hdd_psoc_idle_restart(struct hdd_context *hdd_ctx)
+ {
+ 	int ret;
++	bool failed;
+ 
+ 	ret = hdd_soc_idle_restart_lock(hdd_ctx->parent_dev);
+ 	if (ret)
+ 		return ret;
+ 
++	/* Runs in the platform's event work, like the recovery itself. */
++	failed = hdd_is_recovery_failed(hdd_ctx);
++	if (failed)
++		cds_set_driver_in_bad_state(false);
++
+ 	ret = hdd_wlan_start_modules(hdd_ctx, false);
+ 
++	if (failed && ret) {
++		cds_set_driver_in_bad_state(true);
++		pr_err("wlan: start after a failed recovery failed: %d\n", ret);
++	} else if (failed) {
++		pr_info("wlan: started again after a failed recovery\n");
++	}
++
+ 	hdd_soc_idle_restart_unlock();
+ 
+ 	return ret;
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -717,6 +717,8 @@
+ 				     const struct hif_bus_id *bid,
+ 				     enum qdf_bus_type bus_type)
+ {
++	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
++	bool failed_before = cds_is_driver_in_bad_state();
+ 	int errno;
+ 
+ 	hdd_info("re-probing driver");
+@@ -748,6 +750,8 @@
+ 		cds_set_recovery_in_progress(false);
+ 		hdd_handle_cached_commands();
+ 	}
++	if (failed_before)
++		pr_info("wlan: started again after a failed recovery\n");
+ 
+ 	hdd_soc_load_unlock(dev);
+ 
+@@ -758,9 +762,24 @@
+ 	QDF_BUG(re_init_fail_cnt < SSR_MAX_FAIL_CNT);
+ 
+ unlock:
++	/* First, so that a recovery request never finds neither state. */
+ 	cds_set_driver_in_bad_state(true);
++	if (hdd_ctx && hdd_ctx->driver_status == DRIVER_MODULES_CLOSED) {
++		/*
++		 * This recovery is over. If the firmware went down meanwhile,
++		 * the next one is on its way: FW down is set before the uevent
++		 * that sets recovering, so look at it after the reset.
++		 */
++		cds_set_recovery_in_progress(false);
++		if (qdf_is_fw_down()) {
++			cds_set_recovery_in_progress(true);
++		} else {
++			pr_err("wlan: recovery failed (%d), the next Wi-Fi on starts again\n",
++			       errno);
++			hdd_handle_cached_commands();
++		}
++	}
+ 	hdd_soc_load_unlock(dev);
+-	hdd_start_complete(errno);
+ 
+ 	return check_for_probe_defer(errno);
+ }
+@@ -806,7 +825,7 @@
+ 
+ 
+ 	osif_psoc_sync_trans_stop(psoc_sync);
+-	hdd_start_complete(0);
++	hdd_start_complete(errno);
+ 
+ 	return errno;
+ }
+@@ -1211,6 +1230,8 @@
+ 	if (0 != err) {
+ 		if (pld_is_low_power_mode(hdd_ctx->parent_dev))
+ 			hdd_debug("low power mode (Deep Sleep/Hibernate)");
++		else if (hdd_is_recovery_failed(hdd_ctx))
++			hdd_debug("recovery failed, modules are closed");
+ 		else
+ 			return err;
+ 	}
+@@ -1927,6 +1948,8 @@
+ 	if (0 != errno) {
+ 		if (pld_is_low_power_mode(hdd_ctx->parent_dev))
+ 			hdd_debug("low power mode (Deep Sleep/Hibernate)");
++		else if (hdd_is_recovery_failed(hdd_ctx))
++			hdd_debug("recovery failed, modules are closed");
+ 		else
+ 			return errno;
+ 	}
+--- a/core/hdd/src/wlan_hdd_hostapd.c
++++ b/core/hdd/src/wlan_hdd_hostapd.c
+@@ -537,8 +537,12 @@
+ 		   NO_SESSION, 0);
+ 
+ 	ret = wlan_hdd_validate_context(hdd_ctx);
+-	if (ret)
++	if (ret) {
++		/* The recovery shutdown stopped it, only the close is new. */
++		if (hdd_ctx && hdd_is_recovery_failed(hdd_ctx))
++			clear_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
+ 		return ret;
++	}
+ 
+ 	/*
+ 	 * Some tests requires to do "ifconfig down" only to bring
+--- a/core/hdd/src/wlan_hdd_power.c
++++ b/core/hdd/src/wlan_hdd_power.c
+@@ -2790,6 +2790,8 @@
+ 	if (0 != errno) {
+ 		if (pld_is_low_power_mode(hdd_ctx->parent_dev))
+ 			hdd_debug("low power mode (Deep Sleep/Hibernate)");
++		else if (hdd_is_recovery_failed(hdd_ctx))
++			hdd_debug("recovery failed, modules are closed");
+ 		else
+ 			return errno;
+ 	}

@@ -1,0 +1,45 @@
+Row TICK: Five minutes after a phone restart some received data could get stuck
+
+--- a/dp/wifi3.0/dp_rx_defrag.c
++++ b/dp/wifi3.0/dp_rx_defrag.c
+@@ -188,7 +188,8 @@
+ 			   defrag_waitlist_elem, tmp) {
+ 		uint32_t tid;
+ 
+-		if (rx_reorder->defrag_timeout_ms > now_ms)
++		/* 32 bit milliseconds wrap 5 minutes after boot */
++		if ((int32_t)(rx_reorder->defrag_timeout_ms - now_ms) > 0)
+ 			break;
+ 
+ 		tid = rx_reorder->tid;
+--- a/dp/wifi3.0/dp_rx_err.c
++++ b/dp/wifi3.0/dp_rx_err.c
+@@ -2419,7 +2419,7 @@
+ 		uint32_t now_ms =
+ 			qdf_system_ticks_to_msecs(qdf_system_ticks());
+ 
+-		if (now_ms >= soc->rx.defrag.next_flush_ms)
++		if ((int32_t)(now_ms - soc->rx.defrag.next_flush_ms) >= 0)
+ 			dp_rx_defrag_waitlist_flush(soc);
+ 	}
+ 
+--- a/hif/src/ipcie/if_ipci.c
++++ b/hif/src/ipcie/if_ipci.c
+@@ -1065,7 +1065,7 @@
+ 
+ 	start_time = curr_time = qdf_system_ticks_to_msecs(qdf_system_ticks());
+ 	while (pld_is_pci_ep_awake(scn->qdf_dev->dev) &&
+-	       curr_time <= start_time + EP_WAKE_RESET_DELAY_TIMEOUT_MS) {
++	       curr_time - start_time <= EP_WAKE_RESET_DELAY_TIMEOUT_MS) {
+ 		if (count < EP_VOTE_POLL_TIME_CNT) {
+ 			qdf_udelay(EP_VOTE_POLL_TIME_US);
+ 			count++;
+@@ -1094,7 +1094,7 @@
+ 	ipci_scn->prevent_l1 = true;
+ 	start_time = curr_time = qdf_system_ticks_to_msecs(qdf_system_ticks());
+ 	while (!pld_is_pci_ep_awake(scn->qdf_dev->dev) &&
+-	       curr_time <= start_time + EP_WAKE_DELAY_TIMEOUT_MS) {
++	       curr_time - start_time <= EP_WAKE_DELAY_TIMEOUT_MS) {
+ 		if (count < EP_VOTE_POLL_TIME_CNT) {
+ 			qdf_udelay(EP_WAKE_RESET_DELAY_US);
+ 			count++;

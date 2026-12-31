@@ -1,0 +1,16 @@
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -2090,11 +2090,11 @@
+ 			 struct roam_scan_filter_params *params)
+ {
+ 	int i;
+-	struct reject_ap_config_params reject_list[MAX_RSSI_AVOID_BSSID_LIST];
++	struct reject_ap_config_params reject_list[MAX_BSSID_AVOID_LIST];
+ 
+ 	params->num_bssid_black_list =
+ 		wlan_blm_get_bssid_reject_list(pdev, reject_list,
+-					       MAX_RSSI_AVOID_BSSID_LIST,
++					       QDF_ARRAY_SIZE(reject_list),
+ 					       USERSPACE_BLACKLIST_TYPE);
+ 
+ 	for (i = 0; i < params->num_bssid_black_list; i++) {

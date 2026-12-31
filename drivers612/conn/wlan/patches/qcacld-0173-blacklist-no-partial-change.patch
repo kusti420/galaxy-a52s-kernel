@@ -1,0 +1,63 @@
+qcacld-3.0: no partial change of the blacklist
+
+A blacklist command whose nested list has fewer BSSIDs than its count is only
+warned about, and the part which is there replaces the whole old list. It is
+refused before anything has changed, as with every other malformed command.
+
+When the reject list is full, a new entry removes the least important one
+before its own memory is allocated. If the allocation fails, the removed
+entry is lost and nothing is added. The allocation goes first.
+
+--- a/components/blacklist_mgr/core/src/wlan_blm_core.c
++++ b/components/blacklist_mgr/core/src/wlan_blm_core.c
+@@ -1128,6 +1128,13 @@ blm_add_bssid_to_reject_list(struct wlan
+ 		next_node = NULL;
+ 	}
+ 
++	/* An entry only makes room if the new one can be added */
++	blm_entry = qdf_mem_malloc(sizeof(*blm_entry));
++	if (!blm_entry) {
++		qdf_mutex_release(&blm_ctx->reject_ap_list_lock);
++		return QDF_STATUS_E_FAILURE;
++	}
++
+ 	if (qdf_list_size(&blm_ctx->reject_ap_list) == MAX_BAD_AP_LIST_SIZE) {
+ 		/* List is FULL, need to delete entries */
+ 		status =
+@@ -1136,16 +1143,11 @@ blm_add_bssid_to_reject_list(struct wlan
+ 
+ 		if (QDF_IS_STATUS_ERROR(status)) {
+ 			qdf_mutex_release(&blm_ctx->reject_ap_list_lock);
++			qdf_mem_free(blm_entry);
+ 			return status;
+ 		}
+ 	}
+ 
+-	blm_entry = qdf_mem_malloc(sizeof(*blm_entry));
+-	if (!blm_entry) {
+-		qdf_mutex_release(&blm_ctx->reject_ap_list_lock);
+-		return QDF_STATUS_E_FAILURE;
+-	}
+-
+ 	qdf_list_insert_back(&blm_ctx->reject_ap_list, &blm_entry->node);
+ 	blm_modify_entry(blm_entry, cfg, ap_info);
+ 
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -4978,9 +4978,13 @@ static int hdd_set_blacklist_bssid(struc
+ 		}
+ 	}
+ 
+-	if (i < count)
+-		hdd_warn("Num Blacklist BSSID %u less than expected %u",
+-			 i, count);
++	/* The list replaces the old one, so a part of it must not get in force */
++	if (i < count) {
++		hdd_err("Num Blacklist BSSID %u less than expected %u",
++			i, count);
++		qdf_mem_free(black_list_bssid);
++		goto fail;
++	}
+ 
+ 	/* Send the blacklist to the blacklist mgr component */
+ 	status = ucfg_blm_add_userspace_black_list(hdd_ctx->pdev,

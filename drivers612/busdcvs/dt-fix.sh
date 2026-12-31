@@ -137,3 +137,22 @@ if [ "${A52_COOL_MAX_FIX:-1}" = 1 ]; then
 	rm -f "$T" "$T.fix"
 	if [ "$n" -gt 0 ]; then echo "dt-fix: $n cooling-maps 0xfffffffe (5.4 THERMAL_MAX_LIMIT) -> THERMAL_NO_LIMIT"; fi
 fi
+
+# The battery-alarm zones (pm8350c-bcl-lvl0/1/2) must not limit the modem. 5.4 kept these zones off
+# ("disable-thermal-zone", which 6.12 does not read), so on 6.12 every battery-voltage dip sent
+# modem_pa 2 / modem_tj 1 (lvl0) and modem_tj 3, the strongest level the tree asks for (lvl1).
+# A tester phone that lost service on both SIMs had 218 + 213 such alarms, the other saved phones none.
+# CPU, cDSP and GPU keep their limits. The modem over-temperature zones (mdmss, PMIC) are untouched.
+for z in pm8350c-bcl-lvl0 pm8350c-bcl-lvl1 pm8350c-bcl-lvl2; do
+	M=/soc/thermal-zones/$z/cooling-maps
+	fdtget -l "$D" "$M" >/dev/null 2>&1 || continue
+	fdtget -l "$D" /soc/qmi-tmd-devices/modem >/dev/null || { echo "dt-fix: no modem cooling devices to check $z against" >&2; exit 1; }
+	for m in $(fdtget -l "$D" "$M"); do
+		c=$(fdtget -tu "$D" "$M/$m" cooling-device) || { echo "dt-fix: $z/$m has no cooling-device" >&2; exit 1; }
+		for t in $(fdtget -l "$D" /soc/qmi-tmd-devices/modem); do
+			ph=$(fdtget -tu "$D" "/soc/qmi-tmd-devices/modem/$t" phandle 2>/dev/null) || continue
+			[ "${c%% *}" = "$ph" ] || continue
+			fdtput -r "$D" "$M/$m"; echo "dt-fix: $z no longer limits $t"; break
+		done
+	done
+done

@@ -1,0 +1,37 @@
+pmo: after a refused runtime suspend, allow Tx before the rings are flushed
+
+While a runtime suspend is under way a packet is only put in the Tx ring and marked; the ring's new head
+reaches the chip in cdp_runtime_resume(). The normal runtime resume sets the state to ON before that. The
+unwinding of a refused runtime suspend did it after, and not at all when the data path itself refused: a
+packet sent in between stayed in the ring until the next packet or the next suspend attempt. 5.4 has the
+same order. Use the order of the resume. Sibling of qcacld-0057.
+
+--- a/components/pmo/core/src/wlan_pmo_suspend_resume.c
++++ b/components/pmo/core/src/wlan_pmo_suspend_resume.c
+@@ -1202,7 +1202,7 @@
+ 	ret = htc_runtime_suspend(htc_ctx);
+ 	if (ret) {
+ 		status = qdf_status_from_os_return(ret);
+-		goto cdp_runtime_resume;
++		goto runtime_failure;
+ 	}
+ 
+ 	status = pmo_tgt_psoc_set_runtime_pm_inprogress(psoc, true);
+@@ -1299,13 +1299,13 @@
+ 	PMO_CORE_PSOC_RUNTIME_PM_QDF_BUG(QDF_STATUS_SUCCESS !=
+ 		pmo_tgt_psoc_set_runtime_pm_inprogress(psoc, false));
+ 
+-cdp_runtime_resume:
+-	PMO_CORE_PSOC_RUNTIME_PM_QDF_BUG(QDF_STATUS_SUCCESS !=
+-		cdp_runtime_resume(dp_soc, pdev_id));
+-
+ runtime_failure:
+ 	hif_process_runtime_suspend_failure(hif_ctx);
+ 
++	/* After the state is ON again, as in the resume: no packet waits. */
++	PMO_CORE_PSOC_RUNTIME_PM_QDF_BUG(QDF_STATUS_SUCCESS !=
++		cdp_runtime_resume(dp_soc, pdev_id));
++
+ /* always make sure HTC queue kicker is at the end, so if any
+  * cmd is pending during suspending, it can re-trigger if suspend
+  * failure.

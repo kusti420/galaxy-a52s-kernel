@@ -1,2 +1,2 @@
 /dts-v1/; /plugin/;
-#include "./drivers612/wifibt/a52sxq-conn-wifibt.dtsi"
+#include "$HOME/git/a52sxq-mainline/drivers612/wifibt/a52sxq-conn-wifibt.dtsi"

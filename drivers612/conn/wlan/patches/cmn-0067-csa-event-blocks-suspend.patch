@@ -1,0 +1,14 @@
+Row UP2-V3: The connection could stall after the router changes its channel
+
+--- a/wmi/src/wmi_unified.c
++++ b/wmi/src/wmi_unified.c
+@@ -2383,7 +2383,8 @@
+ static bool
+ wmi_is_event_critical(struct wmi_unified *wmi_handle, uint32_t event_id)
+ {
+-	if (wmi_handle->wmi_events[wmi_roam_synch_event_id] == event_id)
++	if (wmi_handle->wmi_events[wmi_roam_synch_event_id] == event_id ||
++	    wmi_handle->wmi_events[wmi_csa_handling_event_id] == event_id)
+ 		return true;
+ 
+ 	return false;

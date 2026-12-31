@@ -1,0 +1,38 @@
+Row U1: Starting Wi-Fi could fail because the chip was already saving power
+
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -4912,7 +4912,6 @@
+ 
+ 		hdd_skip_acs_scan_timer_init(hdd_ctx);
+ 
+-		hdd_set_hif_init_phase(hif_ctx, false);
+ 		hdd_hif_set_enable_detection(hif_ctx, true);
+ 
+ 		wlan_hdd_start_connectivity_logging(hdd_ctx);
+@@ -15352,6 +15351,7 @@
+ 	struct tx_power_limit hddtxlimit;
+ 	QDF_STATUS status;
+ 	int ret;
++	void *hif_ctx;
+ 	mac_handle_t mac_handle;
+ 	bool b_cts2self, is_imps_enabled;
+ 	bool rf_test_mode;
+@@ -15373,6 +15373,17 @@
+ 	mac_handle = hdd_ctx->mac_handle;
+ 	sme_setdef_dot11mode(mac_handle);
+ 
++	hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
++	if (!hif_ctx)
++		return -ENOENT;
++
++	/*
++	 * The init phase, in which registers are accessed without force wake,
++	 * ends before the first power save is enabled: IMPS here and runtime PM
++	 * in hdd_enable_power_management() after this function.
++	 */
++	hdd_set_hif_init_phase(hif_ctx, false);
++
+ 	ucfg_mlme_is_imps_enabled(hdd_ctx->psoc, &is_imps_enabled);
+ 	hdd_set_idle_ps_config(hdd_ctx, is_imps_enabled);
+ 

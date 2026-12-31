@@ -6,7 +6,7 @@
 #   ./build.sh clean
 # Modules to ship: ./mk-out-flavor.sh (stripped copies + sha256 in out-flavor/).
 set -e
-P=$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)
+P=$HOME/git/a52sxq-mainline
 HERE=$P/drivers612/touch
 SYM=$P/samsung612/modules/sec_core/Module.symvers
 EXTRA=

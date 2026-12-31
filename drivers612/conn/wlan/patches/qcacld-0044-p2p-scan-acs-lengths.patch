@@ -1,0 +1,85 @@
+a52sxq: qcacld: check lengths in P2P, scan and channel list requests
+
+--- a/components/action_oui/core/src/wlan_action_oui_parse.c
++++ b/components/action_oui/core/src/wlan_action_oui_parse.c
+@@ -759,7 +759,7 @@ check_for_vendor_oui_data(struct action_oui_extension *extension,
+ 
+ 	data = &oui_ptr[2 + extension->oui_length];
+ 	for (i = 0, j = 0;
+-	     (i < data_len && j < extension->data_mask_length);
++	     (i < extension->data_length && j < extension->data_mask_length);
+ 	     i++) {
+ 		if ((extension->data_mask[j] & data_mask) &&
+ 		    !(extension->data[i] == data[i]))
+--- a/components/p2p/core/src/wlan_p2p_off_chan_tx.c
++++ b/components/p2p/core/src/wlan_p2p_off_chan_tx.c
+@@ -283,9 +283,9 @@ static const uint8_t *p2p_get_p2pie_from_probe_rsp(
+ 	p2p_ie = p2p_get_p2pie_ptr(ie, ie_len);
+ 	while ((p2p_ie) &&
+ 		(WLAN_MAX_IE_LEN == p2p_ie[1])) {
+-		ie_len = tx_ctx->buf_len - (p2p_ie - tx_ctx->buf);
++		ie = p2p_ie + WLAN_MAX_IE_LEN + 2;
++		ie_len = tx_ctx->buf_len - (ie - tx_ctx->buf);
+ 		if (ie_len > 2) {
+-			ie = p2p_ie + WLAN_MAX_IE_LEN + 2;
+ 			tmp_p2p_ie = p2p_get_p2pie_ptr(ie, ie_len);
+ 		}
+ 
+@@ -1789,11 +1789,12 @@ static QDF_STATUS p2p_execute_tx_action_frame(
+ 		ie_len = tx_ctx->buf_len -
+ 			P2P_PUBLIC_ACTION_FRAME_TYPE_OFFSET;
+ 		p2p_ie = (uint8_t *)p2p_get_p2pie_ptr(ie, ie_len);
+-		if (p2p_ie) {
++		if (p2p_ie && p2p_ie[1] >= P2P_IE_HEADER_LEN - 2) {
+ 			/* extract the presence of NoA attribute inside
+ 			 * P2P IE */
+ 			ie = p2p_ie + P2P_IE_HEADER_LEN;
+-			ie_len = p2p_ie[1];
++			/* the IE length also covers the OUI */
++			ie_len = p2p_ie[1] - (P2P_IE_HEADER_LEN - 2);
+ 			presence_noa_attr = p2p_get_presence_noa_attr(
+ 						ie, ie_len);
+ 		}
+@@ -1827,7 +1828,7 @@ static QDF_STATUS p2p_execute_tx_action_frame(
+ 	p2p_populate_mac_header(tx_ctx);
+ 
+ 	if ((noa_len > 0) && p2p_ie
+-		&& (noa_len < (P2P_MAX_NOA_ATTR_LEN +
++		&& (noa_len <= (P2P_MAX_NOA_ATTR_LEN +
+ 				P2P_IE_HEADER_LEN))) {
+ 		/* Add 2 bytes for length and Arribute field */
+ 		nbytes_copy = (p2p_ie + orig_len + 2) - tx_ctx->buf;
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -2935,9 +2935,9 @@ wlan_hdd_cfg80211_do_acs_policy[QCA_WLAN_VENDOR_ATTR_ACS_MAX + 1] = {
+ 	[QCA_WLAN_VENDOR_ATTR_ACS_VHT_ENABLED] = { .type = NLA_FLAG },
+ 	[QCA_WLAN_VENDOR_ATTR_ACS_CHWIDTH] = { .type = NLA_U16 },
+ 	[QCA_WLAN_VENDOR_ATTR_ACS_CH_LIST] = { .type = NLA_BINARY,
+-				.len = sizeof(NLA_U8) * NUM_CHANNELS },
++				.len = sizeof(uint8_t) * NUM_CHANNELS },
+ 	[QCA_WLAN_VENDOR_ATTR_ACS_FREQ_LIST] = { .type = NLA_BINARY,
+-				.len = sizeof(NLA_U32) * NUM_CHANNELS },
++				.len = sizeof(uint32_t) * NUM_CHANNELS },
+ 	[QCA_WLAN_VENDOR_ATTR_ACS_EHT_ENABLED] = { .type = NLA_FLAG },
+ 	[QCA_WLAN_VENDOR_ATTR_ACS_PUNCTURE_BITMAP] = { .type = NLA_U16 },
+ 	[QCA_WLAN_VENDOR_ATTR_ACS_EDMG_ENABLED] = { .type = NLA_FLAG },
+--- a/core/hdd/src/wlan_hdd_scan.c
++++ b/core/hdd/src/wlan_hdd_scan.c
+@@ -360,11 +360,12 @@ static int wlan_hdd_update_scan_ies(struct hdd_adapter *adapter,
+ 			break;
+ 		case WLAN_ELEMID_VENDOR:
+ 			/* Donot add MBO IE if its already present */
+-			if ((!mbo_ie &&
+-			     0 == qdf_mem_cmp(&temp_ie[0], MBO_OUI_TYPE,
+-					      MBO_OUI_TYPE_SIZE)) ||
+-			    (0 == qdf_mem_cmp(&temp_ie[0], QCN_OUI_TYPE,
+-					      QCN_OUI_TYPE_SIZE)))
++			if (elem_len >= MBO_OUI_TYPE_SIZE &&
++			    ((!mbo_ie &&
++			      !qdf_mem_cmp(&temp_ie[0], MBO_OUI_TYPE,
++					   MBO_OUI_TYPE_SIZE)) ||
++			     !qdf_mem_cmp(&temp_ie[0], QCN_OUI_TYPE,
++					  QCN_OUI_TYPE_SIZE)))
+ 				add_ie = true;
+ 			break;
+ 		}

@@ -1,49 +1,49 @@
-# 0 "./drivers612/conn/rild/dtcheck/test.dts"
+# 0 "$HOME/git/a52sxq-mainline/drivers612/conn/rild/dtcheck/test.dts"
 # 0 "<built-in>"
 # 0 "<command-line>"
-# 1 "./drivers612/conn/rild/dtcheck/test.dts"
+# 1 "$HOME/git/a52sxq-mainline/drivers612/conn/rild/dtcheck/test.dts"
 /dts-v1/;
-# 1 "./bsp612/devicetree/qcom/yupik.dtsi" 1
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 1
 
 
 
 
 
-# 1 "./bsp612/soc-repo/include/dt-bindings/clock/qcom,aop-qmp.h" 1
-# 7 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/clock/qcom,camcc-sc7280.h" 1
-# 8 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/clock/qcom,dispcc-sc7280.h" 1
-# 9 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/clock/qcom,gcc-sc7280.h" 1
-# 10 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/clock/qcom,gpucc-sc7280.h" 1
-# 11 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/clock/qcom,rpmh.h" 1
-# 12 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/clock/qcom,videocc-sc7280.h" 1
-# 13 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/kernel/include/dt-bindings/interconnect/qcom,icc.h" 1
-# 14 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/interconnect/qcom,yupik.h" 1
-# 15 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/kernel/include/dt-bindings/interrupt-controller/arm-gic.h" 1
-# 9 "./bsp612/kernel/include/dt-bindings/interrupt-controller/arm-gic.h"
-# 1 "./bsp612/kernel/include/dt-bindings/interrupt-controller/irq.h" 1
-# 10 "./bsp612/kernel/include/dt-bindings/interrupt-controller/arm-gic.h" 2
-# 16 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/soc/qcom,ipcc.h" 1
-# 17 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/soc/qcom,dcc_v2.h" 1
-# 18 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/soc/qcom,rpmh-rsc.h" 1
-# 19 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/kernel/include/dt-bindings/spmi/spmi.h" 1
-# 20 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/kernel/include/dt-bindings/gpio/gpio.h" 1
-# 21 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/regulator/qcom,rpmh-regulator-levels.h" 1
-# 22 "./bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/clock/qcom,aop-qmp.h" 1
+# 7 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/clock/qcom,camcc-sc7280.h" 1
+# 8 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/clock/qcom,dispcc-sc7280.h" 1
+# 9 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/clock/qcom,gcc-sc7280.h" 1
+# 10 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/clock/qcom,gpucc-sc7280.h" 1
+# 11 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/clock/qcom,rpmh.h" 1
+# 12 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/clock/qcom,videocc-sc7280.h" 1
+# 13 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/interconnect/qcom,icc.h" 1
+# 14 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/interconnect/qcom,yupik.h" 1
+# 15 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/interrupt-controller/arm-gic.h" 1
+# 9 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/interrupt-controller/arm-gic.h"
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/interrupt-controller/irq.h" 1
+# 10 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/interrupt-controller/arm-gic.h" 2
+# 16 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/soc/qcom,ipcc.h" 1
+# 17 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/soc/qcom,dcc_v2.h" 1
+# 18 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/soc/qcom,rpmh-rsc.h" 1
+# 19 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/spmi/spmi.h" 1
+# 20 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/gpio/gpio.h" 1
+# 21 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/regulator/qcom,rpmh-regulator-levels.h" 1
+# 22 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
 
 / {
  model = "Qualcomm Technologies, Inc. Yupik";
@@ -1331,7 +1331,7 @@
   qcom,ufs-bus-bw,num-cases = <26>;
   qcom,ufs-bus-bw,num-paths = <2>;
   qcom,ufs-bus-bw,vectors-KBps =
-# 1319 "./bsp612/devicetree/qcom/yupik.dtsi"
+# 1319 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi"
   <0 0>, <0 0>,
   <922 0>, <1000 0>,
   <1844 0>, <1000 0>,
@@ -1384,7 +1384,7 @@
   qcom,iommu-dma = "fastmap";
 
   dma-coherent;
-# 1379 "./bsp612/devicetree/qcom/yupik.dtsi"
+# 1379 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi"
   spm-level = <3>;
 
   status = "disabled";
@@ -3057,7 +3057,7 @@
 
 };
 
-# 1 "./bsp612/devicetree/qcom/shima-gdsc.dtsi" 1
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/shima-gdsc.dtsi" 1
 
 
 
@@ -3319,8 +3319,8 @@
   status = "disabled";
  };
 };
-# 3052 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-pinctrl.dtsi" 1
+# 3052 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pinctrl.dtsi" 1
 
 
 
@@ -7188,14 +7188,14 @@
   };
  };
 };
-# 3053 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/ipcc-test-yupik.dtsi" 1
+# 3053 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/ipcc-test-yupik.dtsi" 1
 
 
 
 
 
-# 1 "./bsp612/devicetree/qcom/ipcc-test.dtsi" 1
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/ipcc-test.dtsi" 1
 
 
 
@@ -7232,13 +7232,13 @@
   mboxes = <&ipcc_mproc 4 3>;
  };
 };
-# 7 "./bsp612/devicetree/qcom/ipcc-test-yupik.dtsi" 2
+# 7 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/ipcc-test-yupik.dtsi" 2
 
 &soc {
  /delete-node/ ipcc-self-ping-slpi;
 };
-# 3054 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-regulators.dtsi" 1
+# 3054 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-regulators.dtsi" 1
 
 
 
@@ -8183,8 +8183,8 @@
   regulator-enable-ramp-delay = <5>;
  };
 };
-# 3055 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-pcie.dtsi" 1
+# 3055 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pcie.dtsi" 1
 
 
 
@@ -8767,7 +8767,7 @@
    <0 831 1>;
  };
 };
-# 3056 "./bsp612/devicetree/qcom/yupik.dtsi" 2
+# 3056 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
 
 &gcc_ufs_phy_gdsc {
  qcom,support-hw-trigger;
@@ -8885,15 +8885,15 @@
  status = "ok";
 };
 
-# 1 "./bsp612/devicetree/qcom/yupik-usb.dtsi" 1
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-usb.dtsi" 1
 
 
 
 
 
 
-# 1 "./bsp612/soc-repo/include/dt-bindings/phy/qcom,usb3-6nm-qmp-combo.h" 1
-# 8 "./bsp612/devicetree/qcom/yupik-usb.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/phy/qcom,usb3-6nm-qmp-combo.h" 1
+# 8 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-usb.dtsi" 2
 
 &soc {
 
@@ -9298,8 +9298,8 @@
   qcom,usb-audio-intr-num = <2>;
  };
 };
-# 3174 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-debug.dtsi" 1
+# 3174 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-debug.dtsi" 1
 
 
 
@@ -11246,15 +11246,15 @@
   };
  };
 };
-# 3175 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-dma-heaps.dtsi" 1
+# 3175 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-dma-heaps.dtsi" 1
 
 
 
 
 
-# 1 "./bsp612/soc-repo/include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h" 1
-# 7 "./bsp612/devicetree/qcom/yupik-dma-heaps.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/arm/msm/qcom_dma_heap_dt_constants.h" 1
+# 7 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-dma-heaps.dtsi" 2
 
 &soc {
  qcom,dma-heaps {
@@ -11306,8 +11306,8 @@
   };
  };
 };
-# 3176 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/msm-arm-smmu-yupik.dtsi" 1
+# 3176 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/msm-arm-smmu-yupik.dtsi" 1
 
 
 
@@ -11664,8 +11664,8 @@
   };
  };
 };
-# 3177 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-qupv3.dtsi" 1
+# 3177 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-qupv3.dtsi" 1
 
 
 
@@ -11674,7 +11674,7 @@
 
 
 &soc {
-# 28 "./bsp612/devicetree/qcom/yupik-qupv3.dtsi"
+# 28 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-qupv3.dtsi"
  qup0_gpi_iommu_region: qup0_gpi_iommu_region {
   iommu-addresses = <&gpi_dma0 0x0 0x100000>,
     <&gpi_dma0 0x200000 0xffe00000>;
@@ -12482,8 +12482,8 @@
   };
  };
 };
-# 3178 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/msm-rdbg.dtsi" 1
+# 3178 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/msm-rdbg.dtsi" 1
 
 
 
@@ -12515,24 +12515,24 @@
   interrupt-names = "rdbg-smp2p-in";
  };
 };
-# 3179 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-thermal.dtsi" 1
+# 3179 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-thermal.dtsi" 1
 
 
 
 
 
-# 1 "./bsp612/soc-repo/include/dt-bindings/thermal/thermal_qti.h" 1
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/thermal/thermal_qti.h" 1
 
 
 
 
 
 
-# 1 "./bsp612/kernel/include/dt-bindings/thermal/thermal.h" 1
-# 8 "./bsp612/soc-repo/include/dt-bindings/thermal/thermal_qti.h" 2
-# 7 "./bsp612/devicetree/qcom/yupik-thermal.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/lahaina-thermal-modem.dtsi" 1
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/thermal/thermal.h" 1
+# 8 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/thermal/thermal_qti.h" 2
+# 7 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-thermal.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/lahaina-thermal-modem.dtsi" 1
 
 
 
@@ -13017,7 +13017,7 @@
   };
  };
 };
-# 8 "./bsp612/devicetree/qcom/yupik-thermal.dtsi" 2
+# 8 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-thermal.dtsi" 2
 
 &soc {
  tsens0:tsens@c222000 {
@@ -14520,8 +14520,8 @@
   };
  };
 };
-# 3180 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-walt.dtsi" 1
+# 3180 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-walt.dtsi" 1
 
 
 
@@ -14544,8 +14544,8 @@
   };
  };
 };
-# 3181 "./bsp612/devicetree/qcom/yupik.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-coresight.dtsi" 1
+# 3181 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-coresight.dtsi" 1
 
 
 
@@ -18167,7 +18167,7 @@
   clock-names = "apb_pclk";
  };
 };
-# 3182 "./bsp612/devicetree/qcom/yupik.dtsi" 2
+# 3182 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik.dtsi" 2
 
 
 &qupv3_se7_4uart {
@@ -18192,54 +18192,54 @@
   reg = <0x42>;
  };
 };
-# 3 "./drivers612/conn/rild/dtcheck/test.dts" 2
-# 1 "./bsp612/devicetree/qcom/yupik-idp.dtsi" 1
+# 3 "$HOME/git/a52sxq-mainline/drivers612/conn/rild/dtcheck/test.dts" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-idp.dtsi" 1
 
 
 
 
 
 
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm7325b.h" 1
-# 8 "./bsp612/devicetree/qcom/yupik-idp.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-smb139x.h" 1
-# 9 "./bsp612/devicetree/qcom/yupik-idp.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 1
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm7325b.h" 1
+# 8 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-idp.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-smb139x.h" 1
+# 9 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-idp.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 1
 
 
 
 
 
-# 1 "./bsp612/kernel/include/dt-bindings/pinctrl/qcom,pmic-gpio.h" 1
-# 7 "./bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm7325.h" 1
-# 8 "./bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/pinctrl/qcom,pmic-gpio.h" 1
+# 7 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm7325.h" 1
+# 8 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
 
-# 1 "./bsp612/devicetree/qcom/pmk8350.dtsi" 1
-
-
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 1
 
 
 
-# 1 "./bsp612/kernel/include/dt-bindings/input/input.h" 1
-# 13 "./bsp612/kernel/include/dt-bindings/input/input.h"
-# 1 "./bsp612/kernel/include/dt-bindings/input/linux-event-codes.h" 1
-# 14 "./bsp612/kernel/include/dt-bindings/input/input.h" 2
-# 7 "./bsp612/devicetree/qcom/pmk8350.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/input/qcom,qpnp-power-on.h" 1
-# 8 "./bsp612/devicetree/qcom/pmk8350.dtsi" 2
 
 
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm8350b.h" 1
-# 11 "./bsp612/devicetree/qcom/pmk8350.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm8350.h" 1
-# 12 "./bsp612/devicetree/qcom/pmk8350.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pmk8350.h" 1
-# 13 "./bsp612/devicetree/qcom/pmk8350.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pmr735a.h" 1
-# 14 "./bsp612/devicetree/qcom/pmk8350.dtsi" 2
-# 1 "./bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pmr735b.h" 1
-# 15 "./bsp612/devicetree/qcom/pmk8350.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/input/input.h" 1
+# 13 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/input/input.h"
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/input/linux-event-codes.h" 1
+# 14 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/input/input.h" 2
+# 7 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/input/qcom,qpnp-power-on.h" 1
+# 8 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 2
+
+
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm8350b.h" 1
+# 11 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pm8350.h" 1
+# 12 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pmk8350.h" 1
+# 13 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pmr735a.h" 1
+# 14 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/iio/qcom,spmi-adc7-pmr735b.h" 1
+# 15 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmk8350.dtsi" 2
 
 &spmi_bus {
  #address-cells = <2>;
@@ -18495,9 +18495,9 @@
   };
  };
 };
-# 10 "./bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/pm7325.dtsi" 1
-# 9 "./bsp612/devicetree/qcom/pm7325.dtsi"
+# 10 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pm7325.dtsi" 1
+# 9 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pm7325.dtsi"
 &spmi_bus {
  #address-cells = <2>;
  #size-cells = <0>;
@@ -18580,16 +18580,16 @@
   };
  };
 };
-# 11 "./bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/pm8350c.dtsi" 1
+# 11 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pm8350c.dtsi" 1
 
 
 
 
 
 
-# 1 "./bsp612/kernel/include/dt-bindings/leds/common.h" 1
-# 8 "./bsp612/devicetree/qcom/pm8350c.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/kernel/include/dt-bindings/leds/common.h" 1
+# 8 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pm8350c.dtsi" 2
 
 
 &spmi_bus {
@@ -18840,9 +18840,9 @@
   };
  };
 };
-# 12 "./bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/pmr735a.dtsi" 1
-# 9 "./bsp612/devicetree/qcom/pmr735a.dtsi"
+# 12 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmr735a.dtsi" 1
+# 9 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pmr735a.dtsi"
 &spmi_bus {
  #address-cells = <2>;
  #size-cells = <0>;
@@ -18901,7 +18901,7 @@
   };
  };
 };
-# 13 "./bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
+# 13 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-pmic-overlay.dtsi" 2
 
 &pm7325_gpios {
  key_vol_up {
@@ -19318,9 +19318,9 @@
   nvmem-cell-names = "restart_reason";
  };
 };
-# 10 "./bsp612/devicetree/qcom/yupik-idp.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/pm7325b.dtsi" 1
-# 9 "./bsp612/devicetree/qcom/pm7325b.dtsi"
+# 10 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-idp.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pm7325b.dtsi" 1
+# 9 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/pm7325b.dtsi"
 &spmi_bus {
  #address-cells = <2>;
  #size-cells = <0>;
@@ -19553,15 +19553,15 @@
   };
  };
 };
-# 11 "./bsp612/devicetree/qcom/yupik-idp.dtsi" 2
-# 1 "./bsp612/devicetree/qcom/yupik-thermal-overlay.dtsi" 1
+# 11 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-idp.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-thermal-overlay.dtsi" 1
 
 
 
 
 
-# 1 "./bsp612/soc-repo/include/dt-bindings/thermal/thermal_qti.h" 1
-# 7 "./bsp612/devicetree/qcom/yupik-thermal-overlay.dtsi" 2
+# 1 "$HOME/git/a52sxq-mainline/bsp612/soc-repo/include/dt-bindings/thermal/thermal_qti.h" 1
+# 7 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-thermal-overlay.dtsi" 2
 
 &battery_charger {
  #cooling-cells = <2>;
@@ -19828,7 +19828,7 @@
   };
  };
 };
-# 12 "./bsp612/devicetree/qcom/yupik-idp.dtsi" 2
+# 12 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-idp.dtsi" 2
 
 / {
  qcom,pmic-id = <0x0 0x0 0x0 0x3c>;
@@ -19895,7 +19895,7 @@
  vcc-voltage-level = <2504000 2952000>;
  vcc-low-voltage-sup;
  vcc-max-microamp = <800000>;
-# 95 "./bsp612/devicetree/qcom/yupik-idp.dtsi"
+# 95 "$HOME/git/a52sxq-mainline/bsp612/devicetree/qcom/yupik-idp.dtsi"
  vccq-supply = <&L9B>;
  vccq-max-microamp = <900000>;
  vccq-min-microamp = <10000>;
@@ -20262,10 +20262,10 @@
   };
  };
 };
-# 4 "./drivers612/conn/rild/dtcheck/test.dts" 2
+# 4 "$HOME/git/a52sxq-mainline/drivers612/conn/rild/dtcheck/test.dts" 2
 / { model = "a52sxq conn fragment compile check"; compatible = "qcom,yupik"; qcom,board-id = <0 0>; };
-# 1 "./drivers612/conn/a52sxq-conn.dtsi" 1
-# 48 "./drivers612/conn/a52sxq-conn.dtsi"
+# 1 "$HOME/git/a52sxq-mainline/drivers612/conn/a52sxq-conn.dtsi" 1
+# 48 "$HOME/git/a52sxq-mainline/drivers612/conn/a52sxq-conn.dtsi"
 &modem_pas {
  firmware-name = "modem.mdt";
  status = "ok";
@@ -20286,8 +20286,8 @@
 
 
 
-# 1 "./drivers612/conn/data/a52sxq-ipa.dtsi" 1
-# 15 "./drivers612/conn/data/a52sxq-ipa.dtsi"
+# 1 "$HOME/git/a52sxq-mainline/drivers612/conn/data/a52sxq-ipa.dtsi" 1
+# 15 "$HOME/git/a52sxq-mainline/drivers612/conn/data/a52sxq-ipa.dtsi"
 &soc {
  qcom,msm_gsi {
   compatible = "qcom,msm_gsi";
@@ -20300,7 +20300,7 @@
   qcom,ipa-advertise-sg-support;
   qcom,ipa-napi-enable;
  };
-# 42 "./drivers612/conn/data/a52sxq-ipa.dtsi"
+# 42 "$HOME/git/a52sxq-mainline/drivers612/conn/data/a52sxq-ipa.dtsi"
  ipa_ap_iova: ipa_ap_iommu_region_partition {
   iommu-addresses = <&ipa_smmu_ap 0x0 0x0 0x0 0x20000000>,
       <&ipa_smmu_ap 0x0 0x40000000 0x0 0xc0000000>,
@@ -20423,14 +20423,14 @@
   };
  };
 };
-# 69 "./drivers612/conn/a52sxq-conn.dtsi" 2
+# 69 "$HOME/git/a52sxq-mainline/drivers612/conn/a52sxq-conn.dtsi" 2
 
 
 
 
 
-# 1 "./drivers612/conn/wlan/icnss2-node.dtsi" 1
-# 35 "./drivers612/conn/wlan/icnss2-node.dtsi"
+# 1 "$HOME/git/a52sxq-mainline/drivers612/conn/wlan/icnss2-node.dtsi" 1
+# 35 "$HOME/git/a52sxq-mainline/drivers612/conn/wlan/icnss2-node.dtsi"
 &soc {
 
  qcom,smp2p-wpss {
@@ -20551,19 +20551,19 @@
   };
  };
 };
-# 163 "./drivers612/conn/wlan/icnss2-node.dtsi"
+# 163 "$HOME/git/a52sxq-mainline/drivers612/conn/wlan/icnss2-node.dtsi"
 &wpss_pas {
  firmware-name = "wpss.mdt";
 };
-# 75 "./drivers612/conn/a52sxq-conn.dtsi" 2
+# 75 "$HOME/git/a52sxq-mainline/drivers612/conn/a52sxq-conn.dtsi" 2
 
 
 
 
 
 
-# 1 "./drivers612/conn/bt/bt-node.dtsi" 1
-# 23 "./drivers612/conn/bt/bt-node.dtsi"
+# 1 "$HOME/git/a52sxq-mainline/drivers612/conn/bt/bt-node.dtsi" 1
+# 23 "$HOME/git/a52sxq-mainline/drivers612/conn/bt/bt-node.dtsi"
 / {
  aliases {
 
@@ -20608,7 +20608,7 @@
 
  };
 };
-# 82 "./drivers612/conn/bt/bt-node.dtsi"
+# 82 "$HOME/git/a52sxq-mainline/drivers612/conn/bt/bt-node.dtsi"
 &tlmm {
 
  bt_en_sleep: bt_en_sleep {
@@ -20625,7 +20625,7 @@
   };
  };
 };
-# 107 "./drivers612/conn/bt/bt-node.dtsi"
+# 107 "$HOME/git/a52sxq-mainline/drivers612/conn/bt/bt-node.dtsi"
 &qupv3_se7_4uart {
  status = "ok";
 };
@@ -20636,7 +20636,7 @@
   bias-pull-down;
  };
 };
-# 131 "./drivers612/conn/bt/bt-node.dtsi"
+# 131 "$HOME/git/a52sxq-mainline/drivers612/conn/bt/bt-node.dtsi"
 &slim_msm {
  status = "ok";
 
@@ -20651,8 +20651,8 @@
   };
  };
 };
-# 82 "./drivers612/conn/a52sxq-conn.dtsi" 2
-# 92 "./drivers612/conn/a52sxq-conn.dtsi"
+# 82 "$HOME/git/a52sxq-mainline/drivers612/conn/a52sxq-conn.dtsi" 2
+# 92 "$HOME/git/a52sxq-mainline/drivers612/conn/a52sxq-conn.dtsi"
 &soc {
  qcom,glinkpkt {
   qcom,glinkpkt-glinkbridge {
@@ -20662,7 +20662,7 @@
   };
  };
 };
-# 135 "./drivers612/conn/a52sxq-conn.dtsi"
+# 135 "$HOME/git/a52sxq-mainline/drivers612/conn/a52sxq-conn.dtsi"
 / {
  aliases {
   hsuart8 = &qupv3_se5_2hsuart;
@@ -20753,4 +20753,4 @@
   status = "disabled";
  };
 };
-# 6 "./drivers612/conn/rild/dtcheck/test.dts" 2
+# 6 "$HOME/git/a52sxq-mainline/drivers612/conn/rild/dtcheck/test.dts" 2

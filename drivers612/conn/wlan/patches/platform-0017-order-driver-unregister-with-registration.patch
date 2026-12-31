@@ -1,0 +1,46 @@
+Row S1: After a restart Wi-Fi comes up two seconds late
+
+diff --git a/icnss2/main.c b/icnss2/main.c
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -2673,6 +2673,12 @@
+ static int icnss_driver_event_unregister_driver(struct icnss_priv *priv,
+ 							 void *data)
+ {
++	/* Explicit unregister is ordered after any queued registration. */
++	if (data && priv->ops != data) {
++		icnss_pr_err("Driver not registered\n");
++		return -ENOENT;
++	}
++
+ 	if (!test_bit(ICNSS_DRIVER_PROBED, &priv->state)) {
+ 		priv->ops = NULL;
+ 		goto out;
+@@ -4649,6 +4655,9 @@
+ 	int ret;
+ 	struct icnss_priv *priv = icnss_get_plat_priv();
+ 
++	if (!ops)
++		return -EINVAL;
++
+ 	if (!priv || !priv->pdev) {
+ 		ret = -ENODEV;
+ 		goto out;
+@@ -4656,15 +4665,9 @@
+ 
+ 	icnss_pr_info("Unregistering driver, state: 0x%lx\n", priv->state);
+ 
+-	if (!priv->ops) {
+-		icnss_pr_err("Driver not registered\n");
+-		ret = -ENOENT;
+-		goto out;
+-	}
+-
+ 	ret = icnss_driver_event_post(priv,
+-					 ICNSS_DRIVER_EVENT_UNREGISTER_DRIVER,
+-				      ICNSS_EVENT_SYNC_UNINTERRUPTIBLE, NULL);
++				      ICNSS_DRIVER_EVENT_UNREGISTER_DRIVER,
++				      ICNSS_EVENT_SYNC_UNINTERRUPTIBLE, ops);
+ out:
+ 	return ret;
+ }

@@ -1,0 +1,52 @@
+a52sxq: qca-wifi-host-cmn: check element lengths in multi-BSSID beacons
+
+--- a/umac/scan/dispatcher/src/wlan_scan_utils_api.c
++++ b/umac/scan/dispatcher/src/wlan_scan_utils_api.c
+@@ -2107,7 +2107,7 @@
+ 
+ 	while ((len >= MIN_IE_LEN + 1) && len >= ies[TAG_LEN_POS] + MIN_IE_LEN)
+ 	{
+-		if ((ies[ID_POS] == elem_id) &&
++		if ((ies[ID_POS] == elem_id) && ies[TAG_LEN_POS] &&
+ 		    (ies[ELEM_ID_EXTN_POS] ==
+ 		     WLAN_EXTN_ELEMID_NONINHERITANCE)) {
+ 			return ies;
+@@ -2521,7 +2521,8 @@
+ 
+ 			if (!ninh.non_inh_ie_found &&
+ 			    ninh.extn_len &&
+-			    (tmp_old[0] == WLAN_ELEMID_EXTN_ELEM)) {
++			    (tmp_old[0] == WLAN_ELEMID_EXTN_ELEM) &&
++			    tmp_old[TAG_LEN_POS]) {
+ 				ninh.non_inh_ie_found =
+ 					util_is_noninh_ie(tmp_old[2],
+ 							  extn_elem_list,
+@@ -2566,7 +2567,8 @@
+ 			 */
+ 			tmp_rem_len = subie_len - (tmp - sub_copy);
+ 			if (tmp_old[0] == WLAN_ELEMID_VENDOR &&
+-			    tmp_rem_len >= MIN_VENDOR_TAG_LEN) {
++			    tmp_rem_len >= MIN_VENDOR_TAG_LEN &&
++			    ielen - (tmp_old - ie) >= MIN_VENDOR_TAG_LEN) {
+ 				if (!qdf_mem_cmp(tmp_old + PAYLOAD_START_POS,
+ 						 tmp + PAYLOAD_START_POS,
+ 						 util_oui_header_len(tmp +
+@@ -2595,7 +2597,8 @@
+ 				}
+ 			} else if (tmp_old[0] == WLAN_ELEMID_EXTN_ELEM &&
+ 				   tmp_rem_len >= (MIN_IE_LEN + 1)) {
+-				if (tmp_old[PAYLOAD_START_POS] ==
++				if (tmp_old[TAG_LEN_POS] && tmp[TAG_LEN_POS] &&
++				    tmp_old[PAYLOAD_START_POS] ==
+ 				    tmp[PAYLOAD_START_POS] &&
+ 				    !util_is_ml_ie(tmp)) {
+ 					/* same ie, copy from subelement
+@@ -2927,6 +2930,8 @@
+ 				qdf_mem_free(new_ie);
+ 				return QDF_STATUS_E_INVAL;
+ 			} else if (retval == INVALID_NONTX_PROF) {
++				if (!split_prof_start)
++					mbssid_info.prof_residue = false;
+ 				continue;
+ 			}
+ 

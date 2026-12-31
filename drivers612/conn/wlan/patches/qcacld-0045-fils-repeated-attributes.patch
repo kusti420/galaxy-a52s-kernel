@@ -1,0 +1,21 @@
+a52sxq: qcacld: free the earlier FILS name before the next one is stored
+
+--- a/core/mac/src/pe/lim/lim_process_fils.c
++++ b/core/mac/src/pe/lim/lim_process_fils.c
+@@ -357,6 +357,8 @@
+ 
+ 		switch (tlv->type) {
+ 		case SIR_FILS_EAP_TLV_KEYNAME_NAI:
++			/* free the name of an earlier attribute or answer */
++			qdf_mem_free(auth_info->keyname);
+ 			auth_info->keyname = qdf_mem_malloc(tlv->length);
+ 			if (!auth_info->keyname)
+ 				return 0;
+@@ -380,6 +382,7 @@
+ 			wrapped_data += (tlv->length + 2);
+ 			break;
+ 		case SIR_FILS_EAP_TLV_DOMAIN_NAME:
++			qdf_mem_free(auth_info->domain_name);
+ 			auth_info->domain_name = qdf_mem_malloc(tlv->length);
+ 			if (!auth_info->domain_name)
+ 				return 0;

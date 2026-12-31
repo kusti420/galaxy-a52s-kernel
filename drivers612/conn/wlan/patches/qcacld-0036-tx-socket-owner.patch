@@ -1,0 +1,48 @@
+Row M2: Games and calls lag while something is uploading
+
+TX: keep the socket owner so TCP Small Queues limits the driver queue
+
+--- a/core/hdd/inc/wlan_hdd_softap_tx_rx.h
++++ b/core/hdd/inc/wlan_hdd_softap_tx_rx.h
+@@ -327,11 +327,24 @@
+ 
+ #ifndef QCA_LL_LEGACY_TX_FLOW_CONTROL
+ #if (LINUX_VERSION_CODE > KERNEL_VERSION(3, 19, 0))
+-/**
+- * hdd_skb_orphan() - skb_unshare a cloned packed else skb_orphan
++/*
++ * A socket may keep 1/2^8 s of its pacing rate in the driver, as rmnet does.
++ * That rate runs several times above the real one here. Measured 6 to 9 at 65,
++ * 110 and 425 Mbit/s: 8 is as fast as 6 and cuts the ping to about half.
++ */
++#define HDD_TX_SK_PACING_SHIFT 8
++
++/**
++ * hdd_skb_orphan() - keep the socket owner of a TX packet until completion
+  * @adapter: pointer to HDD adapter
+  * @skb: pointer to skb data packet
+  *
++ * Every TCP packet is a clone. Orphaning it here tells TCP that the packet
++ * has left the host, so TCP Small Queues never limits the flow and a bulk
++ * upload fills the TX descriptor pool, which delays all other traffic.
++ * The owner is released by the skb destructor when the packet is freed.
++ * Clones were already sent without a private copy; that does not change.
++ *
+  * Return: pointer to skb structure
+  */
+ static inline struct sk_buff *hdd_skb_orphan(struct hdd_adapter *adapter,
+@@ -341,12 +354,8 @@
+ 
+ 	hdd_skb_fill_gso_size(adapter->dev, skb);
+ 
+-	if (skb_cloned(skb)) {
+-		++adapter->hdd_stats.tx_rx_stats.
+-			per_cpu[qdf_get_smp_processor_id()].tx_orphaned;
+-		skb_orphan(skb);
+-		return skb;
+-	}
++	/* Let TCP queue enough for aggregation, as mac80211 does */
++	sk_pacing_shift_update(skb->sk, HDD_TX_SK_PACING_SHIFT);
+ 
+ 	if (unlikely(hdd_ctx->config->tx_orphan_enable)) {
+ 		/*

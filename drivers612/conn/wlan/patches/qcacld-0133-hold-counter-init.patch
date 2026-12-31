@@ -1,0 +1,14 @@
+Row CHECKS-3: Internal checks were missing in the Wi-Fi driver, third set
+
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -8105,8 +8105,7 @@ struct hdd_adapter *hdd_open_adapter(str
+ 	qdf_atomic_init(&adapter->gro_disallowed);
+ 
+ 	for (i = 0; i < NET_DEV_HOLD_ID_MAX; i++)
+-		qdf_atomic_init(
+-			&adapter->net_dev_hold_ref_count[NET_DEV_HOLD_ID_MAX]);
++		qdf_atomic_init(&adapter->net_dev_hold_ref_count[i]);
+ 
+ 	/* Add it to the hdd's session list. */
+ 	status = hdd_add_adapter_back(hdd_ctx, adapter);

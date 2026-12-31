@@ -1,0 +1,156 @@
+Row CHECKS-1: Internal checks were missing in the Wi-Fi driver, first set
+
+a52sxq: qcacld: check lengths in connect requests, element stripping and private commands
+
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -329,7 +329,7 @@ static int _hdd_parse_bssid_and_chan(con
+ 	uint8_t        temp_buf[32];
+ 
+ 	/* 12 hexa decimal digits, 5 ':' and '\0' */
+-	uint8_t        mac_addr[18];
++	uint8_t        mac_addr[18] = {0};
+ 
+ 	if (!data || !*data)
+ 		return -EINVAL;
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -14086,7 +14086,7 @@ __wlan_hdd_cfg80211_avoid_freq(struct wi
+ 	struct ch_avoid_ind_type *channel_list;
+ 	struct ch_avoid_ind_type avoid_freq_list;
+ 	enum QDF_GLOBAL_MODE curr_mode;
+-	uint8_t num_args = 0;
++	uint32_t num_args = 0;
+ 
+ 	hdd_enter_dev(wdev->netdev);
+ 
+--- a/components/mlme/core/src/wlan_mlme_main.c
++++ b/components/mlme/core/src/wlan_mlme_main.c
+@@ -3468,7 +3468,7 @@ QDF_STATUS wlan_strip_ie(uint8_t *addn_i
+ 	if (extracted_ie)
+ 		qdf_mem_zero(extracted_ie, eid_max_len + size_of_len_field + 1);
+ 
+-	while (left >= 2) {
++	while (left >= size_of_len_field + 1) {
+ 		elem_id  = ptr[0];
+ 		left -= 1;
+ 		if (size_of_len_field == TWO_BYTE) {
+@@ -3486,9 +3486,10 @@ QDF_STATUS wlan_strip_ie(uint8_t *addn_i
+ 		}
+ 
+ 		if (eid != elem_id ||
+-				(oui && qdf_mem_cmp(oui,
++				(oui && (elem_len < oui_length ||
++					 qdf_mem_cmp(oui,
+ 						&ptr[size_of_len_field + 1],
+-						oui_length))) {
++						oui_length)))) {
+ 			qdf_mem_copy(tmp_buf + tmp_len, &ptr[0],
+ 				     elem_len + size_of_len_field + 1);
+ 			tmp_len += (elem_len + size_of_len_field + 1);
+--- a/core/mac/src/pe/lim/lim_send_management_frames.c
++++ b/core/mac/src/pe/lim/lim_send_management_frames.c
+@@ -2565,7 +2565,8 @@ lim_send_assoc_req_mgmt_frame(struct mac
+ 	    wlan_get_ext_ie_ptr_from_ext_id(SIR_FILS_HLP_OUI_TYPE,
+ 					    SIR_FILS_HLP_OUI_LEN, add_ie,
+ 					    add_ie_len)) {
+-		fils_hlp_ie = qdf_mem_malloc(SIR_FILS_HLP_IE_LEN);
++		/* room for everything that is stripped, and two headers */
++		fils_hlp_ie = qdf_mem_malloc(add_ie_len + 4);
+ 		if (!fils_hlp_ie)
+ 			goto end;
+ 
+@@ -2574,7 +2575,7 @@ lim_send_assoc_req_mgmt_frame(struct mac
+ 				     WLAN_ELEMID_EXTN_ELEM, ONE_BYTE,
+ 				     SIR_FILS_HLP_OUI_TYPE,
+ 				     SIR_FILS_HLP_OUI_LEN, fils_hlp_ie,
+-				     SIR_FILS_HLP_IE_LEN - 2);
++				     add_ie_len);
+ 		if (QDF_IS_STATUS_ERROR(qdf_status)) {
+ 			pe_err("Failed to strip FILS HLP container IE");
+ 			goto end;
+@@ -2586,7 +2587,7 @@ lim_send_assoc_req_mgmt_frame(struct mac
+ 			lim_strip_ie(mac_ctx, add_ie, &add_ie_len,
+ 				     WLAN_ELEMID_FRAGMENT, ONE_BYTE,
+ 				     NULL, 0, &fils_hlp_ie[fils_hlp_ie_len],
+-				     SIR_FILS_HLP_IE_LEN - fils_hlp_ie_len - 2);
++				     current_len);
+ 		if (QDF_IS_STATUS_ERROR(qdf_status)) {
+ 			pe_err("Failed to strip fragment IE of HLP container IE");
+ 			goto end;
+@@ -2683,7 +2684,7 @@ lim_send_assoc_req_mgmt_frame(struct mac
+ 	 */
+ 	if (add_ie_len &&
+ 	    wlan_get_ie_ptr_from_eid(WLAN_ELEMID_VENDOR, add_ie, add_ie_len)) {
+-		vendor_ies = qdf_mem_malloc(MAX_VENDOR_IES_LEN + 2);
++		vendor_ies = qdf_mem_malloc(add_ie_len + 2);
+ 		if (vendor_ies) {
+ 			current_len = add_ie_len;
+ 			qdf_status = lim_strip_ie(mac_ctx, add_ie, &add_ie_len,
+@@ -2691,7 +2692,7 @@ lim_send_assoc_req_mgmt_frame(struct mac
+ 						  NULL,
+ 						  0,
+ 						  vendor_ies,
+-						  MAX_VENDOR_IES_LEN);
++						  current_len);
+ 			if (QDF_IS_STATUS_ERROR(qdf_status)) {
+ 				pe_err("Failed to strip Vendor IEs");
+ 				goto end;
+--- a/core/mac/src/pe/lim/lim_process_sme_req_messages.c
++++ b/core/mac/src/pe/lim/lim_process_sme_req_messages.c
+@@ -4030,6 +4030,13 @@ lim_fill_session_params(struct mac_conte
+ 	int32_t akm;
+ 	struct mlme_legacy_priv *mlme_priv;
+ 
++	if (req->assoc_ie.len > sizeof(pe_join_req->addIEAssoc.addIEdata) ||
++	    req->scan_ie.len > sizeof(pe_join_req->addIEScan.addIEdata)) {
++		pe_err("IEs too long: assoc %d scan %d", req->assoc_ie.len,
++		       req->scan_ie.len);
++		return QDF_STATUS_E_INVAL;
++	}
++
+ 	ie_len = util_scan_entry_ie_len(req->entry);
+ 	bss_len = (uint16_t)(offsetof(struct bss_description,
+ 			   ieFields[0]) + ie_len);
+@@ -4595,6 +4602,11 @@ static void lim_handle_reassoc_req(struc
+ 		goto end;
+ 	}
+ 	session_entry->cm_id = req->cm_id;
++	if (req->assoc_ie.len > sizeof(reassoc_req->addIEAssoc.addIEdata)) {
++		pe_err("Assoc IEs too long: %d", req->assoc_ie.len);
++		ret_code = eSIR_SME_INVALID_PARAMETERS;
++		goto end;
++	}
+ 	ie_len = util_scan_entry_ie_len(req->entry);
+ 	bss_len = (uint16_t)(offsetof(struct bss_description,
+ 			     ieFields[0]) + ie_len);
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -2405,7 +2405,7 @@ void wlan_cm_append_assoc_ies(struct wla
+ {
+ 	uint32_t curr_length = rso_mode_cfg->assoc_ie_length;
+ 
+-	if ((MAC_MAX_ADD_IE_LENGTH - curr_length) < ie_len) {
++	if ((sizeof(rso_mode_cfg->assoc_ie) - curr_length) < ie_len + 2) {
+ 		mlme_err("Appending IE id: %d failed", ie_id);
+ 		return;
+ 	}
+@@ -2483,9 +2483,15 @@ static void cm_update_driver_assoc_ies(s
+ 
+ 	rrm_cap_ie_data = wlan_cm_get_rrm_cap_ie_data();
+ 	/* Re-Assoc IE TLV parameters */
+-	rso_mode_cfg->assoc_ie_length = rso_cfg->assoc_ie.len;
+-	qdf_mem_copy(rso_mode_cfg->assoc_ie, rso_cfg->assoc_ie.ptr,
+-		     rso_mode_cfg->assoc_ie_length);
++	if (rso_cfg->assoc_ie.len > sizeof(rso_mode_cfg->assoc_ie)) {
++		mlme_err("Assoc IE length %d is too long",
++			 rso_cfg->assoc_ie.len);
++		rso_mode_cfg->assoc_ie_length = 0;
++	} else {
++		rso_mode_cfg->assoc_ie_length = rso_cfg->assoc_ie.len;
++		qdf_mem_copy(rso_mode_cfg->assoc_ie, rso_cfg->assoc_ie.ptr,
++			     rso_mode_cfg->assoc_ie_length);
++	}
+ 
+ 	max_tx_pwr_cap = wlan_get_cfg_max_tx_power(psoc, pdev,
+ 					wlan_get_operation_chan_freq(vdev));

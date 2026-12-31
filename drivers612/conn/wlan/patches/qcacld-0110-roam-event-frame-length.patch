@@ -1,0 +1,42 @@
+Row CHECKS-2: Internal checks were missing in the Wi-Fi driver, second set
+
+a52sxq: qcacld: check the length of the frame in the roam event
+
+--- a/components/wmi/src/wmi_unified_roam_tlv.c
++++ b/components/wmi/src/wmi_unified_roam_tlv.c
+@@ -2686,6 +2686,24 @@
+ 	roam_event->notif_params = wmi_event->notif_params;
+ 	roam_event->notif_params1 = wmi_event->notif_params1;
+ 
++	/*
++	 * Only for this reason notif_params1 is the length of the frame, with
++	 * others it carries different data, like a part of the BSSID.
++	 */
++	if (wmi_event->notif_params1 &&
++	    roam_event->reason == ROAM_REASON_DEAUTH) {
++		if (wmi_event->notif_params1 >
++		    param_buf->num_deauth_disassoc_frame) {
++			wmi_err("deauth frame len %u > TLV len %u, vdev %u",
++				wmi_event->notif_params1,
++				param_buf->num_deauth_disassoc_frame,
++				roam_event->vdev_id);
++			return QDF_STATUS_E_FAILURE;
++		}
++		roam_event->deauth_disassoc_frame =
++			param_buf->deauth_disassoc_frame;
++	}
++
+ 	wlan_roam_debug_log(roam_event->vdev_id, DEBUG_ROAM_EVENT,
+ 			    DEBUG_INVALID_PEER_ID, NULL, NULL,
+ 			    roam_event->reason,
+@@ -2713,10 +2731,6 @@
+ 		    hw_mode_trans_ind);
+ 		roam_event->hw_mode_trans_ind = hw_mode_trans_ind;
+ 	}
+-
+-	if (wmi_event->notif_params1)
+-		roam_event->deauth_disassoc_frame =
+-			param_buf->deauth_disassoc_frame;
+ end:
+ 	return status;
+ }

@@ -18,11 +18,6 @@ and test scripts, and the notes needed to understand them. There are no kernel i
 ramdisks or firmware in the tree; prebuilt test images are published separately (see
 [Download](#download)).
 
-## Linux 5.4
-
-The ROM also offers a 5.4 kernel: bone-machine's kernel for the A52s 5G with our changes. Source, build script and credits are in
-[`kernel-5.4/`](kernel-5.4/README.md).
-
 ## Download
 
 Prebuilt **alpha** images are published as GitHub Releases of this repository (the Releases
@@ -204,7 +199,7 @@ SPDX identifiers found in the exported files, by directory:
 | `drivers612/audio` | GPL-2.0-only (18), GPL-2.0-or-later (2), GPL-2.0 (1) |
 | `drivers612/boarddt` | GPL-2.0 (35), BSD-3-Clause (4) |
 | `drivers612/camera` | GPL-2.0-only (25), GPL-2.0 WITH Linux-syscall-note (6), GPL-2.0-only WITH Linux-syscall-note (3) |
-| `drivers612/conn` | GPL-2.0-only (17), BSD-3-Clause (3), GPL-2.0 (3), GPL-2.0-only WITH Linux-syscall-note (3) |
+| `drivers612/conn` | GPL-2.0-only (19), BSD-3-Clause (3), GPL-2.0 (3), GPL-2.0-only WITH Linux-syscall-note (3) |
 | `drivers612/debug` | GPL-2.0 (5) |
 | `drivers612/display` | GPL-2.0-only (9), GPL-2.0 (3) |
 | `drivers612/fingerprint` | GPL-2.0-only (3) |
@@ -215,7 +210,7 @@ SPDX identifiers found in the exported files, by directory:
 | `drivers612/power` | GPL-2.0 (41) |
 | `drivers612/qfprom-sys` | GPL-2.0-only (1) |
 | `drivers612/realboot` | GPL-2.0 (19), GPL-2.0-only (8), BSD-3-Clause (1) |
-| `drivers612/samsung-oneui` | GPL-2.0-only (38), GPL-2.0 (25), GPL-2.0-or-later (6), GPL-2.0+ (1) |
+| `drivers612/samsung-oneui` | GPL-2.0-only (39), GPL-2.0 (25), GPL-2.0-or-later (6), GPL-2.0+ (1) |
 | `drivers612/secure` | GPL-2.0-only (17), BSD-3-Clause (4), GPL-2.0 WITH Linux-syscall-note (3), GPL-2.0-only WITH Linux-syscall-note (1) |
 | `drivers612/sensors-factory` | GPL-2.0 (2) |
 | `drivers612/suspend` | GPL-2.0-only (1) |

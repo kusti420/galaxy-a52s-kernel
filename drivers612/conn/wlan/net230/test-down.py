@@ -7,6 +7,7 @@ def fn(heading):
 src=src.split('int main(void)')[0].replace('struct icnss_priv {','''struct icnss_priv {
  bool wpss_supported,notif_crashed,wpss_self_recovery_enabled,is_ssr,force_err_fatal,early_crash_ind,allow_recursive_recovery;
  struct {int wlan_en_gpio;} pinctrl_info;
+ int recovery_timer, fw_ready_timeout_work;
 ''').replace('int pm_suspend_err,','struct {int root_pd_crash,root_pd_shutdown;} recovery; int pm_suspend_err,')
 src+=r'''
 #include <stdlib.h>
@@ -28,7 +29,10 @@ struct qcom_ssr_notify_data {bool crashed;};
 #define icnss_update_shutdown_state_to_fw(...)
 #define icnss_call_driver_uevent(p,t,d) ((void)(d))
 #define notifier_from_errno(x) (x)
-#define mod_timer(...) ((void)0)
+#define mod_timer(t,when) (*(t)=1)
+/* both wait for a running handler, which may take the slot lock */
+#define timer_delete_sync(t) (assert(!locked), *(t)=0)
+#define cancel_work_sync(w) (assert(!locked), *(w)=0)
 static int fault;
 static void *live;
 #define kzalloc(n,g) (live=fault==1?NULL:calloc(1,n))
@@ -44,8 +48,10 @@ int main(void){
  struct qcom_ssr_notify_data notif={true};
  assert(!send(ICNSS_TRIGGER_SSR));
  assert(send(ICNSS_POWER_SAVE_ENTER)==-EBUSY);
+ p.recovery_timer=p.fw_ready_timeout_work=2;	/* left by the previous restart */
  icnss_wpss_notifier_nb(&nb,QCOM_SSR_BEFORE_SHUTDOWN,&notif);
  assert(p.state&ICNSS_FW_DOWN);
+ assert(p.recovery_timer==(fault!=1) && !p.fw_ready_timeout_work);
  icnss_wpss_notifier_nb(&nb,QCOM_SSR_AFTER_SHUTDOWN,&notif);
  assert(send(ICNSS_POWER_SAVE_ENTER)<0);
  if(live){leaks++;printf("leaked event payload\n");free(live);live=NULL;}

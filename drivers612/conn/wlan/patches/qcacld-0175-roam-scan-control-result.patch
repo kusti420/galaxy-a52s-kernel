@@ -1,0 +1,209 @@
+qcacld: return the result of SETROAMSCANCONTROL 0
+
+The command clears the specific roam scan channels on the host and in the
+firmware, but it ignored whether the firmware got the change. Clear and send
+them with the roam lock held and return the error. The change is remembered: the
+same command, the end of a roam or the next start of roaming sends it. The
+static channels are cleared first, since the firmware prefers them.
+
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -4090,9 +4090,19 @@
+ 
+ 	rso_cfg = wlan_cm_get_rso_config(vdev);
+ 	if (rso_cfg && rso_cfg->is_roam_freqs_deferred) {
+-		cm_fill_rso_channel_list(psoc, vdev, rso_cfg, &chan_info,
+-					 REASON_CHANNEL_LIST_CHANGED);
+-		status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
++		/* The specific channels may be cleared, firmware keeps them */
++		if (!rso_cfg->cfg_param.specific_chan_info.num_chan) {
++			chan_info.vdev_id = vdev_id;
++			chan_info.chan_cache_type = CHANNEL_LIST_STATIC;
++			status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id,
++							     &chan_info);
++		}
++		if (QDF_IS_STATUS_SUCCESS(status)) {
++			cm_fill_rso_channel_list(psoc, vdev, rso_cfg, &chan_info,
++						 REASON_CHANNEL_LIST_CHANGED);
++			status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id,
++							     &chan_info);
++		}
+ 		if (QDF_IS_STATUS_ERROR(status)) {
+ 			mlme_err("vdev %d: channel list not sent, status %d",
+ 				 vdev_id, status);
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
+@@ -334,6 +334,16 @@
+ 			   enum roam_cfg_param roam_cfg_type,
+ 			   struct cm_roam_values_copy *src_config);
+ 
++/**
++ * wlan_cm_clear_roam_scan_channels() - Clear the specific roam scan channels
++ * @psoc: psoc pointer
++ * @vdev_id: vdev id
++ *
++ * Return: QDF_STATUS_SUCCESS if firmware does not use them any more, or not when
++ * it can roam again. After an error the same request sends the change again.
++ */
++QDF_STATUS wlan_cm_clear_roam_scan_channels(struct wlan_objmgr_psoc *psoc,
++					    uint8_t vdev_id);
+ 
+ struct rso_config *wlan_cm_get_rso_config_fl(struct wlan_objmgr_vdev *vdev,
+ 					     const char *func, uint32_t line);
+--- a/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
++++ b/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
+@@ -1364,6 +1364,67 @@
+ 	return status;
+ }
+ 
++QDF_STATUS wlan_cm_clear_roam_scan_channels(struct wlan_objmgr_psoc *psoc,
++					    uint8_t vdev_id)
++{
++	struct wlan_mlme_psoc_ext_obj *mlme_obj;
++	struct wlan_objmgr_vdev *vdev;
++	struct rso_config *rso_cfg;
++	QDF_STATUS status = QDF_STATUS_SUCCESS;
++
++	mlme_obj = mlme_get_psoc_ext_obj(psoc);
++	if (!mlme_obj)
++		return QDF_STATUS_E_FAILURE;
++
++	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
++						    WLAN_MLME_CM_ID);
++	if (!vdev) {
++		mlme_err("vdev object is NULL");
++		return QDF_STATUS_E_INVAL;
++	}
++
++	/* A vdev which cannot roam has no list */
++	rso_cfg = wlan_cm_get_rso_config(vdev);
++	if (!rso_cfg)
++		goto release_ref;
++
++	status = cm_roam_acquire_lock(vdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		goto release_ref;
++
++	cm_flush_roam_channel_list(&rso_cfg->cfg_param.specific_chan_info);
++	if (!mlme_obj->cfg.lfr.roam_scan_offload_enabled)
++		goto release_lock;
++
++	/* Until firmware has the change */
++	rso_cfg->is_roam_freqs_deferred = true;
++	if (!MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, vdev_id))
++		goto release_lock;
++
++	/*
++	 * Clear the static channels in firmware, then bring the dynamic channels
++	 */
++	status = wlan_roam_update_cfg(psoc, vdev_id, REASON_FLUSH_CHANNEL_LIST);
++	if (QDF_IS_STATUS_SUCCESS(status))
++		status = wlan_roam_update_cfg(psoc, vdev_id,
++					      REASON_CHANNEL_LIST_CHANGED);
++	if (QDF_IS_STATUS_SUCCESS(status))
++		rso_cfg->is_roam_freqs_deferred = false;
++	else if (!cm_is_vdev_connected(vdev))
++		/* Firmware stops to roam, the next RSO start brings the list */
++		status = QDF_STATUS_SUCCESS;
++	else
++		mlme_err("vdev %d: roam scan channels not cleared, status %d",
++			 vdev_id, status);
++
++release_lock:
++	cm_roam_release_lock(vdev);
++release_ref:
++	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
++
++	return status;
++}
++
+ QDF_STATUS
+ wlan_cm_roam_cfg_set_value(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+ 			   enum roam_cfg_param roam_cfg_type,
+--- a/core/hdd/src/wlan_hdd_ioctl.c
++++ b/core/hdd/src/wlan_hdd_ioctl.c
+@@ -4527,6 +4527,7 @@
+ 	int ret = 0;
+ 	uint8_t *value = command;
+ 	uint8_t roam_scan_control = 0;
++	QDF_STATUS status;
+ 
+ 	/* Move pointer to ahead of SETROAMSCANCONTROL<delimiter> */
+ 	value = value + command_len + 1;
+@@ -4551,9 +4552,14 @@
+ 		goto exit;
+ 	}
+ 
+-	sme_set_roam_scan_control(hdd_ctx->mac_handle,
+-				  adapter->vdev_id,
+-				  roam_scan_control);
++	/* An interface which is down has no channel list */
++	if (adapter->vdev_id == WLAN_UMAC_VDEV_ID_MAX)
++		goto exit;
++
++	status = sme_set_roam_scan_control(hdd_ctx->mac_handle,
++					   adapter->vdev_id,
++					   roam_scan_control);
++	ret = qdf_status_to_os_return(status);
+ 
+ exit:
+ 	return ret;
+--- a/core/sme/src/common/sme_api.c
++++ b/core/sme/src/common/sme_api.c
+@@ -6419,10 +6419,6 @@
+ {
+ 	struct mac_context *mac = MAC_CONTEXT(mac_handle);
+ 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+-	struct rso_chan_info *specific_channel_info;
+-	struct wlan_objmgr_vdev *vdev;
+-	struct rso_config *rso_cfg;
+-	struct rso_cfg_params *cfg_params;
+ 
+ 	MTRACE(qdf_trace(QDF_MODULE_ID_SME,
+ 			 TRACE_CODE_SME_RX_HDD_SET_SCANCTRL, NO_SESSION, 0));
+@@ -6436,20 +6432,6 @@
+ 	status = sme_acquire_global_lock(&mac->sme);
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		return status;
+-	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(mac->pdev, sessionId,
+-						    WLAN_LEGACY_SME_ID);
+-	if (!vdev) {
+-		sme_err("vdev object is NULL for vdev %d", sessionId);
+-		sme_release_global_lock(&mac->sme);
+-		return QDF_STATUS_E_INVAL;
+-	}
+-	rso_cfg = wlan_cm_get_rso_config(vdev);
+-	if (!rso_cfg) {
+-		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
+-		sme_release_global_lock(&mac->sme);
+-		return QDF_STATUS_E_INVAL;
+-	}
+-	cfg_params = &rso_cfg->cfg_param;
+ 	sme_debug("LFR runtime successfully set roam scan control to %d - old value is %d",
+ 		  roamScanControl,
+ 		  mac->mlme_cfg->lfr.rso_user_config.roam_scan_control);
+@@ -6459,23 +6441,9 @@
+ 		 * is set to 0. If any preffered channel list is configured,
+ 		 * that will be sent to firmware for further roam scans.
+ 		 */
+-		sme_debug("LFR runtime successfully cleared roam scan cache");
+-		specific_channel_info = &cfg_params->specific_chan_info;
+-		wlan_cm_flush_roam_channel_list(specific_channel_info);
+-		if (mac->mlme_cfg->lfr.roam_scan_offload_enabled) {
+-		/** Clear the static channel in FW by REASON_FLUSH_CHANNEL_LIST
+-		 *  and then append channel list with dynamic channels in the FW
+-		 *  using REASON_CHANNEL_LIST_CHANGED.
+-		 */
+-			wlan_roam_update_cfg(mac->psoc, sessionId,
+-					    REASON_FLUSH_CHANNEL_LIST);
+-
+-			wlan_roam_update_cfg(mac->psoc, sessionId,
+-					    REASON_CHANNEL_LIST_CHANGED);
+-		}
++		status = wlan_cm_clear_roam_scan_channels(mac->psoc, sessionId);
+ 	}
+ 	mac->mlme_cfg->lfr.rso_user_config.roam_scan_control = roamScanControl;
+-	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
+ 	sme_release_global_lock(&mac->sme);
+ 
+ 	return status;

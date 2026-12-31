@@ -1,0 +1,247 @@
+Row UP2-V8: With many known access points the login to a new one was slower
+
+qcacmn: an entry added by a roam ends with the PMK it shares
+
+A roam adds an entry for the new AP with the PMK of the AP before. Userspace
+does not know it and deletes only the entry of the first AP, which takes the
+others with the same PMK along. When that entry had made room in a full table
+the delete found nothing and the PMK stayed in use. Note the first AP in the
+entries that share its PMK, and let them go when it is deleted or gets another
+PMK. The entry of the connected AP does not make room any more.
+
+--- a/umac/cmn_services/crypto/inc/wlan_crypto_global_def.h
++++ b/umac/cmn_services/crypto/inc/wlan_crypto_global_def.h
+@@ -269,6 +269,8 @@
+ /**
+  * struct wlan_crypto_pmksa - structure of crypto to contain pmkid
+  * @bssid: bssid for which pmkid is saved
++ * @pmk_bssid: bssid whose entry had this pmk first, zero if it is this one. The
++ *             pmk ends with that entry, also when it had to make room before.
+  * @pmkid: pmkid info
+  * @pmk: pmk info
+  * @pmk_len: pmk len
+@@ -284,6 +286,7 @@
+  */
+ struct wlan_crypto_pmksa {
+ 	struct qdf_mac_addr bssid;
++	struct qdf_mac_addr pmk_bssid;
+ 	uint8_t    pmkid[PMKID_LEN];
+ 	uint8_t    pmk[MAX_PMK_LEN];
+ 	uint8_t    pmk_len;
+--- a/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
++++ b/umac/cmn_services/crypto/src/wlan_crypto_global_api.c
+@@ -352,47 +352,120 @@
+  * wlan_crypto_pmksa_evict_slot() - Pick the entry that makes room in a full
+  * PMKSA cache
+  * @crypto_params: crypto params with the full PMKSA table
++ * @conn_bssid: the connected AP, zero if there is none
+  *
+  * An expired entry goes first, then the oldest entry without a lifetime (added
+- * by a roam), then the oldest of the others.
++ * by a roam), then the oldest of the others. The entry of the connected AP is in
++ * use and stays.
+  *
+  * Return: slot index
+  */
+ static uint8_t
+-wlan_crypto_pmksa_evict_slot(struct wlan_crypto_params *crypto_params)
++wlan_crypto_pmksa_evict_slot(struct wlan_crypto_params *crypto_params,
++			     struct qdf_mac_addr *conn_bssid)
+ {
+ 	qdf_time_t now = qdf_get_system_timestamp();
+-	struct wlan_crypto_pmksa *entry, *victim;
++	struct wlan_crypto_pmksa *entry, *victim = NULL;
+ 	uint8_t i, slot = 0;
+ 
+ 	for (i = 0; i < WLAN_CRYPTO_MAX_PMKID; i++) {
+ 		entry = crypto_params->pmksa[i];
++		if (!qdf_is_macaddr_zero(conn_bssid) &&
++		    qdf_is_macaddr_equal(conn_bssid, &entry->bssid))
++			continue;
++
+ 		if (entry->pmk_lifetime && entry->pmk_entry_ts &&
+ 		    now - entry->pmk_entry_ts >=
+ 		    (qdf_time_t)entry->pmk_lifetime * 1000)
+ 			return i;
+ 
+-		victim = crypto_params->pmksa[slot];
+-		if (!entry->pmk_lifetime != !victim->pmk_lifetime) {
+-			if (!entry->pmk_lifetime)
+-				slot = i;
+-		} else if (entry->pmk_entry_ts < victim->pmk_entry_ts) {
+-			slot = i;
++		if (victim && !entry->pmk_lifetime != !victim->pmk_lifetime) {
++			if (entry->pmk_lifetime)
++				continue;
++		} else if (victim &&
++			   entry->pmk_entry_ts >= victim->pmk_entry_ts) {
++			continue;
+ 		}
++		victim = entry;
++		slot = i;
+ 	}
+ 
+ 	return slot;
+ }
+ 
++static bool wlan_crypto_is_same_pmk(struct wlan_crypto_pmksa *a,
++				    struct wlan_crypto_pmksa *b)
++{
++	return a->pmk_len && a->pmk_len == b->pmk_len &&
++	       !qdf_mem_cmp(a->pmk, b->pmk, a->pmk_len);
++}
++
++/**
++ * wlan_crypto_set_pmk_bssid() - Note for which AP a PMK was added first
++ * @crypto_params: crypto params with the PMKSA table
++ * @pmksa: new entry
++ *
++ * Userspace does not know the entry that a roam adds with the PMK of the AP
++ * before. It only deletes the entry of that AP, which may be out of the table by
++ * then.
++ */
++static void wlan_crypto_set_pmk_bssid(struct wlan_crypto_params *crypto_params,
++				      struct wlan_crypto_pmksa *pmksa)
++{
++	struct wlan_crypto_pmksa *entry;
++	uint8_t i;
++
++	for (i = 0; i < WLAN_CRYPTO_MAX_PMKID; i++) {
++		entry = crypto_params->pmksa[i];
++		if (!entry || !wlan_crypto_is_same_pmk(entry, pmksa))
++			continue;
++
++		if (qdf_is_macaddr_zero(&entry->pmk_bssid))
++			qdf_copy_macaddr(&pmksa->pmk_bssid, &entry->bssid);
++		else
++			qdf_copy_macaddr(&pmksa->pmk_bssid, &entry->pmk_bssid);
++		return;
++	}
++}
++
++/**
++ * wlan_crypto_is_pmksa_replaced() - Does an entry go when another one is set or
++ * deleted
++ * @entry: entry of the table
++ * @pmksa: entry to set or delete, without a pmk if it is to be deleted
++ *
++ * Return: true if @entry goes
++ */
++static bool wlan_crypto_is_pmksa_replaced(struct wlan_crypto_pmksa *entry,
++					  struct wlan_crypto_pmksa *pmksa)
++{
++	if (pmksa->ssid_len)
++		return !qdf_mem_cmp(pmksa->ssid, entry->ssid,
++				    pmksa->ssid_len) &&
++		       !qdf_mem_cmp(pmksa->cache_id, entry->cache_id,
++				    WLAN_CACHE_ID_LEN);
++
++	if (qdf_is_macaddr_zero(&pmksa->bssid))
++		return false;
++
++	if (qdf_is_macaddr_equal(&pmksa->bssid, &entry->bssid))
++		return true;
++
++	return qdf_is_macaddr_equal(&pmksa->bssid, &entry->pmk_bssid) &&
++	       !wlan_crypto_is_same_pmk(entry, pmksa);
++}
++
+ static
+ QDF_STATUS wlan_crypto_set_pmksa(struct wlan_crypto_params *crypto_params,
+-				 struct wlan_crypto_pmksa *pmksa)
++				 struct wlan_crypto_pmksa *pmksa,
++				 struct qdf_mac_addr *conn_bssid)
+ {
+ 	uint8_t i, first_available_slot = 0;
+ 	bool slot_found = false;
+ 
+ 	/* Delete the old entry and then Add new entry */
+ 	wlan_crypto_del_pmksa(crypto_params, pmksa);
++	wlan_crypto_set_pmk_bssid(crypto_params, pmksa);
+ 
+ 	/* find the empty slot as duplicate is already deleted */
+ 	for (i = 0; i < WLAN_CRYPTO_MAX_PMKID; i++) {
+@@ -405,7 +478,7 @@
+ 
+ 	if (i == WLAN_CRYPTO_MAX_PMKID && !slot_found) {
+ 		first_available_slot =
+-			wlan_crypto_pmksa_evict_slot(crypto_params);
++			wlan_crypto_pmksa_evict_slot(crypto_params, conn_bssid);
+ 		crypto_debug("PMKSA: cache full, drop the entry at index=%d",
+ 			     first_available_slot);
+ 		qdf_mem_zero(crypto_params->pmksa[first_available_slot],
+@@ -434,22 +507,9 @@
+ 
+ 		valid_entries_in_table++;
+ 
+-		if (!pmksa->ssid_len &&
+-		    !qdf_is_macaddr_zero(&pmksa->bssid) &&
+-		    qdf_is_macaddr_equal(&pmksa->bssid,
+-					 &crypto_params->pmksa[i]->bssid)) {
+-			match_found = true;
+-		} else if (pmksa->ssid_len &&
+-			   !qdf_mem_cmp(pmksa->ssid,
+-					crypto_params->pmksa[i]->ssid,
+-					pmksa->ssid_len) &&
+-			   !qdf_mem_cmp(pmksa->cache_id,
+-					crypto_params->pmksa[i]->cache_id,
+-					WLAN_CACHE_ID_LEN)) {
++		if (wlan_crypto_is_pmksa_replaced(crypto_params->pmksa[i],
++						  pmksa)) {
+ 			match_found = true;
+-		}
+-
+-		if (match_found) {
+ 			qdf_mem_copy(del_pmk, crypto_params->pmksa[i]->pmk,
+ 				     crypto_params->pmksa[i]->pmk_len);
+ 			/* Free matching entry */
+@@ -478,12 +538,10 @@
+ 			}
+ 			/* reset stored pmk */
+ 			qdf_mem_zero(del_pmk, MAX_PMK_LEN);
+-
+-			return QDF_STATUS_SUCCESS;
+ 		}
+ 	}
+ 
+-	if (i == WLAN_CRYPTO_MAX_PMKID && !match_found)
++	if (!match_found)
+ 		crypto_debug("No such pmksa entry exists: valid entries:%d",
+ 			     valid_entries_in_table);
+ 
+@@ -566,6 +624,8 @@
+ 	struct wlan_crypto_comp_priv *crypto_priv;
+ 	struct wlan_crypto_params *crypto_params;
+ 	struct wlan_crypto_pmksa *pmkid_cache = NULL;
++	struct qdf_mac_addr conn_bssid = QDF_MAC_ADDR_ZERO_INIT;
++	struct wlan_objmgr_peer *peer;
+ 	enum QDF_OPMODE op_mode;
+ 
+ 	op_mode = wlan_vdev_mlme_get_opmode(vdev);
+@@ -585,6 +645,16 @@
+ 		return QDF_STATUS_E_INVAL;
+ 	}
+ 
++	if (set) {
++		peer = wlan_objmgr_vdev_try_get_bsspeer(vdev, WLAN_CRYPTO_ID);
++		if (peer) {
++			qdf_mem_copy(conn_bssid.bytes,
++				     wlan_peer_get_macaddr(peer),
++				     QDF_MAC_ADDR_SIZE);
++			wlan_objmgr_peer_release_ref(peer, WLAN_CRYPTO_ID);
++		}
++	}
++
+ 	crypto_params = &crypto_priv->crypto_params;
+ 	qdf_spin_lock_bh(&crypto_priv->pmksa_lock);
+ 	if (set) {
+@@ -599,7 +669,8 @@
+ 			return QDF_STATUS_E_EXISTS;
+ 		}
+ 
+-		status = wlan_crypto_set_pmksa(crypto_params, pmksa);
++		status = wlan_crypto_set_pmksa(crypto_params, pmksa,
++					       &conn_bssid);
+ 		/* Set pmksa */
+ 	} else {
+ 		/* del pmksa */

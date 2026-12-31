@@ -1,0 +1,119 @@
+qcacld: a resume which cannot send the blacklist reports it
+
+A change of the blacklist during a suspend is reported as done and left to
+the resume. The resume ignored the result, so the firmware could go on with
+the old list. Return it, the resume and the way back of a refused suspend then
+start the recovery as for the other components.
+
+In a recovery and without a pdev there is no list to send.
+
+diff --git a/components/blacklist_mgr/core/inc/wlan_blm_core.h b/components/blacklist_mgr/core/inc/wlan_blm_core.h
+index 92ff349..af71c24 100644
+--- a/components/blacklist_mgr/core/inc/wlan_blm_core.h
++++ b/components/blacklist_mgr/core/inc/wlan_blm_core.h
+@@ -200,9 +200,9 @@ blm_send_reject_ap_list_to_fw(struct wlan_objmgr_pdev *pdev,
+  *
+  * This API will send the blacklist BSSIDs to FW.
+  *
+- * Return: None
++ * Return: QDF_STATUS_SUCCESS if FW has the list which is in force, else error
+  */
+-void blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc);
++QDF_STATUS blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc);
+ #else
+ static inline QDF_STATUS
+ blm_send_reject_ap_list_to_fw(struct wlan_objmgr_pdev *pdev,
+@@ -212,9 +212,10 @@ blm_send_reject_ap_list_to_fw(struct wlan_objmgr_pdev *pdev,
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
+-static inline void
++static inline QDF_STATUS
+ blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc)
+ {
++	return QDF_STATUS_SUCCESS;
+ }
+ #endif
+ 
+diff --git a/components/blacklist_mgr/core/src/wlan_blm_core.c b/components/blacklist_mgr/core/src/wlan_blm_core.c
+index 04f5e64..50f8b5e 100644
+--- a/components/blacklist_mgr/core/src/wlan_blm_core.c
++++ b/components/blacklist_mgr/core/src/wlan_blm_core.c
+@@ -940,7 +940,7 @@ static uint8_t blm_count_bssid_of_type(qdf_list_t *reject_ap_list,
+ 	return count;
+ }
+ 
+-void blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc)
++QDF_STATUS blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc)
+ {
+ 	struct blm_config *cfg;
+ 	struct wlan_objmgr_pdev *pdev;
+@@ -951,19 +951,21 @@ void blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc)
+ 	blm_psoc_obj = blm_get_psoc_obj(psoc);
+ 	if (!blm_psoc_obj) {
+ 		blm_err("BLM psoc obj NULL");
+-		return;
++		return QDF_STATUS_E_INVAL;
+ 	}
+ 
+ 	pdev = wlan_objmgr_get_pdev_by_id(psoc, blm_psoc_obj->pdev_id,
+ 					  WLAN_MLME_CM_ID);
+ 	if (!pdev) {
+-		blm_err("pdev obj NULL");
+-		return;
++		/* The list belongs to the pdev, without one there is none */
++		blm_debug("pdev obj NULL");
++		return QDF_STATUS_SUCCESS;
+ 	}
+ 
+ 	blm_ctx = blm_get_pdev_obj(pdev);
+ 	if (!blm_ctx) {
+ 		blm_err("BLM pdev obj NULL");
++		status = QDF_STATUS_E_INVAL;
+ 		goto end;
+ 	}
+ 
+@@ -974,11 +976,14 @@ void blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc)
+ 	}
+ 
+ 	cfg = &blm_psoc_obj->blm_cfg;
+-	blm_send_reject_ap_list_to_fw(pdev, &blm_ctx->reject_ap_list, cfg);
++	status = blm_send_reject_ap_list_to_fw(pdev, &blm_ctx->reject_ap_list,
++					       cfg);
+ 	qdf_mutex_release(&blm_ctx->reject_ap_list_lock);
+ 
+ end:
+ 	wlan_objmgr_pdev_release_ref(pdev, WLAN_MLME_CM_ID);
++
++	return status;
+ }
+ 
+ static void blm_store_pdevid_in_blm_psocpriv(struct wlan_objmgr_pdev *pdev)
+diff --git a/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c b/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c
+index 4d0f422..0f8622a 100644
+--- a/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c
++++ b/components/blacklist_mgr/dispatcher/src/wlan_blm_ucfg_api.c
+@@ -23,6 +23,7 @@
+ #include <wlan_blm_core.h>
+ #include <wlan_blm_api.h>
+ #include "wlan_pmo_obj_mgmt_api.h"
++#include "qdf_platform.h"
+ 
+ QDF_STATUS ucfg_blm_init(void)
+ {
+@@ -153,8 +154,13 @@ static QDF_STATUS
+ ucfg_blm_resume_handler(struct wlan_objmgr_psoc *psoc, void *arg)
+ {
+ 	ucfg_blm_psoc_set_suspended(psoc, false);
+-	blm_update_reject_ap_list_to_fw(psoc);
+-	return QDF_STATUS_SUCCESS;
++
++	/* The recovery throws the target and the pdev with its list away */
++	if (qdf_is_recovering())
++		return QDF_STATUS_SUCCESS;
++
++	/* A change during the suspend is reported as done, so this must work */
++	return blm_update_reject_ap_list_to_fw(psoc);
+ }
+ 
+ static inline void

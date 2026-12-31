@@ -1,0 +1,45 @@
+Row VA4: Wi-Fi commands could stall after one rejected command
+
+--- a/umac/cmn_services/serialization/src/wlan_serialization_internal.c
++++ b/umac/cmn_services/serialization/src/wlan_serialization_internal.c
+@@ -99,6 +99,7 @@
+ 	struct wlan_ser_vdev_obj *ser_vdev_obj;
+ 	struct wlan_serialization_vdev_queue *vdev_queue;
+ 	bool active_queue;
++	uint16_t blocking_cmd_waiting;
+ 
+ 	/* Enqueue process
+ 	 * 1) peek through command structure and see what is the command type
+@@ -208,9 +209,16 @@
+ 		}
+ 	}
+ 
++	/*
++	 * This check counts a blocking command which has to wait. Only the
++	 * removal from the pending queue lowers the count again, so an exit
++	 * which leaves the command out of that queue takes it back.
++	 */
++	blocking_cmd_waiting = pdev_queue->blocking_cmd_waiting;
+ 	active_queue = wlan_serialization_is_active_cmd_allowed(cmd);
+ 
+ 	if (wlan_serialization_is_cmd_present_queue(cmd, active_queue)) {
++		pdev_queue->blocking_cmd_waiting = blocking_cmd_waiting;
+ 		wlan_serialization_release_lock(&pdev_queue->pdev_queue_lock);
+ 		ser_err("duplicate command, reject cmd id %d type %d",
+ 			cmd->cmd_id, cmd->cmd_type);
+@@ -220,6 +228,7 @@
+ 	if (wlan_serialization_remove_front(
+ 				&pdev_queue->cmd_pool_list,
+ 				&nnode) != QDF_STATUS_SUCCESS) {
++		pdev_queue->blocking_cmd_waiting = blocking_cmd_waiting;
+ 		wlan_serialization_release_lock(&pdev_queue->pdev_queue_lock);
+ 		ser_err("Failed to get cmd buffer from global pool cmd id %d type %d",
+ 			cmd->cmd_id, cmd->cmd_type);
+@@ -256,6 +265,7 @@
+ 		wlan_serialization_insert_back(
+ 			&pdev_queue->cmd_pool_list,
+ 			&cmd_list->pdev_node);
++		pdev_queue->blocking_cmd_waiting = blocking_cmd_waiting;
+ 		wlan_serialization_release_lock(&pdev_queue->pdev_queue_lock);
+ 		ser_err("Failed to add cmd id %d type %d to active/pending queue",
+ 			cmd->cmd_id, cmd->cmd_type);

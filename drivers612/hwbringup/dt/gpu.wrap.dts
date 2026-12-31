@@ -4,4 +4,4 @@
 #include <dt-bindings/interconnect/qcom,yupik.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
-#include "./drivers612/gpu-video/gpu/a52sxq-gpu.dtsi"
+#include "$HOME/git/a52sxq-mainline/drivers612/gpu-video/gpu/a52sxq-gpu.dtsi"

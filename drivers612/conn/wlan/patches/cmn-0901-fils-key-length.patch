@@ -1,0 +1,17 @@
+a52sxq: qca-wifi-host-cmn: check the FILS key length before storing it
+
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_util.c	2026-12-23 12:41:57.877148394 +0200
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_util.c	2026-12-23 12:41:57.923165851 +0200
+@@ -304,6 +304,12 @@
+ 	int32_t cipher;
+ 	enum wlan_crypto_cipher_type cipher_type = WLAN_CRYPTO_CIPHER_NONE;
+ 
++	/* The length comes from the association response of the access point. */
++	if (key_length > sizeof(crypto_key->keyval)) {
++		mlme_err("Invalid FILS key length %d", key_length);
++		return;
++	}
++
+ 	if (unicast)
+ 		cipher = wlan_crypto_get_param(cm_ctx->vdev,
+ 					       WLAN_CRYPTO_PARAM_UCAST_CIPHER);

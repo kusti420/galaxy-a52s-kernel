@@ -1,0 +1,160 @@
+Row VA2: Connecting to a WPA3 network could hang with weak signal
+
+--- a/core/mac/src/sys/legacy/src/platform/inc/sys_wrapper.h
++++ b/core/mac/src/sys/legacy/src/platform/inc/sys_wrapper.h
+@@ -78,11 +78,21 @@
+ #define TX_AIRGO_TMR_SIGNATURE   0xDEADBEEF
+ 
+ #ifdef TIMER_MANAGER
+-#define  tx_timer_create(a, b, c, d, e, f, g, h)    tx_timer_create_intern_debug((void *)a, b, c, d, e, f, g, h, __FILE__, __LINE__)
++#define  tx_timer_create_type(t, a, b, c, d, e, f, g, h)    tx_timer_create_intern_debug((void *)a, b, c, d, e, f, g, h, t, __FILE__, __LINE__)
+ #else
+-#define  tx_timer_create(a, b, c, d, e, f, g, h)    tx_timer_create_intern((void *)a, b, c, d, e, f, g, h)
++#define  tx_timer_create_type(t, a, b, c, d, e, f, g, h)    tx_timer_create_intern((void *)a, b, c, d, e, f, g, h, t)
+ #endif
+ 
++/* Deferrable: on an idle CPU it expires only when something else wakes it */
++#define  tx_timer_create(...) \
++	tx_timer_create_type(QDF_TIMER_TYPE_SW, __VA_ARGS__)
++/*
++ * Expires in time on an idle CPU as well. For one-shot timers which run only
++ * while a connection is being set up and which the setup waits for.
++ */
++#define  tx_timer_create_wake(...) \
++	tx_timer_create_type(QDF_TIMER_TYPE_WAKE_APPS, __VA_ARGS__)
++
+ /*--------------------------------------------------------------------*/
+ /* Timer structure                                                    */
+ /* This structure is used to implement ThreadX timer facility.  Just  */
+@@ -119,13 +129,14 @@
+ 						       uint32_t),
+ 				      uint32_t, uint64_t,
+ 				      uint64_t, uint64_t,
++				      QDF_TIMER_TYPE timer_type,
+ 				      char *fileName,
+ 				      uint32_t lineNum);
+ #else
+ uint32_t tx_timer_create_intern(void *, TX_TIMER *, char *,
+ 				void (*)(void *, uint32_t),
+ 				uint32_t, uint64_t, uint64_t,
+-				uint64_t);
++				uint64_t, QDF_TIMER_TYPE timer_type);
+ #endif
+ uint32_t tx_timer_deactivate(TX_TIMER *);
+ uint32_t tx_timer_delete(TX_TIMER *);
+--- a/core/mac/src/sys/legacy/src/platform/src/sys_wrapper.c
++++ b/core/mac/src/sys/legacy/src/platform/src/sys_wrapper.c
+@@ -254,7 +254,8 @@
+ 				      uint32_t expiration_input,
+ 				      uint64_t initScheduleTimeInTicks,
+ 				      uint64_t rescheduleTimeInTicks,
+-				      uint64_t auto_activate, char *fileName,
++				      uint64_t auto_activate,
++				      QDF_TIMER_TYPE timer_type, char *fileName,
+ 				      uint32_t lineNum)
+ {
+ 	QDF_STATUS status;
+@@ -297,7 +298,7 @@
+ #endif /* Store the timer name, for Debug build only */
+ 
+ 	status =
+-		qdf_mc_timer_init_debug(&timer_ptr->qdf_timer, QDF_TIMER_TYPE_SW,
++		qdf_mc_timer_init_debug(&timer_ptr->qdf_timer, timer_type,
+ 					tx_main_timer_func, (void *) timer_ptr,
+ 					fileName, lineNum);
+ 	if (QDF_STATUS_SUCCESS != status) {
+@@ -326,7 +327,8 @@
+ 				uint32_t expiration_input,
+ 				uint64_t initScheduleTimeInTicks,
+ 				uint64_t rescheduleTimeInTicks,
+-				uint64_t auto_activate)
++				uint64_t auto_activate,
++				QDF_TIMER_TYPE timer_type)
+ {
+ 	QDF_STATUS status;
+ 
+@@ -356,7 +358,7 @@
+ 	strscpy(timer_ptr->timerName, name_ptr, sizeof(timer_ptr->timerName));
+ #endif /* Store the timer name, for Debug build only */
+ 
+-	status = qdf_mc_timer_init(&timer_ptr->qdf_timer, QDF_TIMER_TYPE_SW,
++	status = qdf_mc_timer_init(&timer_ptr->qdf_timer, timer_type,
+ 				   tx_main_timer_func, (void *) timer_ptr);
+ 	if (QDF_STATUS_SUCCESS != status) {
+ 		QDF_TRACE(QDF_MODULE_ID_SYS, QDF_TRACE_LEVEL_ERROR,
+--- a/core/mac/src/pe/lim/lim_timer_utils.c
++++ b/core/mac/src/pe/lim/lim_timer_utils.c
+@@ -56,7 +56,7 @@
+ 	cfgValue = SYS_MS_TO_TICKS(
+ 			mac->mlme_cfg->timeouts.join_failure_timeout);
+ 	/* Create Join failure timer and activate it later */
+-	if (tx_timer_create(mac, &mac->lim.lim_timers.gLimJoinFailureTimer,
++	if (tx_timer_create_wake(mac, &mac->lim.lim_timers.gLimJoinFailureTimer,
+ 			    "JOIN FAILURE TIMEOUT",
+ 			    lim_timer_handler, SIR_LIM_JOIN_FAIL_TIMEOUT,
+ 			    cfgValue, 0,
+@@ -69,7 +69,7 @@
+ 	cfgValue = SYS_MS_TO_TICKS(
+ 			mac->mlme_cfg->timeouts.probe_req_retry_timeout);
+ 	/* Send unicast probe req frame every 200 ms */
+-	if (tx_timer_create(mac,
++	if (tx_timer_create_wake(mac,
+ 			    &mac->lim.lim_timers.gLimPeriodicJoinProbeReqTimer,
+ 			    "Periodic Join Probe Request Timer",
+ 			    lim_timer_handler,
+@@ -81,7 +81,7 @@
+ 	}
+ 
+ 	/* Send Auth frame every 60 ms */
+-	if ((tx_timer_create(mac,
++	if ((tx_timer_create_wake(mac,
+ 		&mac->lim.lim_timers.g_lim_periodic_auth_retry_timer,
+ 		"Periodic AUTH Timer",
+ 		lim_timer_handler, SIR_LIM_AUTH_RETRY_TIMEOUT,
+@@ -94,7 +94,7 @@
+ 	cfgValue = SYS_MS_TO_TICKS(
+ 			mac->mlme_cfg->timeouts.assoc_failure_timeout);
+ 	/* Create Association failure timer and activate it later */
+-	if (tx_timer_create(mac, &mac->lim.lim_timers.gLimAssocFailureTimer,
++	if (tx_timer_create_wake(mac, &mac->lim.lim_timers.gLimAssocFailureTimer,
+ 			    "ASSOC FAILURE TIMEOUT",
+ 			    lim_assoc_failure_timer_handler, LIM_ASSOC,
+ 			    cfgValue, 0, TX_NO_ACTIVATE) != TX_SUCCESS) {
+@@ -117,7 +117,7 @@
+ 	cfgValue = SYS_MS_TO_TICKS(
+ 			mac->mlme_cfg->timeouts.auth_failure_timeout);
+ 	/* Create Auth failure timer and activate it later */
+-	if (tx_timer_create(mac, &mac->lim.lim_timers.gLimAuthFailureTimer,
++	if (tx_timer_create_wake(mac, &mac->lim.lim_timers.gLimAuthFailureTimer,
+ 			    "AUTH FAILURE TIMEOUT",
+ 			    lim_timer_handler,
+ 			    SIR_LIM_AUTH_FAIL_TIMEOUT,
+@@ -142,7 +142,7 @@
+ 	 * SAE auth timer of 5secs. This is required for duration of entire SAE
+ 	 * authentication.
+ 	 */
+-	if ((tx_timer_create(mac,
++	if ((tx_timer_create_wake(mac,
+ 		&mac->lim.lim_timers.sae_auth_timer,
+ 		"SAE AUTH Timer",
+ 		lim_timer_handler, SIR_LIM_AUTH_SAE_TIMEOUT,
+--- a/core/mac/src/pe/lim/lim_roam_timer_utils.c
++++ b/core/mac/src/pe/lim/lim_roam_timer_utils.c
+@@ -42,7 +42,7 @@
+ 	cfg_value = SYS_MS_TO_TICKS(
+ 			mac_ctx->mlme_cfg->timeouts.reassoc_failure_timeout);
+ 	/* Create Association failure timer and activate it later */
+-	if (tx_timer_create(mac_ctx,
++	if (tx_timer_create_wake(mac_ctx,
+ 			&mac_ctx->lim.lim_timers.gLimReassocFailureTimer,
+ 		    "REASSOC FAILURE TIMEOUT", lim_assoc_failure_timer_handler,
+ 		    LIM_REASSOC, cfg_value, 0, TX_NO_ACTIVATE) != TX_SUCCESS) {
+@@ -51,7 +51,7 @@
+ 	}
+ 	cfg_value = 1000;
+ 	cfg_value = SYS_MS_TO_TICKS(cfg_value);
+-	if (tx_timer_create(mac_ctx,
++	if (tx_timer_create_wake(mac_ctx,
+ 			&mac_ctx->lim.lim_timers.gLimFTPreAuthRspTimer,
+ 			"FT PREAUTH RSP TIMEOUT",
+ 			lim_timer_handler, SIR_LIM_FT_PREAUTH_RSP_TIMEOUT,

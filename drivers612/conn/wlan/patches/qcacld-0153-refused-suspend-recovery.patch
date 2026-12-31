@@ -1,0 +1,41 @@
+qcacld: a refused suspend which cannot be undone starts the recovery
+
+The way back of a refused cfg80211 suspend ignored the errors of the resume and
+of the components. No resume follows a refused suspend, so the chip stayed
+configured for sleep. The recovery is requested once, unless a recovery or an
+unload is under way. The suspend is still refused.
+
+--- a/core/hdd/src/wlan_hdd_power.c
++++ b/core/hdd/src/wlan_hdd_power.c
+@@ -2546,6 +2546,8 @@
+ 	struct hdd_adapter *adapter, *next_adapter = NULL;
+ 	mac_handle_t mac_handle;
+ 	struct wlan_objmgr_vdev *vdev;
++	QDF_STATUS status;
++	int errno = 0;
+ 	int rc;
+ 	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_CFG80211_SUSPEND_WLAN;
+ 	struct hdd_hostapd_state *hapd_state;
+@@ -2788,9 +2790,20 @@
+ 	scheduler_resume();
+ 	hdd_ctx->is_scheduler_suspended = false;
+ resume_tx:
+-	hdd_resume_wlan();
++	errno = hdd_resume_wlan();
+ resume_all_components:
+-	ucfg_pmo_resume_all_components(hdd_ctx->psoc, QDF_SYSTEM_SUSPEND);
++	status = ucfg_pmo_resume_all_components(hdd_ctx->psoc,
++						QDF_SYSTEM_SUSPEND);
++	/*
++	 * No resume follows a refused suspend. If the way back fails, only the
++	 * recovery is left, unless it or an unload owns the chip already.
++	 */
++	if ((errno || QDF_IS_STATUS_ERROR(status)) &&
++	    !wlan_hdd_validate_context(hdd_ctx)) {
++		hdd_err("refused suspend not undone; errno:%d, components:%d",
++			errno, status);
++		cds_trigger_recovery(QDF_RESUME_TIMEOUT);
++	}
+ 
+ 	return -ETIME;
+ 

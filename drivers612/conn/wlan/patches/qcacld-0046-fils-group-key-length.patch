@@ -1,0 +1,19 @@
+a52sxq: qcacld: refuse a FILS group key that no key slot can hold
+
+--- a/core/mac/src/pe/lim/lim_process_fils.c
++++ b/core/mac/src/pe/lim/lim_process_fils.c
+@@ -1784,6 +1784,14 @@
+ 						data_len);
+ 					return QDF_STATUS_E_FAILURE;
+ 				}
++				/* no key slot can hold a longer key */
++				if (data_len - GTK_OFFSET >
++				    WLAN_CRYPTO_KEYBUF_SIZE +
++				    WLAN_CRYPTO_MICBUF_SIZE) {
++					pe_err("GTK too long, data_len %d",
++						data_len);
++					return QDF_STATUS_E_FAILURE;
++				}
+ 				qdf_mem_copy(fils_info->gtk, (ie_data +
+ 					     GTK_OFFSET), (data_len -
+ 					     GTK_OFFSET));

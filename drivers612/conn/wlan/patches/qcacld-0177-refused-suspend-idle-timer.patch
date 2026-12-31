@@ -1,0 +1,43 @@
+qcacld: a refused suspend starts the psoc idle timer again
+
+The cfg80211 suspend stops the timer and the resume starts it if no interface
+is open. No resume follows a refused suspend, so the modules stayed loaded and
+the chip powered until the next complete suspend or an interface change.
+The same holds when a transition refuses the psoc op before the suspend began.
+
+--- a/core/hdd/src/wlan_hdd_power.c
++++ b/core/hdd/src/wlan_hdd_power.c
+@@ -2847,7 +2847,7 @@
+ 				   struct cfg80211_wowlan *wow)
+ {
+ 	struct osif_psoc_sync *psoc_sync;
+-	int errno;
++	int errno, op_errno;
+ 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+ 
+ 	errno = wlan_hdd_validate_context(hdd_ctx);
+@@ -2867,13 +2867,18 @@
+ 	 */
+ 	hdd_psoc_idle_timer_stop(hdd_ctx);
+ 
+-	errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
+-	if (errno)
+-		return errno;
++	/* A transition refuses the op and may leave the timer stopped */
++	op_errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
++	errno = op_errno ? op_errno :
++		_wlan_hdd_cfg80211_suspend_wlan(wiphy, wow);
++
++	/* No resume follows a refused suspend, so start the timer again here */
++	if (errno && !hdd_is_any_interface_open(hdd_ctx) &&
++	    hdd_ctx->driver_status == DRIVER_MODULES_ENABLED)
++		hdd_psoc_idle_timer_start(hdd_ctx);
+ 
+-	errno = _wlan_hdd_cfg80211_suspend_wlan(wiphy, wow);
+-
+-	osif_psoc_sync_op_stop(psoc_sync);
++	if (!op_errno)
++		osif_psoc_sync_op_stop(psoc_sync);
+ 
+ 	return errno;
+ }

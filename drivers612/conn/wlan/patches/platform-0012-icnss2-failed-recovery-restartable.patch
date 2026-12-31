@@ -1,0 +1,74 @@
+Row REC-WIFI: Wi-Fi stayed dead until a phone restart after a failed chip recovery
+
+soc: qcom: icnss2: Keep a driver whose reinit failed restartable
+
+A driver that fails its reinit after a WPSS restart stays probed, closed and
+powered off. ICNSS_SHUTDOWN_DONE stayed set, so the next WPSS crash skipped the
+shutdown callback and the reinit after it could not begin its transition.
+
+Take the shutdown mark back and name the state: ICNSS_RECOVERY_FAILED, shown as
+"RECOVERY FAILED" in the icnss debugfs stats. It ends with a good idle restart,
+a good reinit or the removal of the driver.
+(test: net230/test-recovery-failed.py)
+
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -2188,11 +2188,19 @@
+ 		if (!priv->allow_recursive_recovery)
+ 			ICNSS_ASSERT(false);
+ 		icnss_block_shutdown(false);
++		/*
++		 * The driver is closed, as after an idle shutdown: the next
++		 * idle restart starts it. It took back its shutdown, so a new
++		 * crash has to shut it down again before the next reinit.
++		 */
++		set_bit(ICNSS_RECOVERY_FAILED, &priv->state);
++		clear_bit(ICNSS_SHUTDOWN_DONE, &priv->state);
+ 		goto out_power_off;
+ 	}
+ 
+ 	icnss_block_shutdown(false);
+ 	clear_bit(ICNSS_SHUTDOWN_DONE, &priv->state);
++	clear_bit(ICNSS_RECOVERY_FAILED, &priv->state);
+ 	return 0;
+ 
+ call_probe:
+@@ -2611,6 +2619,7 @@
+ 
+ 	clear_bit(ICNSS_DRIVER_UNLOADING, &priv->state);
+ 	clear_bit(ICNSS_DRIVER_PROBED, &priv->state);
++	clear_bit(ICNSS_RECOVERY_FAILED, &priv->state);
+ 
+ 	priv->ops = NULL;
+ 
+@@ -2800,6 +2809,8 @@
+ 		memset(&print_optimize, 0, sizeof(print_optimize));
+ 		ret = priv->ops->idle_restart(&priv->pdev->dev);
+ 		icnss_block_shutdown(false);
++		if (!ret)
++			clear_bit(ICNSS_RECOVERY_FAILED, &priv->state);
+ 	}
+ 
+ 	return ret;
+--- a/icnss2/main.h
++++ b/icnss2/main.h
+@@ -205,6 +205,7 @@
+ 	ICNSS_LOW_POWER,
+ 	ICNSS_SOC_WAKE_DONE,
+ 	ICNSS_REBOOT_REGISTERED,
++	ICNSS_RECOVERY_FAILED,
+ };
+ 
+ struct ce_irq_list {
+--- a/icnss2/debug.c
++++ b/icnss2/debug.c
+@@ -400,6 +400,9 @@
+ 		case ICNSS_WLFW_EXISTS:
+ 			seq_puts(s, "WLAN FW EXISTS");
+ 			continue;
++		case ICNSS_RECOVERY_FAILED:
++			seq_puts(s, "RECOVERY FAILED");
++			continue;
+ 		case ICNSS_SHUTDOWN_DONE:
+ 			seq_puts(s, "SHUTDOWN DONE");
+ 			continue;

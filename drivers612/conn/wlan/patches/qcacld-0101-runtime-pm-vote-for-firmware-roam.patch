@@ -1,0 +1,89 @@
+Row UP2-V2: Traffic could pause while moving between access points
+
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_vdev_api.h
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_vdev_api.h
+@@ -172,9 +172,12 @@
+ /**
+  * struct cm_ext_obj - Connection manager legacy object
+  * @rso_cfg: connect info to be used in RSO.
++ * @fw_roam_rt_lock: runtime PM lock, held as long as a firmware roam command
++ * is in the serialization queue
+  */
+ struct cm_ext_obj {
+ 	struct rso_config rso_cfg;
++	qdf_runtime_lock_t fw_roam_rt_lock;
+ };
+ 
+ #ifdef WLAN_FEATURE_FILS_SK
+@@ -304,12 +307,19 @@
+ cm_ext_hdl_create(struct wlan_objmgr_vdev *vdev, cm_ext_t **ext_cm_ptr)
+ {
+ 	struct cm_ext_obj *cm_obj;
++	QDF_STATUS status;
+ 
+ 	*ext_cm_ptr = qdf_mem_malloc(sizeof(struct cm_ext_obj));
+ 	if (!*ext_cm_ptr)
+ 		return QDF_STATUS_E_NOMEM;
+ 
+ 	cm_obj = *ext_cm_ptr;
++	status = qdf_runtime_lock_init(&cm_obj->fw_roam_rt_lock);
++	if (QDF_IS_STATUS_ERROR(status)) {
++		qdf_mem_free(cm_obj);
++		*ext_cm_ptr = NULL;
++		return status;
++	}
+ 	wlan_cm_rso_config_init(vdev, &cm_obj->rso_cfg);
+ 
+ 	return QDF_STATUS_SUCCESS;
+@@ -319,6 +329,7 @@
+ cm_ext_hdl_destroy(struct wlan_objmgr_vdev *vdev, cm_ext_t *ext_cm_ptr)
+ {
+ 	wlan_cm_rso_config_deinit(vdev, &ext_cm_ptr->rso_cfg);
++	qdf_runtime_lock_deinit(&ext_cm_ptr->fw_roam_rt_lock);
+ 	qdf_mem_free(ext_cm_ptr);
+ 
+ 	return QDF_STATUS_SUCCESS;
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload_event.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload_event.c
+@@ -38,6 +38,7 @@
+ #include "connection_mgr/core/src/wlan_cm_main_api.h"
+ #include "wlan_roam_debug.h"
+ #include "wlan_mlo_mgr_roam.h"
++#include "wlan_cm_vdev_api.h"
+ 
+ #define FW_ROAM_SYNC_TIMEOUT 7000
+ 
+@@ -76,6 +77,8 @@
+ 		break;
+ 	case WLAN_SER_CB_RELEASE_MEM_CMD:
+ 		cm_reset_active_cm_id(vdev, cmd->cmd_id);
++		qdf_runtime_pm_allow_suspend(
++				&cm_ctx->ext_cm_ptr->fw_roam_rt_lock);
+ 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+ 		break;
+ 	default:
+@@ -129,6 +132,15 @@
+ 	cmd.vdev = cm_ctx->vdev;
+ 	cmd.is_blocking = cm_ser_get_blocking_cmd();
+ 
++	/*
++	 * The end of a roam in the firmware (sync, abort, failure) does not
++	 * wake a suspended bus, but the TX queues are stopped until then. The
++	 * vote lives exactly as long as the command and its vdev reference:
++	 * both are returned in WLAN_SER_CB_RELEASE_MEM_CMD, however the roam
++	 * ends.
++	 */
++	qdf_runtime_pm_prevent_suspend(&cm_ctx->ext_cm_ptr->fw_roam_rt_lock);
++
+ 	ser_cmd_status = wlan_serialization_request(&cmd);
+ 	switch (ser_cmd_status) {
+ 	case WLAN_SER_CMD_PENDING:
+@@ -140,6 +152,8 @@
+ 	default:
+ 		mlme_err(CM_PREFIX_FMT "ser cmd status %d",
+ 			 CM_PREFIX_REF(vdev_id, cm_req->cm_id), ser_cmd_status);
++		qdf_runtime_pm_allow_suspend(
++				&cm_ctx->ext_cm_ptr->fw_roam_rt_lock);
+ 		wlan_objmgr_vdev_release_ref(cm_ctx->vdev, WLAN_MLME_CM_ID);
+ 
+ 		return QDF_STATUS_E_FAILURE;

@@ -1,0 +1,19 @@
+Row CHECKS-1: Internal checks were missing in the Wi-Fi driver, first set
+
+wlan: clear limAssocResponseData after freeing it
+
+A rejected association response left a dangling pointer for the next attempt.
+
+Origin: git.codelinaro.org/clo/la/platform/vendor/qcom-opensource/wlan/qcacld-3.0 commit b524b662ddc055730afad739ea3a1151e9aa5ca4
+
+--- a/core/mac/src/pe/lim/lim_process_assoc_rsp_frame.c
++++ b/core/mac/src/pe/lim/lim_process_assoc_rsp_frame.c
+@@ -1405,6 +1405,8 @@
+ 	qdf_mem_free(beacon);
+ 	qdf_mem_free(assoc_rsp->sha384_ft_subelem.gtk);
+ 	qdf_mem_free(assoc_rsp->sha384_ft_subelem.igtk);
++	if (session_entry->limAssocResponseData == assoc_rsp)
++		session_entry->limAssocResponseData = NULL;
+ 	qdf_mem_free(assoc_rsp);
+ 	return;
+ }

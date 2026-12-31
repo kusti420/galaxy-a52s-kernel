@@ -1,0 +1,54 @@
+Row Q1: After moving to another access point Wi-Fi can drop at the next key change
+
+From f35f18046d3e1fd76716b905c364eccb93b58d65 Mon Sep 17 00:00:00 2001
+From: Pragaspathi Thilagaraj <quic_tpragasp@quicinc.com>
+Date: Tue, 5 Dec 2023 14:59:21 +0530
+Subject: [PATCH] qcacmn: Don't send replay counter value for all FT AKMs
+
+In roam_auth vendor event sent to userspace after roaming, the
+QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_KEY_REPLAY_CTR attribute should
+not be filled for any of the FT AKMs.
+But currently its filled for below FT AKMs:
+WLAN_CRYPTO_KEY_MGMT_FT_PSK
+WLAN_CRYPTO_KEY_MGMT_FT_FILS_SHA256
+WLAN_CRYPTO_KEY_MGMT_FT_FILS_SHA384
+WLAN_CRYPTO_KEY_MGMT_FT_PSK_SHA384
+
+This causes the GTK M1 frame received at the supplicant
+to be dropped since EAPOL Key replay counter didn't increase
+for PSK connection.
+So disconnection occurs due to GTK handshake failure.
+
+So don't fill the key replay counter attribute for all the
+FT AKMs.
+
+CRs-Fixed: 3674872
+Change-Id: I34f88a8c8e8259a701b553284d492fe31597bea3
+
+(cherry picked from commit afffec9096fbee0d3ba9253c978a2dc61e4f998e)
+
+The pinned CMN enum predates FT_SAE_EXT_KEY. Keep the four upstream
+changes for AKMs defined by this donor.
+---
+ os_if/linux/mlme/src/osif_cm_roam_rsp.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/os_if/linux/mlme/src/osif_cm_roam_rsp.c b/os_if/linux/mlme/src/osif_cm_roam_rsp.c
+index 6bb12366cc7b746fdf01a0a5db7ddc30b744ae26..c308a095a2d08aec59751f6b374c1f209708f906 100644
+--- a/os_if/linux/mlme/src/osif_cm_roam_rsp.c
++++ b/os_if/linux/mlme/src/osif_cm_roam_rsp.c
+@@ -286,10 +286,13 @@ static int osif_send_roam_auth_event(struct wlan_objmgr_vdev *vdev,
+ 					    WLAN_CRYPTO_PARAM_KEY_MGMT);
+ 		/* if FT or CCKM connection: dont send replay counter */
+ 		if (!QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_IEEE8021X) &&
+-		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_PSK) &&
++		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_PSK) &&
+ 		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_SAE) &&
+ 		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_IEEE8021X_SHA384) &&
+ 		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_CCKM) &&
++		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_FILS_SHA256) &&
++		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_FILS_SHA384) &&
++		    !QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_FT_PSK_SHA384) &&
+ 		    nla_put(skb,
+ 			    QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_KEY_REPLAY_CTR,
+ 			    REPLAY_CTR_LEN,

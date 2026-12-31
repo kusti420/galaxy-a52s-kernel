@@ -1,0 +1,70 @@
+Row UP2-V9: Connecting could be slow while Wi-Fi Direct or the hotspot was searching
+
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
+@@ -2525,7 +2525,11 @@
+ 	if (!cm_ctx)
+ 		return QDF_STATUS_E_INVAL;
+ 
+-	cm_vdev_scan_cancel(wlan_vdev_get_pdev(cm_ctx->vdev), cm_ctx->vdev);
++	/*
++	 * Also a long scan of another interface, like a P2P remain on channel,
++	 * delays the channel request of the vdev start until it times out.
++	 */
++	cm_pdev_scan_cancel(wlan_vdev_get_pdev(cm_ctx->vdev), cm_ctx->vdev);
+ 
+ 	/*
+ 	 * This would be freed as part of removal from cm req list if adding
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_main_api.h
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_main_api.h
+@@ -805,6 +805,18 @@
+ 			 struct wlan_objmgr_vdev *vdev);
+ 
+ /**
++ * cm_pdev_scan_cancel() - cancel the scans of all vdevs of the pdev
++ * @pdev: pdev object
++ * @vdev: vdev which is about to connect
++ *
++ * Does not wait for the end of the scans.
++ *
++ * Return: void
++ */
++void cm_pdev_scan_cancel(struct wlan_objmgr_pdev *pdev,
++			 struct wlan_objmgr_vdev *vdev);
++
++/**
+  * cm_fill_disconnect_resp_from_cm_id() - Fill disconnect response
+  * @cm_ctx: connection manager context
+  * @cm_id: cm id of connect/disconnect req
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_util.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_util.c
+@@ -918,6 +918,29 @@
+ 			 wlan_vdev_get_id(vdev));
+ }
+ 
++void cm_pdev_scan_cancel(struct wlan_objmgr_pdev *pdev,
++			 struct wlan_objmgr_vdev *vdev)
++{
++	struct scan_cancel_request *req;
++	QDF_STATUS status;
++
++	req = qdf_mem_malloc(sizeof(*req));
++	if (!req)
++		return;
++
++	req->vdev = vdev;
++	req->cancel_req.scan_id = INVAL_SCAN_ID;
++	req->cancel_req.vdev_id = INVAL_VDEV_ID;
++	req->cancel_req.pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
++	req->cancel_req.req_type = WLAN_SCAN_CANCEL_PDEV_ALL;
++
++	status = wlan_scan_cancel(req);
++	/* In success/failure case wlan_scan_cancel free the req memory */
++	if (QDF_IS_STATUS_ERROR(status))
++		mlme_err("pdev %d cancel scan request failed",
++			 wlan_objmgr_pdev_get_pdev_id(pdev));
++}
++
+ void cm_set_max_connect_attempts(struct wlan_objmgr_vdev *vdev,
+ 				 uint8_t max_connect_attempts)
+ {

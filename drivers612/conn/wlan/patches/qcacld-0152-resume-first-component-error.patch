@@ -1,0 +1,41 @@
+qcacld: the resume of the components reports the first failure
+
+The status of the last component replaced it.
+
+--- a/components/pmo/dispatcher/src/wlan_pmo_obj_mgmt_api.c
++++ b/components/pmo/dispatcher/src/wlan_pmo_obj_mgmt_api.c
+@@ -548,6 +548,7 @@
+ 				     enum qdf_suspend_type suspend_type)
+ {
+ 	QDF_STATUS status = QDF_STATUS_SUCCESS;
++	QDF_STATUS resume_status;
+ 	struct wlan_pmo_ctx *pmo_ctx;
+ 	uint8_t i;
+ 	pmo_psoc_suspend_handler handler;
+@@ -563,7 +564,7 @@
+ 		goto exit_with_status;
+ 	}
+ 
+-	/* call each component's resume handler */
++	/* call each component's resume handler, report the first failure */
+ 	for (i = 0; i < WLAN_UMAC_MAX_COMPONENTS; i++) {
+ 		qdf_spin_lock_bh(&pmo_ctx->lock);
+ 		handler = pmo_ctx->pmo_resume_handler[i];
+@@ -573,12 +574,14 @@
+ 		if (!handler)
+ 			continue;
+ 
+-		status = handler(psoc, arg);
+-		if (QDF_IS_STATUS_ERROR(status)) {
++		resume_status = handler(psoc, arg);
++		if (QDF_IS_STATUS_ERROR(resume_status)) {
+ 			pmo_fatal("Non-recoverable failure occurred!");
+ 			pmo_fatal("component %d failed to resume; status: %d",
+-				  i, status);
++				  i, resume_status);
+ 			QDF_BUG(0);
++			if (QDF_IS_STATUS_SUCCESS(status))
++				status = resume_status;
+ 		}
+ 	}
+ 

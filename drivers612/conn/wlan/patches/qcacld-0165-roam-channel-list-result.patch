@@ -1,0 +1,471 @@
+qcacld: a roam channel list is in force everywhere or nowhere
+
+A new list of the user replaced the old one before its memory was there, and
+the result of sending it was dropped. The command then reported success with no
+list, or with one which the firmware does not have. An error E_INVAL of the
+send was taken for "stored, sent at the next start".
+
+Make the new list first. If it cannot be sent, the host goes back to the
+previous lists as well and the error is reported. E_INVAL is only returned for
+a list which is stored. All this happens with the RSO lock held, an RSO start
+reads the same lists.
+
+No RSO start follows an aborted roam, so a list which was set during the roam
+never reached the firmware. Send it when the roam is aborted.
+
+The update after a band change sent an empty list when it had no memory. Report
+that and the result of the send.
+
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
+@@ -523,6 +523,8 @@
+  *                cross-AKM roaming
+  * @is_blacklist_deferred: The roam filter of firmware does not have the current
+  * blacklist. Set and cleared with @cm_rso_lock held, an RSO start clears it.
++ * @is_roam_freqs_deferred: Firmware does not have the channel list of the user.
++ * Set and cleared with @cm_rso_lock held, an RSO start clears it.
+  */
+ struct rso_config {
+ #ifdef WLAN_FEATURE_HOST_ROAM
+@@ -574,6 +576,7 @@
+ 	bool is_forced_roaming;
+ 	uint16_t rso_rsn_caps;
+ 	bool is_blacklist_deferred;
++	bool is_roam_freqs_deferred;
+ };
+ 
+ /**
+--- a/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
++++ b/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
+@@ -1193,13 +1193,15 @@
+ }
+ 
+ /**
+- * cm_update_roam_scan_channel_list() - Update channel list as per RSO chan info
++ * cm_update_roam_scan_channel_list() - Make a channel list as per RSO chan info
+  * band bitmask
+  * @psoc: Psoc common object
+  * @vdev: vdev common object
+  * @rso_cfg: connect config to be used to send info in RSO
+  * @vdev_id: vdev id
+- * @chan_info: hannel list already sent via RSO
++ * @chan_info: Channel list in force, it is not changed
++ * @new_chan_info: Filled with the new channel list, the caller has to free it.
++ * Not changed on an error
+  * @freq_list: Channel list coming from user space
+  * @num_chan: Number of channel present in freq_list buffer
+  * @update_preferred_chan: Decide whether to update preferred chan list or not
+@@ -1211,6 +1213,7 @@
+ 				 struct wlan_objmgr_vdev *vdev,
+ 				 struct rso_config *rso_cfg, uint8_t vdev_id,
+ 				 struct rso_chan_info *chan_info,
++				 struct rso_chan_info *new_chan_info,
+ 				 qdf_freq_t *freq_list, uint8_t num_chan,
+ 				 bool update_preferred_chan)
+ {
+@@ -1218,6 +1221,7 @@
+ 	uint32_t valid_chan_num = 0;
+ 	struct cm_roam_values_copy config;
+ 	uint32_t current_band;
++	QDF_STATUS status;
+ 
+ 	if (chan_info->num_chan) {
+ 		mlme_debug("Current channel num: %d", chan_info->num_chan);
+@@ -1248,15 +1252,116 @@
+ 		num_chan = valid_chan_num;
+ 	}
+ 
+-	cm_flush_roam_channel_list(chan_info);
+-	cm_create_bg_scan_roam_channel_list(chan_info, freq_list, num_chan);
++	status = cm_create_bg_scan_roam_channel_list(new_chan_info, freq_list,
++						     num_chan);
++	if (QDF_IS_STATUS_ERROR(status))
++		return status;
+ 
+ 	mlme_debug("New channel num: %d", num_chan);
+-	cm_dump_freq_list(chan_info);
++	cm_dump_freq_list(new_chan_info);
+ 
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
++/**
++ * cm_set_roam_scan_channel_list() - Put a channel list of the user in force
++ * @psoc: Psoc common object
++ * @vdev: vdev common object
++ * @mlme_obj: MLME psoc object
++ * @rso_cfg: RSO config of @vdev
++ * @vdev_id: vdev id
++ * @req: Channel list coming from user space
++ * @preferred: true for the preferred list, false for the specific list
++ *
++ * The new list is in force on the host and in firmware, or nothing changes. The
++ * RSO lock is held all the time: an RSO start in between would send a list
++ * which is taken back afterwards.
++ *
++ * Return: QDF_STATUS_SUCCESS if the list is in force, QDF_STATUS_E_INVAL if it
++ * is stored and sent when firmware can roam again, any other error if the
++ * previous lists stay
++ */
++static QDF_STATUS
++cm_set_roam_scan_channel_list(struct wlan_objmgr_psoc *psoc,
++			      struct wlan_objmgr_vdev *vdev,
++			      struct wlan_mlme_psoc_ext_obj *mlme_obj,
++			      struct rso_config *rso_cfg, uint8_t vdev_id,
++			      struct rso_chan_info *req, bool preferred)
++{
++	struct rso_cfg_params *cfg = &rso_cfg->cfg_param;
++	struct rso_chan_info *target = preferred ? &cfg->pref_chan_info :
++						   &cfg->specific_chan_info;
++	struct rso_chan_info old_pref, old_specific, new_chan_info = {0};
++	struct wlan_roam_scan_channel_list chan_info = {0};
++	QDF_STATUS status;
++
++	status = cm_roam_acquire_lock(vdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		return QDF_STATUS_E_FAILURE;
++
++	status = cm_update_roam_scan_channel_list(psoc, vdev, rso_cfg, vdev_id,
++						  target, &new_chan_info,
++						  req->freq_list, req->num_chan,
++						  preferred);
++	if (QDF_IS_STATUS_ERROR(status))
++		goto unlock;
++
++	old_pref = cfg->pref_chan_info;
++	old_specific = cfg->specific_chan_info;
++	/*
++	 * In RSO update command, the specific channel list is
++	 * given priority. So flush the Specific channel list if
++	 * preferred channel list is received. Else the channel list
++	 * type will be filled as static instead of dynamic.
++	 */
++	if (preferred)
++		qdf_mem_zero(&cfg->specific_chan_info,
++			     sizeof(cfg->specific_chan_info));
++	*target = new_chan_info;
++
++	if (!mlme_obj->cfg.lfr.roam_scan_offload_enabled)
++		goto free_old;
++
++	if (!MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, vdev_id)) {
++		mlme_debug("%s_CHAN received while ROAM RSO not started",
++			   preferred ? "PREF" : "SPECIFIC");
++		rso_cfg->is_roam_freqs_deferred = true;
++		status = QDF_STATUS_E_INVAL;
++		goto free_old;
++	}
++
++	chan_info.vdev_id = vdev_id;
++	chan_info.chan_count = target->num_chan;
++	qdf_mem_copy(chan_info.chan_freq_list, target->freq_list,
++		     chan_info.chan_count * sizeof(uint32_t));
++	chan_info.chan_cache_type = CHANNEL_LIST_DYNAMIC;
++	cm_fill_rso_channel_list(psoc, vdev, rso_cfg, &chan_info,
++				 REASON_CHANNEL_LIST_CHANGED);
++	status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
++	if (QDF_IS_STATUS_ERROR(status)) {
++		/* Firmware goes on with the previous lists, so does the host */
++		mlme_err("vdev %d: channel list not sent, status %d", vdev_id,
++			 status);
++		cm_flush_roam_channel_list(target);
++		cfg->pref_chan_info = old_pref;
++		cfg->specific_chan_info = old_specific;
++		/* This one is kept for a list which is stored */
++		if (status == QDF_STATUS_E_INVAL)
++			status = QDF_STATUS_E_FAILURE;
++		goto unlock;
++	}
++	rso_cfg->is_roam_freqs_deferred = false;
++
++free_old:
++	cm_flush_roam_channel_list(preferred ? &old_pref : &old_specific);
++	if (preferred)
++		cm_flush_roam_channel_list(&old_specific);
++unlock:
++	cm_roam_release_lock(vdev);
++
++	return status;
++}
++
+ QDF_STATUS
+ wlan_cm_roam_cfg_set_value(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+ 			   enum roam_cfg_param roam_cfg_type,
+@@ -1267,7 +1372,6 @@
+ 	struct rso_config *rso_cfg;
+ 	struct rso_cfg_params *dst_cfg;
+ 	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+-	struct wlan_roam_scan_channel_list chan_info = {0};
+ 
+ 	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+ 	if (!mlme_obj)
+@@ -1346,76 +1450,16 @@
+ 					   REASON_ROAM_CONTROL_CONFIG_ENABLED);
+ 		break;
+ 	case ROAM_PREFERRED_CHAN:
+-		/*
+-		 * In RSO update command, the specific channel list is
+-		 * given priority. So flush the Specific channel list if
+-		 * preferred channel list is received. Else the channel list
+-		 * type will be filled as static instead of dynamic.
+-		 */
+-		cm_flush_roam_channel_list(&dst_cfg->specific_chan_info);
+-		status = cm_update_roam_scan_channel_list(psoc, vdev, rso_cfg,
+-					vdev_id, &dst_cfg->pref_chan_info,
+-					src_config->chan_info.freq_list,
+-					src_config->chan_info.num_chan, true);
+-		if (QDF_IS_STATUS_ERROR(status))
+-			break;
+-		if (!mlme_obj->cfg.lfr.roam_scan_offload_enabled)
+-			break;
+-
+-		chan_info.vdev_id = vdev_id;
+-		chan_info.chan_count = dst_cfg->pref_chan_info.num_chan;
+-		qdf_mem_copy(chan_info.chan_freq_list,
+-			     dst_cfg->pref_chan_info.freq_list,
+-			     chan_info.chan_count * sizeof(uint32_t));
+-		chan_info.chan_cache_type = CHANNEL_LIST_DYNAMIC;
+-
+-		status = cm_roam_acquire_lock(vdev);
+-		if (QDF_IS_STATUS_ERROR(status))
+-			break;
+-		if (!MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, vdev_id)) {
+-			mlme_debug("PREF_CHAN received while ROAM RSO not started");
+-			cm_roam_release_lock(vdev);
+-			status = QDF_STATUS_E_INVAL;
+-			break;
+-		}
+-		cm_fill_rso_channel_list(psoc, vdev, rso_cfg,
+-					 &chan_info,
+-					 REASON_CHANNEL_LIST_CHANGED);
+-		wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
+-		cm_roam_release_lock(vdev);
++		status = cm_set_roam_scan_channel_list(psoc, vdev, mlme_obj,
++						       rso_cfg, vdev_id,
++						       &src_config->chan_info,
++						       true);
+ 		break;
+ 	case ROAM_SPECIFIC_CHAN:
+-		status = cm_update_roam_scan_channel_list(psoc, vdev, rso_cfg,
+-					vdev_id, &dst_cfg->specific_chan_info,
+-					src_config->chan_info.freq_list,
+-					src_config->chan_info.num_chan,
+-					false);
+-		if (QDF_IS_STATUS_ERROR(status))
+-			break;
+-		if (!mlme_obj->cfg.lfr.roam_scan_offload_enabled)
+-			break;
+-
+-		chan_info.vdev_id = vdev_id;
+-		chan_info.chan_count = dst_cfg->specific_chan_info.num_chan;
+-		qdf_mem_copy(chan_info.chan_freq_list,
+-			     dst_cfg->specific_chan_info.freq_list,
+-			     chan_info.chan_count * sizeof(uint32_t));
+-		chan_info.chan_cache_type = CHANNEL_LIST_DYNAMIC;
+-
+-		status = cm_roam_acquire_lock(vdev);
+-		if (QDF_IS_STATUS_ERROR(status))
+-			break;
+-		if (!MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, vdev_id)) {
+-			mlme_debug("SPECIFIC_CHAN received while ROAM RSO not started");
+-			cm_roam_release_lock(vdev);
+-			status = QDF_STATUS_E_INVAL;
+-			break;
+-		}
+-		cm_fill_rso_channel_list(psoc, vdev, rso_cfg,
+-					 &chan_info,
+-					 REASON_CHANNEL_LIST_CHANGED);
+-		wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
+-		cm_roam_release_lock(vdev);
++		status = cm_set_roam_scan_channel_list(psoc, vdev, mlme_obj,
++						       rso_cfg, vdev_id,
++						       &src_config->chan_info,
++						       false);
+ 		break;
+ 	case ROAM_RSSI_DIFF:
+ 		dst_cfg->roam_rssi_diff = src_config->uint_value;
+@@ -2261,44 +2305,37 @@
+ 			struct wlan_roam_scan_channel_list *chan_info,
+ 			struct rso_chan_info *cached_chan_info)
+ {
+-	struct rso_chan_info temp_chan_info = {0}, computed_chan_info = {0};
+-	QDF_STATUS status = QDF_STATUS_SUCCESS;
++	struct rso_chan_info computed_chan_info = {0};
++	qdf_freq_t *freq_list;
++	QDF_STATUS status;
+ 	uint32_t i;
+ 
+-	temp_chan_info.num_chan = cached_chan_info->num_chan;
+-	computed_chan_info.num_chan = cached_chan_info->num_chan;
+-	temp_chan_info.freq_list = qdf_mem_malloc(
+-			temp_chan_info.num_chan * sizeof(qdf_freq_t));
+-	if (!temp_chan_info.freq_list)
+-		goto done;
+-	computed_chan_info.freq_list = qdf_mem_malloc(
+-			temp_chan_info.num_chan * sizeof(qdf_freq_t));
+-	if (!computed_chan_info.freq_list)
+-		goto done;
+-	for (i = 0; i < temp_chan_info.num_chan; i++) {
+-		temp_chan_info.freq_list[i] =
+-		     cached_chan_info->freq_list[i];
+-		computed_chan_info.freq_list[i] =
+-		     cached_chan_info->freq_list[i];
+-	}
++	freq_list = qdf_mem_malloc(cached_chan_info->num_chan *
++				   sizeof(qdf_freq_t));
++	if (!freq_list)
++		return QDF_STATUS_E_NOMEM;
++
++	for (i = 0; i < cached_chan_info->num_chan; i++)
++		freq_list[i] = cached_chan_info->freq_list[i];
++
+ 	status = cm_update_roam_scan_channel_list(wlan_vdev_get_psoc(vdev),
+ 						  vdev, rso_cfg,
+ 						  wlan_vdev_get_id(vdev),
++						  cached_chan_info,
+ 						  &computed_chan_info,
+-						  temp_chan_info.freq_list,
+-						  temp_chan_info.num_chan,
++						  freq_list,
++						  cached_chan_info->num_chan,
+ 						  false);
++	qdf_mem_free(freq_list);
+ 	if (QDF_IS_STATUS_ERROR(status))
+-		goto done;
++		return status;
++
+ 	chan_info->chan_count = computed_chan_info.num_chan;
+ 	for (i = 0; i < chan_info->chan_count; i++)
+ 		chan_info->chan_freq_list[i] = computed_chan_info.freq_list[i];
++	cm_flush_roam_channel_list(&computed_chan_info);
+ 
+-done:
+-	qdf_mem_free(temp_chan_info.freq_list);
+-	qdf_mem_free(computed_chan_info.freq_list);
+-
+-	return status;
++	return QDF_STATUS_SUCCESS;
+ }
+ 
+ QDF_STATUS wlan_cm_set_roam_band_update(struct wlan_objmgr_psoc *psoc,
+@@ -2332,37 +2369,39 @@
+ 	}
+ 	dst_cfg = &rso_cfg->cfg_param;
+ 
++	/* The lists are replaced with this lock held */
++	status = cm_roam_acquire_lock(vdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		goto done;
++
+ 	chan_info.vdev_id = vdev_id;
+ 	if (dst_cfg->specific_chan_info.num_chan) {
+ 		status = cm_roam_refine_channels(vdev, rso_cfg,
+ 						 &chan_info,
+ 						 &dst_cfg->specific_chan_info);
+ 		if (QDF_IS_STATUS_ERROR(status))
+-			goto done;
++			goto unlock;
+ 		chan_info.chan_cache_type = CHANNEL_LIST_STATIC;
+ 	} else if (dst_cfg->pref_chan_info.num_chan) {
+ 		status = cm_roam_refine_channels(vdev, rso_cfg,
+ 						 &chan_info,
+ 						 &dst_cfg->pref_chan_info);
+ 		if (QDF_IS_STATUS_ERROR(status))
+-			goto done;
++			goto unlock;
+ 		chan_info.chan_cache_type = CHANNEL_LIST_DYNAMIC;
+ 	} else {
+-		goto done;
++		goto unlock;
+ 	}
+ 
+-	status = cm_roam_acquire_lock(vdev);
+-	if (QDF_IS_STATUS_ERROR(status))
+-		goto done;
+ 	if (!MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, vdev_id)) {
+ 		mlme_debug("CHAN update received while ROAM RSO not started");
+-		cm_roam_release_lock(vdev);
+ 		status = QDF_STATUS_E_INVAL;
+-		goto done;
++		goto unlock;
+ 	}
+-	wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
+-	cm_roam_release_lock(vdev);
++	status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
+ 
++unlock:
++	cm_roam_release_lock(vdev);
+ done:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+ 	return status;
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -2911,10 +2911,12 @@
+ 	start_req->wlan_roam_rssi_delta_6ghz_to_non_6ghz = temp.uint_value;
+ 
+ 	status = wlan_cm_tgt_send_roam_start_req(psoc, vdev_id, start_req);
+-	if (QDF_IS_STATUS_ERROR(status))
++	if (QDF_IS_STATUS_ERROR(status)) {
+ 		mlme_debug("fail to send roam start");
+-	else
++	} else {
+ 		rso_cfg->is_blacklist_deferred = false;
++		rso_cfg->is_roam_freqs_deferred = false;
++	}
+ 
+ rel_vdev_ref:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+@@ -4074,6 +4076,44 @@
+ }
+ 
+ /**
++ * cm_roam_send_deferred_freqs() - Send a channel list which was set in a roam
++ * @psoc: psoc pointer
++ * @vdev_id: vdev which has RSO enabled again, the caller holds its RSO lock
++ *
++ * No RSO start follows a roam which is aborted.
++ *
++ * Return: QDF_STATUS_SUCCESS if firmware has the list, else error
++ */
++static QDF_STATUS cm_roam_send_deferred_freqs(struct wlan_objmgr_psoc *psoc,
++					      uint8_t vdev_id)
++{
++	struct wlan_roam_scan_channel_list chan_info = {0};
++	struct wlan_objmgr_vdev *vdev;
++	struct rso_config *rso_cfg;
++	QDF_STATUS status = QDF_STATUS_SUCCESS;
++
++	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
++						    WLAN_MLME_CM_ID);
++	if (!vdev)
++		return QDF_STATUS_E_INVAL;
++
++	rso_cfg = wlan_cm_get_rso_config(vdev);
++	if (rso_cfg && rso_cfg->is_roam_freqs_deferred) {
++		cm_fill_rso_channel_list(psoc, vdev, rso_cfg, &chan_info,
++					 REASON_CHANNEL_LIST_CHANGED);
++		status = wlan_cm_tgt_send_roam_freqs(psoc, vdev_id, &chan_info);
++		if (QDF_IS_STATUS_ERROR(status))
++			mlme_err("vdev %d: channel list not sent, status %d",
++				 vdev_id, status);
++		else
++			rso_cfg->is_roam_freqs_deferred = false;
++	}
++	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
++
++	return status;
++}
++
++/**
+  * cm_roam_switch_to_rso_enable() - roam state handling for rso started
+  * @pdev: pdev pointer
+  * @vdev_id: vdev id
+@@ -4136,6 +4176,8 @@
+ 			new_roam_state = WLAN_ROAM_RSO_ENABLED;
+ 
+ 		mlme_set_roam_state(psoc, vdev_id, new_roam_state);
++		if (new_roam_state == WLAN_ROAM_RSO_ENABLED)
++			return cm_roam_send_deferred_freqs(psoc, vdev_id);
+ 
+ 		return QDF_STATUS_SUCCESS;
+ 	case WLAN_ROAM_SYNCH_IN_PROG:

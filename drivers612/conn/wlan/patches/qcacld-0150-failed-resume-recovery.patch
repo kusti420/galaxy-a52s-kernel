@@ -1,0 +1,181 @@
+qcacld: a system resume which cannot wake the chip starts the recovery
+
+The cfg80211 resume returned 0 before the scheduler, the RX threads and
+is_wiphy_suspended were put back. Wi-Fi was dead and nobody knew. With a
+recovery already running it returned -EAGAIN, and cfg80211 closed all the
+interfaces.
+
+The host part of the resume now always runs. A failure requests the firmware
+recovery, unless a recovery or an unload is under way. cfg80211 gets 0.
+
+--- a/core/hdd/src/wlan_hdd_power.c
++++ b/core/hdd/src/wlan_hdd_power.c
+@@ -2317,6 +2317,63 @@
+ #endif
+ 
+ /**
++ * hdd_resume_host() - Let everything run which the cfg80211 suspend parked
++ * @hdd_ctx: HDD context
++ *
++ * This does not depend on the firmware. It has to happen on every resume: the
++ * recovery cannot stop a driver whose threads are parked. The caller holds the
++ * psoc operation, a recovery waits for it before it takes the psoc away.
++ *
++ * Return: status of the components registered to pmo
++ */
++static QDF_STATUS hdd_resume_host(struct hdd_context *hdd_ctx)
++{
++	struct hdd_adapter *adapter;
++	struct wlan_objmgr_vdev *vdev;
++	QDF_STATUS status;
++
++	/* Resume control path scheduler */
++	if (hdd_ctx->is_scheduler_suspended) {
++		scheduler_resume();
++		hdd_ctx->is_scheduler_suspended = false;
++	}
++	/* Resume all components registered to pmo */
++	status = ucfg_pmo_resume_all_components(hdd_ctx->psoc,
++						QDF_SYSTEM_SUSPEND);
++	/* Resume tlshim Rx thread */
++	if (hdd_ctx->enable_rxthread)
++		wlan_hdd_rx_thread_resume(hdd_ctx);
++
++	if (hdd_ctx->enable_dp_rx_threads)
++		dp_txrx_resume(cds_get_context(QDF_MODULE_ID_SOC));
++
++	if (ucfg_pkt_capture_get_mode(hdd_ctx->psoc) !=
++						PACKET_CAPTURE_MODE_DISABLE) {
++		adapter = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
++		if (adapter) {
++			vdev = hdd_objmgr_get_vdev_by_user(adapter,
++							   WLAN_OSIF_POWER_ID);
++			if (vdev) {
++				ucfg_pkt_capture_resume_mon_thread(vdev);
++				hdd_objmgr_put_vdev_by_user(
++					vdev, WLAN_OSIF_POWER_ID);
++			} else {
++				hdd_err("vdev is NULL");
++			}
++		}
++	}
++
++	qdf_mtrace(QDF_MODULE_ID_HDD, QDF_MODULE_ID_HDD,
++		   TRACE_CODE_HDD_CFG80211_RESUME_WLAN,
++		   NO_SESSION, hdd_ctx->is_wiphy_suspended);
++
++	hdd_ctx->is_wiphy_suspended = false;
++	hdd_ctx->hdd_wlan_suspended = false;
++
++	return status;
++}
++
++/**
+  * __wlan_hdd_cfg80211_resume_wlan() - cfg80211 resume callback
+  * @wiphy: Pointer to wiphy
+  *
+@@ -2328,15 +2385,19 @@
+ static int __wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
+ {
+ 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+-	QDF_STATUS status = QDF_STATUS_SUCCESS;
+-	struct hdd_adapter *adapter;
+-	struct wlan_objmgr_vdev *vdev;
++	QDF_STATUS status;
+ 	int exit_code;
++	int errno;
+ 
+ 	hdd_enter();
+ 
+-	if (cds_is_driver_recovering()) {
+-		hdd_debug("Driver is recovering; Skipping resume");
++	/*
++	 * A recovery or an unload owns the chip already. Only the host is left
++	 * to resume. An error would make cfg80211 close all the interfaces.
++	 */
++	if (wlan_hdd_validate_context(hdd_ctx)) {
++		hdd_debug("Chip is recovering or unloading; Resuming the host only");
++		hdd_resume_host(hdd_ctx);
+ 		exit_code = 0;
+ 		goto exit_with_code;
+ 	}
+@@ -2366,54 +2427,23 @@
+ 		goto exit_with_code;
+ 	}
+ 
+-	status = hdd_resume_wlan();
+-	if (status != QDF_STATUS_SUCCESS) {
++	errno = hdd_resume_wlan();
++	status = hdd_resume_host(hdd_ctx);
++	if (errno || QDF_IS_STATUS_ERROR(status)) {
++		hdd_err("resume failed; errno:%d, components:%d", errno,
++			status);
++		/*
++		 * The recovery restarts the chip and the driver. One which
++		 * came first, or an unload, goes on without a second request.
++		 */
++		if (!wlan_hdd_validate_context(hdd_ctx))
++			cds_trigger_recovery(QDF_RESUME_TIMEOUT);
+ 		exit_code = 0;
+ 		goto exit_with_code;
+ 	}
+-	/* Resume control path scheduler */
+-	if (hdd_ctx->is_scheduler_suspended) {
+-		scheduler_resume();
+-		hdd_ctx->is_scheduler_suspended = false;
+-	}
+-	/* Resume all components registered to pmo */
+-	status = ucfg_pmo_resume_all_components(hdd_ctx->psoc,
+-						QDF_SYSTEM_SUSPEND);
+-	if (status != QDF_STATUS_SUCCESS) {
+-		exit_code = 0;
+-		goto exit_with_code;
+-	}
+-	/* Resume tlshim Rx thread */
+-	if (hdd_ctx->enable_rxthread)
+-		wlan_hdd_rx_thread_resume(hdd_ctx);
+-
+-	if (hdd_ctx->enable_dp_rx_threads)
+-		dp_txrx_resume(cds_get_context(QDF_MODULE_ID_SOC));
+-
+-	if (ucfg_pkt_capture_get_mode(hdd_ctx->psoc) !=
+-						PACKET_CAPTURE_MODE_DISABLE) {
+-		adapter = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
+-		if (adapter) {
+-			vdev = hdd_objmgr_get_vdev_by_user(adapter,
+-							   WLAN_OSIF_POWER_ID);
+-			if (vdev) {
+-				ucfg_pkt_capture_resume_mon_thread(vdev);
+-				hdd_objmgr_put_vdev_by_user(
+-					vdev, WLAN_OSIF_POWER_ID);
+-			} else {
+-				hdd_err("vdev is NULL");
+-			}
+-		}
+-	}
+ 
+ 	ucfg_pmo_notify_system_resume(hdd_ctx->psoc);
+ 
+-	qdf_mtrace(QDF_MODULE_ID_HDD, QDF_MODULE_ID_HDD,
+-		   TRACE_CODE_HDD_CFG80211_RESUME_WLAN,
+-		   NO_SESSION, hdd_ctx->is_wiphy_suspended);
+-
+-	hdd_ctx->is_wiphy_suspended = false;
+-
+ 	hdd_ctx->suspend_resume_stats.resumes++;
+ 	exit_code = 0;
+ 
+@@ -2440,11 +2470,11 @@
+ 		return 0;
+ 	}
+ 
++	/* -EAGAIN: a recovery or an unload, the host still has to resume */
+ 	errno = wlan_hdd_validate_context(hdd_ctx);
+-	if (errno)
++	if (errno && errno != -EAGAIN)
+ 		return errno;
+ 
+-
+ 	errno = __wlan_hdd_cfg80211_resume_wlan(wiphy);
+ 
+ 	/* It may happen during cfg80211 suspend this timer is stopped.

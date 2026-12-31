@@ -1,0 +1,104 @@
+regulatory: return the result of the country command
+
+The result of the firmware command was ignored. When it was not sent the
+country stayed marked as requested and the caller waited for an answer which
+does not come. Return the error and take the mark back.
+
+If the country is in force but its channel list has not reached everybody the
+same request now sends the list again.
+
+--- a/umac/regulatory/core/src/reg_utils.c
++++ b/umac/regulatory/core/src/reg_utils.c
+@@ -252,6 +252,34 @@
+ 	return QDF_STATUS_SUCCESS;
+ }
+ 
++/**
++ * reg_resend_country_chan_list() - A country is requested which is in force
++ * @psoc: Pointer to psoc
++ * @pdev: Pointer to pdev
++ *
++ * Return: QDF_STATUS_SUCCESS if the consumers did not have its channel list and
++ * are told now, QDF_STATUS_E_INVAL if there is nothing to do, else error
++ */
++static QDF_STATUS reg_resend_country_chan_list(struct wlan_objmgr_psoc *psoc,
++					       struct wlan_objmgr_pdev *pdev)
++{
++	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
++	QDF_STATUS status = QDF_STATUS_E_INVAL;
++
++	pdev_priv_obj = reg_get_pdev_obj(pdev);
++	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
++		reg_err("pdev reg component is NULL");
++		return QDF_STATUS_E_INVAL;
++	}
++
++	qdf_mutex_acquire(&pdev_priv_obj->chan_list_lock);
++	if (pdev_priv_obj->chan_list_pending && pdev_priv_obj->chan_list_recvd)
++		status = reg_send_pending_chan_list(psoc, pdev);
++	qdf_mutex_release(&pdev_priv_obj->chan_list_lock);
++
++	return status;
++}
++
+ QDF_STATUS reg_set_country(struct wlan_objmgr_pdev *pdev,
+ 			   uint8_t *country)
+ {
+@@ -261,6 +289,8 @@
+ 	struct wlan_objmgr_psoc *psoc;
+ 	uint8_t pdev_id;
+ 	uint8_t phy_id;
++	bool *pending, was_pending;
++	QDF_STATUS status;
+ 
+ 	if (!pdev) {
+ 		reg_err("pdev is NULL");
+@@ -292,7 +322,7 @@
+ 		if (psoc_reg->cc_src == SOURCE_USERSPACE ||
+ 		    psoc_reg->cc_src == SOURCE_CORE) {
+ 			reg_debug("country is not different");
+-			return QDF_STATUS_E_INVAL;
++			return reg_resend_country_chan_list(psoc, pdev);
+ 		}
+ 	}
+ 
+@@ -306,8 +336,6 @@
+ 	cc.pdev_id = WMI_HOST_PDEV_ID_SOC;
+ 
+ 	if (!psoc_reg->offload_enabled && !reg_is_world_alpha2(country)) {
+-		QDF_STATUS status;
+-
+ 		status = reg_is_country_code_valid(country);
+ 		if (!QDF_IS_STATUS_SUCCESS(status)) {
+ 			reg_err("Unable to set country code: %s\n", country);
+@@ -319,18 +347,25 @@
+ 
+ 
+ 	if (reg_is_world_alpha2(cc.country))
+-		psoc_reg->world_country_pending[phy_id] = true;
++		pending = &psoc_reg->world_country_pending[phy_id];
+ 	else
+-		psoc_reg->new_user_ctry_pending[phy_id] = true;
++		pending = &psoc_reg->new_user_ctry_pending[phy_id];
++	was_pending = *pending;
++	*pending = true;
+ 
+ 	if (psoc_reg->offload_enabled) {
+ 		tx_ops = reg_get_psoc_tx_ops(psoc);
+ 		if (tx_ops->set_country_code) {
+-			tx_ops->set_country_code(psoc, &cc);
++			status = tx_ops->set_country_code(psoc, &cc);
+ 		} else {
+ 			reg_err("country set fw handler not present");
+-			psoc_reg->new_user_ctry_pending[phy_id] = false;
+-			return QDF_STATUS_E_FAULT;
++			status = QDF_STATUS_E_FAULT;
++		}
++		/* No answer comes, an earlier request may still wait for one */
++		if (QDF_IS_STATUS_ERROR(status)) {
++			reg_err("country not sent, status %d", status);
++			*pending = was_pending;
++			return status;
+ 		}
+ 	} else {
+ 		return reg_set_non_offload_country(pdev, &cc);

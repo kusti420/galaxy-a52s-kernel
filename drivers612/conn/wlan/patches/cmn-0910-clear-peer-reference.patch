@@ -1,0 +1,24 @@
+Row END-LOCK: Ending a connection could block Wi-Fi
+
+dp: give back a peer that is no longer valid
+
+dp_clear_peer() returned with the reference of its lookup when the peer was not valid.
+
+--- a/dp/wifi3.0/dp_peer.c
++++ b/dp/wifi3.0/dp_peer.c
+@@ -4951,9 +4951,14 @@
+ 
+ 	peer = dp_peer_find_hash_find(soc, peer_addr.bytes,
+ 				      0, DP_VDEV_ALL, DP_MOD_ID_CDP);
+-	if (!peer || !peer->valid)
++	if (!peer)
+ 		return QDF_STATUS_E_FAULT;
+ 
++	if (!peer->valid) {
++		dp_peer_unref_delete(peer, DP_MOD_ID_CDP);
++		return QDF_STATUS_E_FAULT;
++	}
++
+ 	dp_clear_peer_internal(soc, peer);
+ 	dp_peer_unref_delete(peer, DP_MOD_ID_CDP);
+ 	return QDF_STATUS_SUCCESS;

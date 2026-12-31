@@ -98,7 +98,7 @@ static int (*p_set_freq_limit)(unsigned int id, unsigned int freq) = set_freq_li
 #define DDR_UNLOCK_FREQ 0
 
 #define BUS_W 4        /* SM8350 DDR Voting('w' for DDR is 4) */
-#define MHZ_TO_KBPS(mhz, w) ((uint64_t)mhz * 1000 * w)
+#define MHZ_TO_KBPS(mhz, w) ((uint64_t)(mhz) * 1000 * (w))
 
 #define PM_QOS_DEFAULT_VALUE	(-1)
 #define PM_QOS_NETWORK_THROUGHPUT_DEFAULT_VALUE	0
@@ -145,6 +145,12 @@ struct argos_irq_affinity {
 	struct list_head entry;
 };
 
+enum wifi_ddr_direction {
+	WIFI_DDR_TX,
+	WIFI_DDR_RX,
+	WIFI_DDR_DIRECTIONS,
+};
+
 struct argos {
 	const char *desc;
 	const struct boost_table *tables;
@@ -156,6 +162,7 @@ struct argos {
 	bool irq_hotplug_disable;
 	bool hmpboost_enable;
 	bool argos_block;
+	u64 wifi_ddr_generation;	/* argos_ddr_lock */
 	struct blocking_notifier_head argos_notifier;
 	/* protect prev_level, qos, task/irq_hotplug_disable, hmpboost_enable */
 	struct mutex level_mutex;
@@ -174,8 +181,11 @@ static int boost_unlock_freq[BOOST_MAX] = {
 	CPU_UNLOCK_FREQ, DDR_UNLOCK_FREQ
 };
 
-/* DDR path from the DT node (platform probe); protected by nt_lock. */
+/* Serialize the DDR request aggregate and its ICC path, including exported block calls. */
+static DEFINE_MUTEX(argos_ddr_lock);
 static struct icc_path *path_argos_bw;
+static int ddr_accepted_mhz;
+static int ddr_error;
 
 /* ----------------------------------------------------------------------------------------- */
 /* Built-in copy of the 5.4 DT node (arch/arm64/boot/dts/samsung/a52/a52sxq/                  */
@@ -511,10 +521,35 @@ static void argos_set_cpu(int freq)
 
 static void argos_set_ddr(int mhz)
 {
-	struct icc_path *path = READ_ONCE(path_argos_bw);
+	lockdep_assert_held(&argos_ddr_lock);
 
-	if (path)
-		icc_set_bw(path, 0, MHZ_TO_KBPS(mhz > 0 ? mhz : 0, BUS_W));
+	if (!path_argos_bw || mhz == ddr_accepted_mhz) {
+		ddr_error = 0;
+		return;
+	}
+
+	ddr_error = icc_set_bw(path_argos_bw, 0, MHZ_TO_KBPS(mhz > 0 ? mhz : 0, BUS_W));
+	if (ddr_error) {
+		/* ICC rolls its consumer request back to the last accepted vote. */
+		pr_warn_ratelimited("DDR request %d MHz rejected (%d), last accepted %d MHz\n",
+				    mhz, ddr_error, ddr_accepted_mhz);
+		return;
+	}
+
+	ddr_accepted_mhz = mhz;
+	argos_info("ICC accepted DDR request %d MHz\n", mhz);
+}
+
+static int argos_wifi_direction(const struct argos *cnode)
+{
+	if (!cnode->desc)
+		return -1;
+	if (!strcmp(cnode->desc, "WIFI TX"))
+		return WIFI_DDR_TX;
+	if (!strcmp(cnode->desc, "WIFI RX"))
+		return WIFI_DDR_RX;
+
+	return -1;
 }
 
 static void argos_freq_lock(int type, int level)
@@ -541,16 +576,20 @@ static void argos_freq_lock(int type, int level)
 		argos_set_cpu(argos_pdata->boost_max[BOOST_CPU]);
 	}
 
+	/* The station DDR vote comes from the live descriptors. */
+	if (argos_wifi_direction(&argos_pdata->devices[type]) >= 0)
+		return;
+
 	if (t)
 		target_freq = t->items[DDR_FREQ];
 	else
 		target_freq = boost_unlock_freq[BOOST_DDR];
 
+	mutex_lock(&argos_ddr_lock);
 	need_update = check_update_freq(BOOST_DDR, type, target_freq);
-	if (need_update != SKIP_FREQ_UPDATE) {
-		argos_info("update ddr freq %d\n", argos_pdata->boost_max[BOOST_DDR]);
+	if (need_update != SKIP_FREQ_UPDATE)
 		argos_set_ddr(argos_pdata->boost_max[BOOST_DDR]);
-	}
+	mutex_unlock(&argos_ddr_lock);
 }
 
 /* Unlock one device (5.4 argos_block_enable(set) body). Caller holds cnode->level_mutex. */
@@ -579,13 +618,23 @@ void argos_block_enable(char *req_name, bool set)
 
 	cnode = &argos_pdata->devices[dev_num];
 
+	if (argos_wifi_direction(cnode) >= 0) {
+		mutex_lock(&argos_ddr_lock);
+		WRITE_ONCE(cnode->argos_block, set);
+		if (set) {
+			cnode->wifi_ddr_generation++;
+			if (check_update_freq(BOOST_DDR, dev_num, DDR_UNLOCK_FREQ) == FREQ_UPDATE)
+				argos_set_ddr(argos_pdata->boost_max[BOOST_DDR]);
+		}
+		mutex_unlock(&argos_ddr_lock);
+	} else {
+		WRITE_ONCE(cnode->argos_block, set);
+	}
+
 	if (set) {
-		cnode->argos_block = true;
 		mutex_lock(&cnode->level_mutex);
 		argos_unlock_locked(dev_num);
 		mutex_unlock(&cnode->level_mutex);
-	} else {
-		cnode->argos_block = false;
 	}
 	argos_info("req_name:%s block:%d\n", req_name, cnode->argos_block);
 }
@@ -618,7 +667,9 @@ static int argos_reboot_notifier(struct notifier_block *this,
 	case SYS_POWER_OFF:
 	case SYS_RESTART:
 		pr_debug("called\n");
+		mutex_lock(&argos_ddr_lock);
 		WRITE_ONCE(argos_stopped, true);
+		mutex_unlock(&argos_ddr_lock);
 		break;
 	}
 
@@ -628,6 +679,20 @@ static int argos_reboot_notifier(struct notifier_block *this,
 static struct notifier_block argos_reboot_nb = {
 	.notifier_call = argos_reboot_notifier,
 };
+
+static int argos_level(const struct argos *cnode, unsigned long speed)
+{
+	int level;
+
+	if (!cnode->ntables || !cnode->tables[0].items[THRESHOLD])
+		return FREQ_UNLOCK;
+
+	for (level = 0; level < cnode->ntables; level++)
+		if (speed < cnode->tables[level].items[THRESHOLD])
+			break;
+
+	return level - 1;
+}
 
 /* 5.4 argos_pm_qos_notify(), called with the aggregated value of /dev/network_throughput. */
 static int argos_pm_qos_notify(unsigned long speedtype)
@@ -652,7 +717,7 @@ static int argos_pm_qos_notify(unsigned long speedtype)
 
 	prev_level = cnode->prev_level;
 
-	argos_blocked = cnode->argos_block;
+	argos_blocked = READ_ONCE(cnode->argos_block);
 
 	if (cnode->ntables < 1 || cnode->tables[0].items[THRESHOLD] == 0) {
 		pr_debug("skip not used name:%s, speed:%luMbps\n",
@@ -660,16 +725,7 @@ static int argos_pm_qos_notify(unsigned long speedtype)
 		goto out;
 	}
 
-	/* Find proper level */
-	for (level = 0; level < cnode->ntables; level++) {
-		const struct boost_table *t = &cnode->tables[level];
-
-		if (speed < t->items[THRESHOLD])
-			break;
-	}
-
-	/* decrease 1 level to match proper table */
-	level--;
+	level = argos_level(cnode, speed);
 	if (!argos_blocked) {
 		if (level != prev_level) {
 			if (mutex_trylock(&cnode->level_mutex) == 0) {
@@ -733,9 +789,14 @@ out:
 struct nt_req {
 	struct list_head entry;
 	s32 value;
+	/* argosd multiplexes Wi-Fi directions and other labels on one FD. */
+	struct {
+		unsigned long speed;
+		u64 generation;
+	} wifi[WIFI_DDR_DIRECTIONS];
 };
 
-static DEFINE_MUTEX(nt_lock);		/* request list, aggregate, DDR path; serializes argos */
+static DEFINE_MUTEX(nt_lock);		/* throughput request list and aggregate */
 static LIST_HEAD(nt_reqs);
 static s32 nt_target = PM_QOS_NETWORK_THROUGHPUT_DEFAULT_VALUE;
 static unsigned long nt_writes, nt_notifies;
@@ -753,6 +814,62 @@ static s32 nt_aggregate(void)
 		any = true;
 	}
 	return v;
+}
+
+/* Caller holds nt_lock. NULL means a descriptor was removed. */
+static void nt_update_wifi_ddr(struct nt_req *updated)
+{
+	int direction = -1, type = -1;
+	int previous, i;
+
+	lockdep_assert_held(&nt_lock);
+	if (updated && updated->value < PM_QOS_NETWORK_THROUGHPUT_DEFAULT_VALUE)
+		return;
+
+	if (updated && updated->value > 0) {
+		type = (updated->value & TYPE_MASK_BIT) - 1;
+		if (type < 0 || type >= argos_pdata->ndevice || READ_ONCE(argos_stopped))
+			return;
+		direction = argos_wifi_direction(&argos_pdata->devices[type]);
+		if (direction < 0)
+			return;
+	} else if (updated) {
+		memset(updated->wifi, 0, sizeof(updated->wifi));
+	}
+
+	mutex_lock(&argos_ddr_lock);
+	if (direction >= 0) {
+		const struct argos *cnode = &argos_pdata->devices[type];
+
+		if (!argos_stopped && !cnode->argos_block) {
+			updated->wifi[direction].speed = updated->value >> TYPE_SHIFT;
+			updated->wifi[direction].generation = cnode->wifi_ddr_generation;
+		}
+	}
+
+	previous = argos_pdata->boost_max[BOOST_DDR];
+	for (i = 0; i < argos_pdata->ndevice; i++) {
+		const struct argos *cnode = &argos_pdata->devices[i];
+		unsigned long speed = 0;
+		struct nt_req *r;
+		int level;
+
+		direction = argos_wifi_direction(cnode);
+		if (direction < 0 || cnode->argos_block)
+			continue;
+
+		list_for_each_entry(r, &nt_reqs, entry)
+			if (r->wifi[direction].generation == cnode->wifi_ddr_generation &&
+			    r->wifi[direction].speed > speed)
+				speed = r->wifi[direction].speed;
+
+		level = argos_level(cnode, speed);
+		check_update_freq(BOOST_DDR, i, level == FREQ_UNLOCK ? DDR_UNLOCK_FREQ :
+				  cnode->tables[level].items[DDR_FREQ]);
+	}
+	if (argos_pdata->boost_max[BOOST_DDR] != previous)
+		argos_set_ddr(argos_pdata->boost_max[BOOST_DDR]);
+	mutex_unlock(&argos_ddr_lock);
 }
 
 /* Caller holds nt_lock. */
@@ -792,6 +909,7 @@ static int nt_release(struct inode *inode, struct file *filp)
 
 	mutex_lock(&nt_lock);
 	list_del(&req->entry);
+	nt_update_wifi_ddr(NULL);
 	nt_update_target();
 	mutex_unlock(&nt_lock);
 	kfree(req);
@@ -837,6 +955,7 @@ static ssize_t nt_write(struct file *filp, const char __user *buf, size_t count,
 	mutex_lock(&nt_lock);
 	nt_writes++;
 	req->value = value;
+	nt_update_wifi_ddr(req);
 	nt_update_target();
 	mutex_unlock(&nt_lock);
 
@@ -865,10 +984,14 @@ static ssize_t argos_status_show(struct device *dev, struct device_attribute *at
 	len += sysfs_emit_at(buf, len, "source: %s\n", argos_pdata->from_dt ? "dt" : "builtin");
 	len += sysfs_emit_at(buf, len, "target: 0x%x requests: %d writes: %lu notifies: %lu\n",
 			     nt_target, nreq, nt_writes, nt_notifies);
+	mutex_lock(&argos_ddr_lock);
+	/* Keep the existing max field as the requested maximum, in MHz. */
 	len += sysfs_emit_at(buf, len, "cpu: %s max %d\nddr: %s max %d\n",
 			     READ_ONCE(p_set_freq_limit) ? "cpufreq_limit" : "none",
 			     argos_pdata->boost_max[BOOST_CPU],
 			     path_argos_bw ? "icc" : "none", argos_pdata->boost_max[BOOST_DDR]);
+	len += sysfs_emit_at(buf, len, "ddr accepted: %d error: %d\n",
+			     ddr_accepted_mhz, ddr_error);
 	for (i = 0; i < argos_pdata->ndevice; i++) {
 		struct argos *c = &argos_pdata->devices[i];
 
@@ -878,6 +1001,7 @@ static ssize_t argos_status_show(struct device *dev, struct device_attribute *at
 				     argos_pdata->boost_list[BOOST_DDR][i],
 				     c->argos_block ? " blocked" : "");
 	}
+	mutex_unlock(&argos_ddr_lock);
 	mutex_unlock(&nt_lock);
 	return len;
 }
@@ -1040,11 +1164,10 @@ static int argos_probe(struct platform_device *pdev)
 		path = NULL;
 	}
 
-	mutex_lock(&nt_lock);
-	WRITE_ONCE(path_argos_bw, path);
-	if (path && argos_pdata->boost_max[BOOST_DDR] > 0)
-		argos_set_ddr(argos_pdata->boost_max[BOOST_DDR]);
-	mutex_unlock(&nt_lock);
+	mutex_lock(&argos_ddr_lock);
+	path_argos_bw = path;
+	argos_set_ddr(argos_pdata->boost_max[BOOST_DDR]);
+	mutex_unlock(&argos_ddr_lock);
 
 	dev_dbg(&pdev->dev, "probed, DDR path %s\n", path ? "ok" : "none");
 	return 0;
@@ -1052,16 +1175,13 @@ static int argos_probe(struct platform_device *pdev)
 
 static void argos_remove(struct platform_device *pdev)
 {
-	struct icc_path *path;
-
-	mutex_lock(&nt_lock);
-	path = path_argos_bw;
-	WRITE_ONCE(path_argos_bw, NULL);
-	mutex_unlock(&nt_lock);
-	if (path) {
-		icc_set_bw(path, 0, 0);
-		icc_put(path);
-	}
+	mutex_lock(&argos_ddr_lock);
+	/* icc_put() drops the vote and reports a failed zero request. */
+	icc_put(path_argos_bw);
+	path_argos_bw = NULL;
+	ddr_accepted_mhz = DDR_UNLOCK_FREQ;
+	ddr_error = 0;
+	mutex_unlock(&argos_ddr_lock);
 }
 
 static const struct of_device_id argos_dt_ids[] = {

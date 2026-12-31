@@ -1,0 +1,27 @@
+Row ROAM-WAIT: Switching roaming off could wait far too long
+
+hdd: clear the roaming completion before the stop request
+
+INIT_COMPLETION() ran after the request, so an early answer of the firmware was lost and
+the caller waited for the whole time-out although roaming had stopped.
+
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -15373,6 +15373,9 @@
+ 	 */
+ 	roaming_enabled = ucfg_is_rso_enabled(hdd_ctx->pdev, adapter->vdev_id);
+ 
++	/* Before the request: the answer may come before we wait. */
++	INIT_COMPLETION(adapter->lfr_fw_status.disable_lfr_event);
++
+ 	/* Update roaming */
+ 	qdf_status = ucfg_user_space_enable_disable_rso(hdd_ctx->pdev,
+ 							adapter->vdev_id,
+@@ -15386,7 +15389,6 @@
+ 	if (hdd_cm_is_vdev_associated(adapter) &&
+ 	    roaming_enabled &&
+ 	    QDF_IS_STATUS_SUCCESS(qdf_status) && !is_fast_roam_enabled) {
+-		INIT_COMPLETION(adapter->lfr_fw_status.disable_lfr_event);
+ 		/*
+ 		 * wait only for LFR disable in fw as LFR enable
+ 		 * is always success

@@ -1,0 +1,20 @@
+Row VA1: After a channel change the router may refuse the phone for a while
+
+--- a/core/mac/src/pe/lim/lim_link_monitoring_algo.c
++++ b/core/mac/src/pe/lim/lim_link_monitoring_algo.c
+@@ -224,6 +224,15 @@
+ 				qdf_mem_free(msg);
+ 				return;
+ 			}
++			/*
++			 * The firmware names only the vdev when the SA query
++			 * after a channel switch times out. The peer of a
++			 * station is its AP.
++			 */
++			if (qdf_is_macaddr_zero(
++					(struct qdf_mac_addr *)msg->addr2))
++				qdf_mem_copy(msg->addr2, session_entry->bssId,
++					     QDF_MAC_ADDR_SIZE);
+ 			lim_send_deauth_mgmt_frame(mac_ctx,
+ 				REASON_DISASSOC_DUE_TO_INACTIVITY,
+ 				msg->addr2, session_entry, false);

@@ -1,0 +1,25 @@
+Row REC-HOTSPOT: The hotspot could not start after a failed chip recovery
+
+qcacld: turning on the hotspot starts again after a failed recovery
+
+The hostapd open validates the context before it starts the modules, and the
+validation refuses the bad state with -EAGAIN. After a failed firmware recovery
+only a station interface brought the driver back, a hotspot-only start did not.
+
+Let the hostapd open pass that one state, so it goes through the same idle
+restart as __hdd_open. Every other refusal stays. Callers hold the same locks
+as for the station open (rtnl, the vdev transition).
+(test: net230/test-recovery-failed.py)
+
+--- a/core/hdd/src/wlan_hdd_hostapd.c
++++ b/core/hdd/src/wlan_hdd_hostapd.c
+@@ -474,7 +474,8 @@
+ 	}
+ 
+ 	ret = wlan_hdd_validate_context(hdd_ctx);
+-	if (ret)
++	/* A failed recovery left the modules closed, start them like __hdd_open */
++	if (ret && !(ret == -EAGAIN && hdd_is_recovery_failed(hdd_ctx)))
+ 		return ret;
+ 
+ 	/* ensure the physical soc is up */

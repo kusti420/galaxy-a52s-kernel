@@ -1,0 +1,64 @@
+Row UNLOAD: A failed Wi-Fi start with little memory could leave the driver half loaded
+
+icnss2: queue synchronous unregister without allocating
+
+A WLAN control-device failure can unwind driver setup while registration
+is still queued. If allocating the unregister event fails, the pending
+registration can outlive that unwind.
+
+Use a stack event for uninterruptible unregister and keep it in the
+existing FIFO. The worker dequeues the event and publishes its status
+under event_lock before signaling completion. The waiter takes the same
+lock before disposing of the event, so the stack lifetime covers every
+worker access.
+
+diff --git a/icnss2/main.c b/icnss2/main.c
+index d2a6aa7..4675923 100644
+--- a/icnss2/main.c
++++ b/icnss2/main.c
+@@ -347,6 +347,7 @@ int icnss_driver_event_post(struct icnss_priv *priv,
+ 			    enum icnss_driver_event_type type,
+ 			    u32 flags, void *data)
+ {
++	struct icnss_driver_event unregister_event;
+ 	struct icnss_driver_event *event;
+ 	unsigned long irq_flags;
+ 	int gfp = GFP_KERNEL;
+@@ -364,12 +365,22 @@ int icnss_driver_event_post(struct icnss_priv *priv,
+ 		return -EINVAL;
+ 	}
+ 
+-	if (in_interrupt() || !preemptible() || rcu_preempt_depth())
+-		gfp = GFP_ATOMIC;
++	/*
++	 * Teardown must reach the FIFO even under memory pressure. The
++	 * uninterruptible waiter owns this event until the worker completes it.
++	 */
++	if (type == ICNSS_DRIVER_EVENT_UNREGISTER_DRIVER &&
++	    (flags & ICNSS_EVENT_SYNC_UNINTERRUPTIBLE) ==
++			ICNSS_EVENT_SYNC_UNINTERRUPTIBLE) {
++		event = &unregister_event;
++	} else {
++		if (in_interrupt() || !preemptible() || rcu_preempt_depth())
++			gfp = GFP_ATOMIC;
+ 
+-	event = kzalloc(sizeof(*event), gfp);
+-	if (event == NULL)
+-		return -ENOMEM;
++		event = kzalloc(sizeof(*event), gfp);
++		if (!event)
++			return -ENOMEM;
++	}
+ 
+ 	icnss_pm_stay_awake(priv);
+ 
+@@ -408,7 +419,8 @@ int icnss_driver_event_post(struct icnss_priv *priv,
+ 	spin_unlock_irqrestore(&priv->event_lock, irq_flags);
+ 
+ 	ret = event->ret;
+-	kfree(event);
++	if (event != &unregister_event)
++		kfree(event);
+ 
+ out:
+ 	icnss_pm_relax(priv);

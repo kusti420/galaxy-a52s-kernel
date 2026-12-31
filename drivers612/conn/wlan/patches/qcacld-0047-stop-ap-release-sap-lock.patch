@@ -1,0 +1,19 @@
+Row AP-LOCK: After a failed stop the hotspot could not be started again
+
+qcacld: stop_ap releases sap_lock when the BSS stop event fails
+
+The "goto exit" after a failed AP_STOP_BSS_COMPLETE event left the function with
+sap_lock held, so the next hotspot start or stop blocked for good. Go on to the
+unlock that follows: after it the pre-CAC clean up runs as usual and the existing
+status check jumps to exit, where the beacon is freed.
+
+--- a/core/hdd/src/wlan_hdd_hostapd.c
++++ b/core/hdd/src/wlan_hdd_hostapd.c
+@@ -6707,7 +6707,6 @@
+ 				NULL);
+ 		if (!QDF_IS_STATUS_SUCCESS(status)) {
+ 			hdd_err("Stopping the BSS failed");
+-			goto exit;
+ 		}
+ 		if (adapter->session.ap.beacon) {
+ 			qdf_mem_free(adapter->session.ap.beacon);

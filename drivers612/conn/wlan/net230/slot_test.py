@@ -5,12 +5,16 @@ c = (p/'main.c').read_text()
 h = (p/'main.h').read_text()
 if len(sys.argv) > 2:
     c = pathlib.Path(sys.argv[2]).read_text()
-# The kernel source used to build the .81 modules. Compile rpm_callback
-# and the relevant rpm_resume branches rather than approximating the latch.
-core = pathlib.Path.home()/'git/a52sxq-mainline/bsp612/kernel-susfs'
-rpm = (core/'drivers/base/power/runtime.c').read_text()
-assert 'SUBLEVEL = 81\n' in (core/'Makefile').read_text()
+# The kernel source the packages are built from. Compile rpm_callback and the
+# relevant rpm_resume branches rather than approximating them. Up to 6.12.81 the
+# core kept the error of a failed resume and refused every later one; that core
+# is the planted regression, as the driver reports a failed resume to it.
+cores = {97: pathlib.Path.home()/'agents/kernel133/candidate232/r7/soc/susfs/bsp612/out/lahaina/source',
+         81: pathlib.Path.home()/'git/a52sxq-mainline/bsp612/kernel-susfs'}
 qc = p.parents[1]/'qcacld-3.0/core'
+qdf = p.parents[1]/'qca-wifi-host-cmn/qdf'
+status = (qdf/'inc/qdf_status.h').read_text()
+status = status[status.index('typedef enum {'):status.index('} QDF_STATUS;')]+'} QDF_STATUS;\n'
 hdd = (qc/'hdd/src/wlan_hdd_driver_ops.c').read_text()
 pld = (qc/'pld/src/pld_ipci.c').read_text()
 
@@ -18,9 +22,24 @@ def function(source, signature):
     i = source.index(signature)
     return source[i:source.index('\n}', i)+2]+'\n'
 
-resume = function(rpm[rpm.index('static int rpm_callback('):], 'static int rpm_resume(')
-guard = resume[resume.index('if (dev->power.runtime_error)'):resume.index('} else if (dev->power.disable_depth')]
-failure = resume[resume.index('retval = rpm_callback(callback, dev);'):resume.index('pm_runtime_mark_last_busy(dev);')]
+def pm_core(sublevel):
+    core = cores[sublevel]
+    assert f'SUBLEVEL = {sublevel}\n' in (core/'Makefile').read_text()
+    rpm = (core/'drivers/base/power/runtime.c').read_text()
+    resume = function(rpm[rpm.index('static int rpm_callback('):], 'static int rpm_resume(')
+    guard = resume[resume.index('if (dev->power.runtime_error)'):resume.index('} else if (dev->power.disable_depth')]
+    failure = resume[resume.index('retval = rpm_callback(callback, dev);'):resume.index('pm_runtime_mark_last_busy(dev);')]
+    return function(rpm,'static int rpm_callback(') + r'''
+static int resume_once(struct device *dev, int (*callback)(struct device *)) {
+ int retval;
+ ''' + guard + r'''
+   return retval;
+ }
+ ''' + failure.replace("no_callback:", "") + r'''
+ }
+ return retval;
+}
+'''
 start = c.index('static int ',c.index('static bool icnss_is_smp2p_valid'))
 end = c.index('bool icnss_is_low_power(',start)
 m = h.index('enum icnss_smp2p_msg_id {')
@@ -42,6 +61,7 @@ src = h[m:h.index('};',m)+2]+r'''
 #include <stdbool.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <assert.h>
 enum smp2p_out_entry { ICNSS_SMP2P_OUT_POWER_SAVE, EP, SOC };
 enum { ICNSS_FW_DOWN=1, ICNSS_FW_READY=2, ICNSS_SOC_WAKE_DONE=4 };
@@ -84,7 +104,6 @@ static int qcom_smem_state_update_bits(unsigned *p, unsigned mask, unsigned valu
 ''' + c[start:end] + c[c.index("static int icnss_pm_suspend("):c.index("static int icnss_pm_suspend_noirq(")] + c[c.index("static int icnss_pm_runtime_suspend("):c.index("static int icnss_pm_runtime_resume(")] + r'''
 #define send(msg) icnss_send_smp2p(&p,msg,ICNSS_SMP2P_OUT_POWER_SAVE)
 // Runtime PM core owns runtime_error. The slot RESET only changes ICNSS.
-// .81 drivers/base/power/runtime.c:428-453, 773-775, 914-921.
 #define memalloc_noio_save() 0
 #define memalloc_noio_restore(f) ((void)(f))
 #define __rpm_callback(cb,dev) cb(dev)
@@ -92,23 +111,13 @@ enum { RPM_ACTIVE, RPM_SUSPENDED };
 #define __update_runtime_status(dev,s) ((dev)->power.status=(s))
 #define pm_runtime_cancel_pending(dev)
 #define dev_pm_enable_wake_irq_check(dev,flag)
-''' + function(rpm,'static int rpm_callback(') + r'''
-static int resume_once(struct device *dev, int (*callback)(struct device *)) {
- int retval;
- ''' + guard + r'''
-   return retval;
- }
- ''' + failure.replace("no_callback:", "") + r'''
- }
- return retval;
-}
-
+''' + pm_core(97) + r'''
 ''' + function(c,'int icnss_prevent_l1(') + function(c,'int icnss_exit_power_save(') + function(c,'static int icnss_pm_runtime_resume(') + r'''
 // Model PMO transport and error conversion only. The real HDD callback
 // decides if recovery skips PMO and which result reaches the PM core.
-typedef int QDF_STATUS;
+''' + status + function((qdf/'linux/src/qdf_status.c').read_text(),'int qdf_status_to_os_return(') + r'''
 typedef unsigned long qdf_time_t;
-enum { DRIVER_MODULES_ENABLED=1, QDF_STATUS_SUCCESS=0 };
+enum { DRIVER_MODULES_ENABLED=1 };
 struct hdd_context {
  int driver_status;
  struct device *psoc;
@@ -125,10 +134,11 @@ static void hdd_debug(const char *msg, ...) {}
 #define hdd_err(...) (++logged)
 #define policy_mgr_get_connection_count(psoc) 0
 #define hdd_bus_bw_compute_timer_try_start(ctx) ((void)0)
-static int transport(struct device *dev) {
+// pmo_core_psoc_bus_runtime_resume() gives this status for a failed bus callback
+static QDF_STATUS transport(struct device *dev) {
  attempts++;
  exit_rc=icnss_exit_power_save(dev);
- return exit_rc ? 1 : 0;
+ return exit_rc ? QDF_STATUS_E_FAILURE : QDF_STATUS_SUCCESS;
 }
 #define ucfg_pmo_psoc_bus_runtime_resume(psoc,cb) transport(psoc)
 enum pld_bus_type { PLD_BUS_TYPE_IPCI };
@@ -149,23 +159,24 @@ static void check_resume(struct device *dev) {
  dev->power.status=RPM_SUSPENDED;
  assert(!resume_once(dev,icnss_pm_runtime_resume));
  assert(!attempts && !dev->power.runtime_error && dev->power.status==RPM_ACTIVE);
- // Race after the recovery check. PMO sees a blocked exit.
+ // Race after the recovery check. PMO sees a blocked exit. The core has to
+ // learn it, or it counts a sleeping chip as awake.
  recovering=0;
  dev->power.status=RPM_SUSPENDED;
- assert(!resume_once(dev,icnss_pm_runtime_resume));
- assert(attempts==1 && !dev->power.runtime_error && dev->power.status==RPM_ACTIVE);
- assert(exit_rc==-EBUSY && logged==1);
- // Planted regression in a separate PM instance. Leak the exit errno
- // directly to rpm_callback instead of returning through HDD.
- struct device broken={.p=priv};
- assert(resume_once(&broken,icnss_exit_power_save)==-EBUSY);
- assert(broken.power.runtime_error==-EBUSY && broken.power.status==RPM_SUSPENDED);
+ int rc=resume_once(dev,icnss_pm_runtime_resume);
+ assert(attempts==1 && exit_rc==-EBUSY && logged==1);
+ if(rc>=0 || rc!=qdf_status_to_os_return(QDF_STATUS_E_FAILURE) || dev->power.status!=RPM_SUSPENDED) {
+  printf("failed resume hidden from the PM core: rc=%d status=%d\n",rc,dev->power.status);
+  exit(2);
+ }
+ // The next resume after the RESET works.
  assert(!icnss_send_smp2p(priv,ICNSS_RESET_MSG,ICNSS_SMP2P_OUT_POWER_SAVE));
- assert(resume_once(&broken,icnss_pm_runtime_resume)==-EINVAL && attempts==1);
- dev->power.status=RPM_SUSPENDED;
- assert(!resume_once(dev,icnss_pm_runtime_resume));
- assert(attempts==2 && !exit_rc && !dev->power.runtime_error && dev->power.status==RPM_ACTIVE);
- puts("RPM direct -EBUSY latched across RESET, HDD skip, rejected exit and post-RESET resume passed");
+ rc=resume_once(dev,icnss_pm_runtime_resume);
+ if(rc || attempts!=2 || exit_rc || dev->power.runtime_error || dev->power.status!=RPM_ACTIVE) {
+  printf("failed resume latched across RESET: rc=%d attempts=%d runtime_error=%d\n",rc,attempts,dev->power.runtime_error);
+  exit(3);
+ }
+ puts("HDD skip, rejected exit reported, post-RESET resume passed");
 }
 int main(void) {
  unsigned slot=0,ep=0,soc=0;
@@ -259,5 +270,12 @@ int main(void) {
 '''
 with tempfile.TemporaryDirectory(dir='.') as tmp:
     exe = str(pathlib.Path(tmp)/'slot')
-    subprocess.run(['cc','-Wall','-Werror','-x','c','-o',exe,'-'],input=src,text=True,check=True)
-    sys.exit(subprocess.run([exe]).returncode)
+    for sublevel in cores:
+        subprocess.run(['cc','-Wall','-Werror','-x','c','-o',exe,'-'],input=src.replace(pm_core(97),pm_core(sublevel)),text=True,check=True)
+        r = subprocess.run([exe],stdout=subprocess.PIPE,text=True)
+        if sublevel == 97:
+            print(r.stdout,end='',flush=True)
+            if r.returncode: sys.exit(r.returncode)
+        else:
+            assert r.returncode == 3 and 'latched across RESET' in r.stdout, (r.returncode, r.stdout)
+            print('PM core of 6.12.81 planted: found, it refuses every resume after the failed one')

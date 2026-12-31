@@ -1,0 +1,146 @@
+Row S1: After a restart Wi-Fi comes up two seconds late
+
+diff --git a/components/dsc/inc/wlan_dsc_psoc.h b/components/dsc/inc/wlan_dsc_psoc.h
+--- a/components/dsc/inc/wlan_dsc_psoc.h
++++ b/components/dsc/inc/wlan_dsc_psoc.h
+@@ -102,6 +102,16 @@
+ void dsc_psoc_trans_stop(struct dsc_psoc *psoc);
+ 
+ /**
++ * dsc_psoc_trans_stop_notify() - finish a psoc transition and notify its owner
++ * @psoc: psoc owning the current transition
++ * @notify: optional callback after the transition is cleared, before a queued
++ *          transition can take ownership
++ *
++ * Called under the DSC driver lock. @notify must not sleep or reenter DSC.
++ */
++void dsc_psoc_trans_stop_notify(struct dsc_psoc *psoc, void (*notify)(void));
++
++/**
+  * dsc_psoc_assert_trans_protected() - assert @psoc is protected by a transition
+  * @psoc: the psoc to check
+  *
+diff --git a/components/dsc/src/wlan_dsc_psoc.c b/components/dsc/src/wlan_dsc_psoc.c
+--- a/components/dsc/src/wlan_dsc_psoc.c
++++ b/components/dsc/src/wlan_dsc_psoc.c
+@@ -260,7 +260,7 @@
+ 		__dsc_trans_trigger(&vdev->trans);
+ }
+ 
+-static void __dsc_psoc_trans_stop(struct dsc_psoc *psoc)
++void dsc_psoc_trans_stop_notify(struct dsc_psoc *psoc, void (*notify)(void))
+ {
+ 	if (!dsc_assert(psoc))
+ 		return;
+@@ -268,6 +268,8 @@
+ 	__dsc_driver_lock(psoc);
+ 
+ 	__dsc_trans_stop(&psoc->trans);
++	if (notify)
++		notify();
+ 	__dsc_psoc_trigger_trans(psoc);
+ 
+ 	__dsc_driver_unlock(psoc);
+@@ -275,7 +277,7 @@
+ 
+ void dsc_psoc_trans_stop(struct dsc_psoc *psoc)
+ {
+-	__dsc_psoc_trans_stop(psoc);
++	dsc_psoc_trans_stop_notify(psoc, NULL);
+ }
+ 
+ static void __dsc_psoc_assert_trans_protected(struct dsc_psoc *psoc)
+diff --git a/os_if/sync/inc/osif_psoc_sync.h b/os_if/sync/inc/osif_psoc_sync.h
+--- a/os_if/sync/inc/osif_psoc_sync.h
++++ b/os_if/sync/inc/osif_psoc_sync.h
+@@ -131,6 +131,16 @@
+ void osif_psoc_sync_trans_stop(struct osif_psoc_sync *psoc_sync);
+ 
+ /**
++ * osif_psoc_sync_trans_stop_notify() - clear a psoc transition and notify owner
++ * @psoc_sync: psoc sync context
++ * @notify: optional callback before any queued transition starts
++ *
++ * @notify runs under the DSC driver lock and must not sleep or reenter DSC.
++ */
++void osif_psoc_sync_trans_stop_notify(struct osif_psoc_sync *psoc_sync,
++				     void (*notify)(void));
++
++/**
+  * osif_psoc_sync_assert_trans_protected() - assert that @dev is currently
+  *	protected by a transition
+  * @dev: the device to check
+diff --git a/os_if/sync/src/osif_psoc_sync.c b/os_if/sync/src/osif_psoc_sync.c
+--- a/os_if/sync/src/osif_psoc_sync.c
++++ b/os_if/sync/src/osif_psoc_sync.c
+@@ -288,6 +288,12 @@
+ 	dsc_psoc_trans_stop(psoc_sync->dsc_psoc);
+ }
+ 
++void osif_psoc_sync_trans_stop_notify(struct osif_psoc_sync *psoc_sync,
++				     void (*notify)(void))
++{
++	dsc_psoc_trans_stop_notify(psoc_sync->dsc_psoc, notify);
++}
++
+ void osif_psoc_sync_assert_trans_protected(struct device *dev)
+ {
+ 	struct osif_psoc_sync *psoc_sync;
+diff --git a/core/hdd/src/wlan_hdd_driver_ops.c b/core/hdd/src/wlan_hdd_driver_ops.c
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -633,9 +633,6 @@
+ 	}
+ 
+ 	probe_fail_cnt = 0;
+-	cds_set_driver_loaded(true);
+-	cds_set_load_in_progress(false);
+-	hdd_start_complete(0);
+ 	hdd_thermal_mitigation_register(hdd_ctx, dev);
+ 
+ 	errno = hdd_set_suspend_mode(hdd_ctx);
+@@ -665,6 +662,14 @@
+ 	hdd_soc_load_unlock(dev);
+ 
+ 	return check_for_probe_defer(errno);
++}
++
++static void hdd_soc_probe_complete(void)
++{
++	/* A waiting unload may clear loaded as soon as it owns the DSC lock. */
++	cds_set_load_in_progress(false);
++	cds_set_driver_loaded(true);
++	hdd_start_complete(0);
+ }
+ 
+ /**
+@@ -698,7 +703,7 @@
+ 	if (errno)
+ 		goto destroy_sync;
+ 
+-	osif_psoc_sync_trans_stop(psoc_sync);
++	osif_psoc_sync_trans_stop_notify(psoc_sync, hdd_soc_probe_complete);
+ 
+ 	return 0;
+ 
+diff --git a/core/hdd/src/wlan_hdd_main.c b/core/hdd/src/wlan_hdd_main.c
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -18187,7 +18187,6 @@
+ 	int ret;
+ 	struct device *dev;
+ 
+-	init_completion(&wlan_start_comp);
+ 	qdf_atomic_init(&wlan_hdd_state_fops_ref);
+ 
+ 	device = MKDEV(wlan_hdd_state_major, 0);
+@@ -19162,6 +19161,9 @@
+ 
+ 	osif_driver_sync_register(driver_sync);
+ 	osif_driver_sync_trans_stop(driver_sync);
++
++	/* Registration may probe before the state control device is created. */
++	hdd_init_start_completion();
+ 
+ 	/* psoc probe can happen in registration; do after 'load' transition */
+ 	errno = hdd_register_driver_retry();

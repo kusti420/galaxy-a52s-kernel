@@ -7,7 +7,7 @@
 #     must rebuild <rb>/vendor_boot.img byte-identical; then the same recipe on the new ramdisk
 # Output: ramdisk/<rb>/{vendor-ramdisk.new,vendor_boot.img,REPORT.txt}. Nothing is flashed.
 set -euo pipefail
-T=$(cd "$(dirname "$0")" && git rev-parse --show-toplevel); H=$(cd "$(dirname "$0")" && pwd)
+T=$HOME/git/a52sxq-mainline; H=$(cd "$(dirname "$0")" && pwd)
 RB=$1; shift; O=$T/drivers612/realboot/out/$RB; W=$O/work; D=$H/ramdisk/$RB; mkdir -p "$D"; R=$D/REPORT.txt; : > "$R"
 say() { echo "$*" | tee -a "$R"; }
 LZ='lz4 -l -12 --favor-decSpeed -q'

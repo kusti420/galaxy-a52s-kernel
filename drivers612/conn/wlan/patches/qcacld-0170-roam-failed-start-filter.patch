@@ -1,0 +1,282 @@
+qcacld-3.0: no roaming with an old filter after a failed RSO start
+
+An RSO start sends the roam mode first and the filter later. When a command
+fails, the RSO state stays as it was before the start: roam synch in progress
+after a roam. Firmware can then roam with the old blacklist, each new list is
+only noted for later and reported as done, and no start follows.
+
+A start which fails is undone by an ordinary RSO stop and the state is RSO
+stopped. The start is due then: the next new blacklist repeats it, and a stop
+or the end of the connection forgets it and sends the stop again.
+
+is_blacklist_deferred now has one meaning, firmware may not have the current
+list. It is set before a list is sent and only cleared where firmware has
+taken a filter with the list.
+
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -2913,8 +2913,12 @@ cm_roam_start_req(struct wlan_objmgr_pso
+ 	status = wlan_cm_tgt_send_roam_start_req(psoc, vdev_id, start_req);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		mlme_debug("fail to send roam start");
++		/* The mode goes first, so firmware may roam with its old filter */
++		rso_cfg->is_blacklist_deferred = true;
++		rso_cfg->is_rso_start_failed = true;
+ 	} else {
+ 		rso_cfg->is_blacklist_deferred = false;
++		rso_cfg->is_rso_start_failed = false;
+ 		rso_cfg->is_roam_freqs_deferred = false;
+ 	}
+ 
+@@ -3018,6 +3022,8 @@ cm_roam_update_config_req(struct wlan_ob
+ 	status = wlan_cm_tgt_send_roam_update_req(psoc, vdev_id, update_req);
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		mlme_debug("fail to send update config");
++	else if (reason == REASON_ROAM_SET_BLACKLIST_BSSID)
++		rso_cfg->is_blacklist_deferred = false;
+ 
+ rel_vdev_ref:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+@@ -3648,14 +3654,12 @@ QDF_STATUS cm_roam_send_rso_cmd(struct w
+ /**
+  * cm_roam_send_blacklist() - Send the blacklist to the roam filter of a vdev
+  * @psoc: psoc pointer
+- * @vdev: vdev which has RSO enabled
+- * @rso_cfg: RSO config of @vdev, the caller holds its lock
++ * @vdev: vdev which has RSO enabled, the caller holds its RSO lock
+  *
+  * Return: QDF_STATUS
+  */
+ static QDF_STATUS cm_roam_send_blacklist(struct wlan_objmgr_psoc *psoc,
+-					 struct wlan_objmgr_vdev *vdev,
+-					 struct rso_config *rso_cfg)
++					 struct wlan_objmgr_vdev *vdev)
+ {
+ 	QDF_STATUS status;
+ 
+@@ -3666,7 +3670,6 @@ static QDF_STATUS cm_roam_send_blacklist
+ 	status = cm_roam_send_rso_cmd(psoc, wlan_vdev_get_id(vdev),
+ 				      ROAM_SCAN_OFFLOAD_UPDATE_CFG,
+ 				      REASON_ROAM_SET_BLACKLIST_BSSID);
+-	rso_cfg->is_blacklist_deferred = QDF_IS_STATUS_ERROR(status);
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		mlme_err("vdev %d: blacklist of the roam filter not updated, status %d",
+ 			 wlan_vdev_get_id(vdev), status);
+@@ -3699,9 +3702,15 @@ static QDF_STATUS cm_roam_update_vdev_bl
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		return status;
+ 
++	rso_cfg->is_blacklist_deferred = true;
++
+ 	switch (mlme_get_roam_state(psoc, wlan_vdev_get_id(vdev))) {
+ 	case WLAN_ROAM_RSO_ENABLED:
+-		status = cm_roam_send_blacklist(psoc, vdev, rso_cfg);
++		status = cm_roam_send_blacklist(psoc, vdev);
++		break;
++	case WLAN_ROAM_RSO_STOPPED:
++		/* No error, without RSO no filter is in use */
++		cm_roam_send_deferred_blacklist(psoc, vdev);
+ 		break;
+ 	case WLAN_ROAMING_IN_PROG:
+ 	case WLAN_ROAM_SYNCH_IN_PROG:
+@@ -3709,8 +3718,6 @@ static QDF_STATUS cm_roam_update_vdev_bl
+ 		 * No update is possible now. If the roam succeeds, the RSO start
+ 		 * sends the list, else cm_roam_send_deferred_blacklist().
+ 		 */
+-		rso_cfg->is_blacklist_deferred = true;
+-		break;
+ 	default:
+ 		/* RSO is not enabled and its start always sends the list */
+ 		break;
+@@ -3725,6 +3732,7 @@ QDF_STATUS cm_roam_send_deferred_blackli
+ 					   struct wlan_objmgr_vdev *vdev)
+ {
+ 	struct rso_config *rso_cfg;
++	enum roam_offload_state state;
+ 	QDF_STATUS status;
+ 
+ 	rso_cfg = wlan_cm_get_rso_config(vdev);
+@@ -3735,9 +3743,15 @@ QDF_STATUS cm_roam_send_deferred_blackli
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		return status;
+ 
+-	if (rso_cfg->is_blacklist_deferred &&
+-	    MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, wlan_vdev_get_id(vdev)))
+-		status = cm_roam_send_blacklist(psoc, vdev, rso_cfg);
++	state = mlme_get_roam_state(psoc, wlan_vdev_get_id(vdev));
++	if (state == WLAN_ROAM_RSO_ENABLED && rso_cfg->is_blacklist_deferred)
++		status = cm_roam_send_blacklist(psoc, vdev);
++	else if (state == WLAN_ROAM_RSO_STOPPED && rso_cfg->is_rso_start_failed)
++		status = cm_roam_state_change(wlan_vdev_get_pdev(vdev),
++					      wlan_vdev_get_id(vdev),
++					      WLAN_ROAM_RSO_ENABLED,
++					      rso_cfg->failed_start_reason,
++					      NULL, false);
+ 
+ 	cm_roam_release_lock(vdev);
+ 
+@@ -3769,6 +3783,80 @@ QDF_STATUS cm_roam_update_blacklist(stru
+ }
+ 
+ /**
++ * cm_roam_undo_failed_start() - Stop RSO after a start which failed
++ * @psoc: psoc pointer
++ * @vdev_id: vdev id, the caller holds the RSO lock
++ * @old_state: RSO state before the start
++ * @reason: reason of the start
++ *
++ * Firmware must not roam with the filter from before. The state is changed
++ * first, a stop during the roam synch would be dropped.
++ */
++static void cm_roam_undo_failed_start(struct wlan_objmgr_psoc *psoc,
++				      uint8_t vdev_id,
++				      enum roam_offload_state old_state,
++				      uint8_t reason)
++{
++	struct wlan_objmgr_vdev *vdev;
++	struct rso_config *rso_cfg;
++
++	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
++						    WLAN_MLME_CM_ID);
++	if (!vdev)
++		return;
++
++	rso_cfg = wlan_cm_get_rso_config(vdev);
++	if (!rso_cfg)
++		goto rel_vdev_ref;
++
++	/* Firmware has roamed, so RSO is on even if nothing was sent now */
++	if (old_state == WLAN_ROAM_SYNCH_IN_PROG)
++		rso_cfg->is_rso_start_failed = true;
++
++	if (rso_cfg->is_rso_start_failed) {
++		mlme_err("vdev %d: RSO start failed, reason %d, RSO is stopped",
++			 vdev_id, reason);
++		rso_cfg->failed_start_reason = reason;
++		mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_RSO_STOPPED);
++		cm_roam_stop_req(psoc, vdev_id, REASON_DRIVER_DISABLED,
++				 NULL, false);
++	}
++
++rel_vdev_ref:
++	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
++}
++
++/**
++ * cm_roam_drop_failed_start() - Forget an RSO start which failed
++ * @psoc: psoc pointer
++ * @vdev_id: vdev id, the caller holds the RSO lock
++ *
++ * Return: true if there was one. Its undo can have failed as well, so the
++ * caller has to send the RSO stop.
++ */
++static bool cm_roam_drop_failed_start(struct wlan_objmgr_psoc *psoc,
++				      uint8_t vdev_id)
++{
++	struct wlan_objmgr_vdev *vdev;
++	struct rso_config *rso_cfg;
++	bool failed = false;
++
++	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
++						    WLAN_MLME_CM_ID);
++	if (!vdev)
++		return false;
++
++	rso_cfg = wlan_cm_get_rso_config(vdev);
++	if (rso_cfg) {
++		failed = rso_cfg->is_rso_start_failed;
++		rso_cfg->is_rso_start_failed = false;
++	}
++	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
++
++	return failed;
++}
++
++/**
+  * cm_roam_switch_to_rso_stop() - roam state handling for rso stop
+  * @pdev: pdev pointer
+  * @vdev_id: vdev id
+@@ -3800,8 +3888,12 @@ cm_roam_switch_to_rso_stop(struct wlan_o
+ 		}
+ 		break;
+ 
+-	case WLAN_ROAM_DEINIT:
+ 	case WLAN_ROAM_RSO_STOPPED:
++		if (cm_roam_drop_failed_start(psoc, vdev_id))
++			cm_roam_stop_req(psoc, vdev_id, reason, NULL, false);
++		return QDF_STATUS_SUCCESS;
++
++	case WLAN_ROAM_DEINIT:
+ 	case WLAN_ROAM_INIT:
+ 	/*
+ 	 * Already the roaming module is initialized at fw,
+@@ -3862,8 +3954,9 @@ cm_roam_switch_to_deinit(struct wlan_obj
+ 		sup_disabled_roam =
+ 			mlme_get_supplicant_disabled_roaming(psoc,
+ 							     vdev_id);
+-		if (sup_disabled_roam) {
+-			mlme_err("vdev[%d]: supplicant disabled roam. clear roam scan mode",
++		if (cm_roam_drop_failed_start(psoc, vdev_id) ||
++		    sup_disabled_roam) {
++			mlme_err("vdev[%d]: roaming is not enabled. clear roam scan mode",
+ 				 vdev_id);
+ 			status = cm_roam_stop_req(psoc, vdev_id,
+ 						  REASON_DISCONNECTED,
+@@ -4219,6 +4312,9 @@ cm_roam_switch_to_rso_enable(struct wlan
+ 	status = cm_roam_send_rso_cmd(psoc, vdev_id, rso_command, reason);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		mlme_debug("ROAM: RSO start failed");
++		if (rso_command == ROAM_SCAN_OFFLOAD_START)
++			cm_roam_undo_failed_start(psoc, vdev_id, cur_state,
++						  reason);
+ 		return status;
+ 	}
+ 	mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_RSO_ENABLED);
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
+@@ -178,11 +178,15 @@ QDF_STATUS cm_roam_send_rso_cmd(struct w
+ QDF_STATUS cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev);
+ 
+ /**
+- * cm_roam_send_deferred_blacklist() - Send a blacklist which changed in a roam
++ * cm_roam_send_deferred_blacklist() - Send a blacklist which firmware misses
+  * @psoc: psoc pointer
+- * @vdev: vdev whose roam was aborted
++ * @vdev: STA vdev
+  *
+- * Return: QDF_STATUS
++ * The list changed during a roam or its command failed. If RSO is stopped
++ * because its start failed, the start is repeated.
++ *
++ * Return: QDF_STATUS_SUCCESS if nothing is missing any more, or if the RSO
++ * state does not allow to send it, else error
+  */
+ QDF_STATUS cm_roam_send_deferred_blacklist(struct wlan_objmgr_psoc *psoc,
+ 					   struct wlan_objmgr_vdev *vdev);
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
+@@ -521,8 +521,13 @@ struct owe_transition_mode_info {
+  * @is_forced_roaming: bool value indicating if its forced roaming
+  * @rso_rsn_caps: rsn caps with global user MFP which can be used for
+  *                cross-AKM roaming
+- * @is_blacklist_deferred: The roam filter of firmware does not have the current
+- * blacklist. Set and cleared with @cm_rso_lock held, an RSO start clears it.
++ * @is_blacklist_deferred: The roam filter of firmware may not have the current
++ * blacklist. Set with @cm_rso_lock held by a new list and by an RSO start which
++ * fails, cleared only when firmware has taken a filter with the list.
++ * @is_rso_start_failed: RSO is stopped because its last start failed. The next
++ * RSO start is due as soon as an event asks for the blacklist, any other change
++ * of the RSO state ends it. Set and cleared with @cm_rso_lock held.
++ * @failed_start_reason: Reason of the start which failed
+  * @is_roam_freqs_deferred: Firmware does not have the channel list of the user.
+  * Set and cleared with @cm_rso_lock held, an RSO start clears it.
+  */
+@@ -576,6 +581,8 @@ struct rso_config {
+ 	bool is_forced_roaming;
+ 	uint16_t rso_rsn_caps;
+ 	bool is_blacklist_deferred;
++	bool is_rso_start_failed;
++	uint8_t failed_start_reason;
+ 	bool is_roam_freqs_deferred;
+ };
+ 

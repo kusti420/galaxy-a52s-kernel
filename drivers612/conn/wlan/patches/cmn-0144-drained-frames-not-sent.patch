@@ -1,0 +1,72 @@
+cmn: drained mgmt frames were not sent
+
+The drain completes the frames of a dead target with status 0, sent and
+acknowledged, and the caller gives a pointer which is no struct
+wmi_mgmt_params, but the completions read it as one. Complete the frames as
+discarded, with the vdev and the descriptor of the frame.
+
+--- a/umac/cmn_services/mgmt_txrx/dispatcher/inc/wlan_mgmt_txrx_utils_api.h
++++ b/umac/cmn_services/mgmt_txrx/dispatcher/inc/wlan_mgmt_txrx_utils_api.h
+@@ -1054,17 +1054,16 @@
+  * specific to a vdev
+  * @vdev: vdev context
+  * @mgmt_fill_peer_cb: callback func to UMAC to fill peer into buf
+- * @status: opaque pointer about the status of the pkts passed to UMAC
+  *
+  * This function drains all mgmt packets of a vdev. This can be used in the
+- * event of target going down without sending completions.
++ * event of target going down without sending completions. The packets are
++ * completed as discarded.
+  *
+  * Return: QDF_STATUS_SUCCESS - in case of success
+  */
+ QDF_STATUS wlan_mgmt_txrx_vdev_drain(
+ 			struct wlan_objmgr_vdev *vdev,
+-			mgmt_frame_fill_peer_cb mgmt_fill_peer_cb,
+-			void *status);
++			mgmt_frame_fill_peer_cb mgmt_fill_peer_cb);
+ 
+ /**
+  * wlan_mgmt_txrx_deregister_rx_cb() - deregisters the rx cb for mgmt. frames
+--- a/umac/cmn_services/mgmt_txrx/dispatcher/src/wlan_mgmt_txrx_utils_api.c
++++ b/umac/cmn_services/mgmt_txrx/dispatcher/src/wlan_mgmt_txrx_utils_api.c
+@@ -32,6 +32,7 @@
+ #include "wlan_objmgr_peer_obj.h"
+ #include "qdf_nbuf.h"
+ #include "wlan_lmac_if_api.h"
++#include "wmi_unified_param.h"
+ #include <wlan_mgmt_txrx_rx_reo_utils_api.h>
+ 
+ /**
+@@ -897,14 +898,14 @@
+ }
+ 
+ QDF_STATUS wlan_mgmt_txrx_vdev_drain(struct wlan_objmgr_vdev *vdev,
+-				mgmt_frame_fill_peer_cb mgmt_fill_peer_cb,
+-				void *status)
++				mgmt_frame_fill_peer_cb mgmt_fill_peer_cb)
+ {
+ 	struct wlan_objmgr_pdev *pdev;
+ 	struct mgmt_txrx_priv_pdev_context *mgmt_txrx_pdev_ctx;
+ 	struct mgmt_txrx_desc_elem_t *mgmt_desc;
+ 	struct wlan_objmgr_peer *peer;
+ 	struct wlan_objmgr_vdev *peer_vdev;
++	struct wmi_mgmt_params params;
+ 	uint32_t pool_size;
+ 	int i;
+ 
+@@ -941,8 +942,13 @@
+ 				if (peer_vdev == vdev) {
+ 					if (mgmt_fill_peer_cb)
+ 						mgmt_fill_peer_cb(peer, mgmt_desc->nbuf);
++					qdf_mem_zero(&params, sizeof(params));
++					params.vdev_id = wlan_vdev_get_id(vdev);
++					params.desc_id = mgmt_desc->desc_id;
+ 					mgmt_txrx_tx_completion_handler(pdev,
+-						mgmt_desc->desc_id, 0, status);
++						mgmt_desc->desc_id,
++						WMI_MGMT_TX_COMP_TYPE_DISCARD,
++						&params);
+ 				}
+ 			}
+ 		}

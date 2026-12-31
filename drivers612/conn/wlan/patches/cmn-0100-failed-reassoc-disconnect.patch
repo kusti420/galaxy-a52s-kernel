@@ -1,0 +1,187 @@
+Row UP2-V4: Wi-Fi could show connected although the connection had ended
+
+--- a/os_if/linux/mlme/src/osif_cm_connect_rsp.c
++++ b/os_if/linux/mlme/src/osif_cm_connect_rsp.c
+@@ -874,6 +874,15 @@
+ 	osif_cm_connect_comp_ind(vdev, rsp, OSIF_PRE_USERSPACE_UPDATE);
+ 	if (rsp->is_reassoc)
+ 		osif_indicate_reassoc_results(vdev, osif_priv, rsp);
++	else if (rsp->send_disconnect &&
++		 QDF_IS_STATUS_ERROR(rsp->connect_status))
++		/*
++		 * A failed connect result does not end the old connection in
++		 * the kernel, which then refuses every later connect.
++		 */
++		osif_cm_indicate_disconnect(vdev, osif_priv->wdev->netdev,
++					    WLAN_REASON_UNSPECIFIED, false,
++					    NULL, 0, qdf_mem_malloc_flags());
+ 	else
+ 		osif_indcate_connect_results(vdev, osif_priv, rsp);
+ 	osif_cm_connect_comp_ind(vdev, rsp, OSIF_POST_USERSPACE_UPDATE);
+--- a/os_if/linux/mlme/src/osif_cm_disconnect_rsp.c
++++ b/os_if/linux/mlme/src/osif_cm_disconnect_rsp.c
+@@ -87,7 +87,7 @@
+ (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 2, 0))
+ #ifdef WLAN_FEATURE_11BE_MLO
+ #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
+-static void
++void
+ osif_cm_indicate_disconnect(struct wlan_objmgr_vdev *vdev,
+ 			    struct net_device *dev,
+ 			    enum ieee80211_reasoncode reason,
+@@ -104,7 +104,7 @@
+ 	}
+ }
+ #else /* WLAN_FEATURE_11BE_MLO_ADV_FEATURE */
+-static void
++void
+ osif_cm_indicate_disconnect(struct wlan_objmgr_vdev *vdev,
+ 			    struct net_device *dev,
+ 			    enum ieee80211_reasoncode reason,
+@@ -134,7 +134,7 @@
+ }
+ #endif /* WLAN_FEATURE_11BE_MLO_ADV_FEATURE */
+ #else /* WLAN_FEATURE_11BE_MLO */
+-static void
++void
+ osif_cm_indicate_disconnect(struct wlan_objmgr_vdev *vdev,
+ 			    struct net_device *dev,
+ 			    enum ieee80211_reasoncode reason,
+@@ -145,7 +145,7 @@
+ }
+ #endif /* WLAN_FEATURE_11BE_MLO */
+ #else
+-static void
++void
+ osif_cm_indicate_disconnect(struct wlan_objmgr_vdev *vdev,
+ 			    struct net_device *dev,
+ 			    enum ieee80211_reasoncode reason,
+--- a/os_if/linux/mlme/src/osif_cm_rsp.h
++++ b/os_if/linux/mlme/src/osif_cm_rsp.h
+@@ -26,6 +26,8 @@
+ 
+ #include "wlan_objmgr_vdev_obj.h"
+ #include "wlan_cm_public_struct.h"
++#include <linux/ieee80211.h>
++#include <linux/netdevice.h>
+ 
+ /**
+  * osif_disconnect_handler() - Indicate disconnnect to userspace
+@@ -43,6 +45,24 @@
+ 				   struct wlan_cm_discon_rsp *rsp);
+ 
+ /**
++ * osif_cm_indicate_disconnect() - Tell the kernel that a connection is gone
++ * @vdev: vdev pointer
++ * @dev: net device of the connection
++ * @reason: ieee80211 reason code
++ * @locally_generated: true if the disconnect did not come from the AP
++ * @ie: IEs of the deauth or disassoc frame
++ * @ie_len: length of @ie
++ * @gfp: allocation flags
++ *
++ * Return: void
++ */
++void osif_cm_indicate_disconnect(struct wlan_objmgr_vdev *vdev,
++				 struct net_device *dev,
++				 enum ieee80211_reasoncode reason,
++				 bool locally_generated, const u8 *ie,
++				 size_t ie_len, gfp_t gfp);
++
++/**
+  * osif_cm_get_assoc_req_ie_data() - Get the assoc req IE offset and length
+  * if valid assoc req is present
+  * @assoc_req: assoc req info
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_connect.c
+@@ -2190,14 +2190,19 @@
+ 	struct bss_info bss_info;
+ 	struct mlme_info mlme_info;
+ 	bool send_ind = true;
++	struct cm_req *cm_req;
+ 
+ 	/*
+ 	 * If the entry is not present in the list, it must have been cleared
+ 	 * already.
+ 	 */
+-	if (!cm_get_req_by_cm_id(cm_ctx, resp->cm_id))
++	cm_req = cm_get_req_by_cm_id(cm_ctx, resp->cm_id);
++	if (!cm_req)
+ 		return QDF_STATUS_SUCCESS;
+ 
++	if (!resp->is_reassoc && QDF_IS_STATUS_ERROR(resp->connect_status))
++		cm_set_send_disconnect(resp, cm_req);
++
+ 	sm_state = cm_get_state(cm_ctx);
+ 	cm_set_fils_connection(cm_ctx, resp);
+ 	if (QDF_IS_STATUS_SUCCESS(resp->connect_status) &&
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_main_api.h
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_main_api.h
+@@ -222,6 +222,17 @@
+ 			  struct wlan_cm_connect_resp *resp);
+ 
+ /**
++ * cm_set_send_disconnect() - Mark a failed connect that came from a connected
++ * kernel
++ * @resp: connect response
++ * @cm_req: the connect request it belongs to
++ *
++ * Return: void
++ */
++void cm_set_send_disconnect(struct wlan_cm_connect_resp *resp,
++			    struct cm_req *cm_req);
++
++/**
+  * cm_notify_connect_complete() - This API would be called for sending
+  * connect response notification
+  * @cm_ctx: connection manager context
+--- a/umac/mlme/connection_mgr/core/src/wlan_cm_util.c
++++ b/umac/mlme/connection_mgr/core/src/wlan_cm_util.c
+@@ -498,6 +498,18 @@
+  *
+  * Return: void
+  */
++void cm_set_send_disconnect(struct wlan_cm_connect_resp *resp,
++			    struct cm_req *cm_req)
++{
++	/*
++	 * The kernel names the previous AP only while it is connected. That
++	 * connection is gone when the new one fails, and its own disconnect
++	 * may have been dropped as an older command.
++	 */
++	if (!qdf_is_macaddr_zero(&cm_req->connect_req.req.prev_bssid))
++		resp->send_disconnect = true;
++}
++
+ static void
+ cm_handle_connect_flush(struct cnx_mgr *cm_ctx, struct cm_req *cm_req)
+ {
+@@ -517,6 +529,7 @@
+ 
+ 	/* Get bssid and ssid and freq for the cm id from the req list */
+ 	cm_fill_connect_resp_from_req(resp, cm_req);
++	cm_set_send_disconnect(resp, cm_req);
+ 
+ 	cm_notify_connect_complete(cm_ctx, resp);
+ 	qdf_mem_free(resp);
+--- a/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_public_struct.h
++++ b/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_public_struct.h
+@@ -487,6 +487,8 @@
+  * @is_reassoc: if response is for reassoc/roam
+  * @is_ft: is FT reassoc
+  * @is_assoc: if response is for assoc
++ * @send_disconnect: the connect came from a connected kernel and failed, so the
++ *                   kernel has to hear about the lost connection
+  * @cm_id: Connect manager id
+  * @bssid: BSSID of the ap
+  * @ssid: SSID of the connection
+@@ -506,7 +508,8 @@
+ 		is_osen_connection:1,
+ 		is_reassoc:1,
+ 		is_ft:1,
+-		is_assoc:1;
++		is_assoc:1,
++		send_disconnect:1;
+ 	wlan_cm_id cm_id;
+ 	struct qdf_mac_addr bssid;
+ 	struct wlan_ssid ssid;

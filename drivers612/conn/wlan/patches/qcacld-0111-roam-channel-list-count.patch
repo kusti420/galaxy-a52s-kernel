@@ -1,0 +1,15 @@
+Row CHECKS-2: Internal checks were missing in the Wi-Fi driver, second set
+
+a52sxq: qcacld: report the number of roam channels which were copied
+
+--- a/components/wmi/src/wmi_unified_roam_tlv.c
++++ b/components/wmi/src/wmi_unified_roam_tlv.c
+@@ -2906,7 +2906,7 @@
+ 	data->chan_list = (uint32_t *)(data + 1);
+ 	data->vdev_id = fixed_param->vdev_id;
+ 	data->command_resp = fixed_param->command_response;
+-	data->num_channels = param_buf->num_channel_list;
++	data->num_channels = num_ch;
+ 
+ 	for (i = 0; i < num_ch; i++)
+ 		data->chan_list[i] = param_buf->channel_list[i];

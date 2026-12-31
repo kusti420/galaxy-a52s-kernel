@@ -1,0 +1,55 @@
+Row CHECKS-1: Internal checks were missing in the Wi-Fi driver, first set
+
+a52sxq: qca-wifi-host-cmn: check lengths in position requests
+
+--- a/os_if/linux/wifi_pos/src/os_if_wifi_pos.c
++++ b/os_if/linux/wifi_pos/src/os_if_wifi_pos.c
+@@ -658,6 +658,12 @@ static int  wifi_pos_parse_nla_req(const void *data, int len, int pid,
+ 		return OEM_ERR_INVALID_MESSAGE_TYPE;
+ 	}
+ 
++	if (!tb[CLD80211_ATTR_CMD] ||
++	    nla_len(tb[CLD80211_ATTR_CMD]) < sizeof(uint32_t)) {
++		osif_err("invalid command attribute");
++		return OEM_ERR_INVALID_MESSAGE_LENGTH;
++	}
++
+ 	req->pid = pid;
+ 	req->msg_type = map_cld_vendor_sub_cmd_to_wifi_pos_cmd(
+ 				nla_get_u32(tb[CLD80211_ATTR_CMD]));
+--- a/umac/wifi_pos/src/wifi_pos_main.c
++++ b/umac/wifi_pos/src/wifi_pos_main.c
+@@ -230,6 +230,21 @@ static QDF_STATUS wifi_pos_process_data_req(struct wlan_objmgr_psoc *psoc,
+ 	if (req->field_info_buf)
+ 		for (idx = 0; idx < req->field_info_buf->count; idx++) {
+ 			offset = req->field_info_buf->fields[idx].offset;
++			if (req->buf_len < sizeof(uint32_t) ||
++			    offset > req->buf_len - sizeof(uint32_t)) {
++				/* only the fields read below need the data */
++				if (req->field_info_buf->fields[idx].id ==
++						META_DATA_SUB_TYPE ||
++				    req->field_info_buf->fields[idx].id ==
++						META_DATA_CHANNEL_MHZ ||
++				    req->field_info_buf->fields[idx].id ==
++						META_DATA_PDEV) {
++					wifi_pos_err("field offset %u outside of data, len %u",
++						     offset, req->buf_len);
++					return QDF_STATUS_E_INVAL;
++				}
++				continue;
++			}
+ 			/*
+ 			 * replace following reads with read_api based on
+ 			 * length
+@@ -344,6 +359,11 @@ static QDF_STATUS wifi_pos_process_set_cap_req(struct wlan_objmgr_psoc *psoc,
+ 	wifi_pos_debug("Received set cap req pid(%d), len(%d)",
+ 			req->pid, req->buf_len);
+ 
++	if (!req->buf || req->buf_len < sizeof(*caps)) {
++		wifi_pos_err("set cap req too short: %d", req->buf_len);
++		return QDF_STATUS_E_INVAL;
++	}
++
+ 	wifi_pos_obj->ftm_rr = caps->ftm_rr;
+ 	wifi_pos_obj->lci_capability = caps->lci_capability;
+ 	error_code = qdf_status_to_os_return(QDF_STATUS_SUCCESS);

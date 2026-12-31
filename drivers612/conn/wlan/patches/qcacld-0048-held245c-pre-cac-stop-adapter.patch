@@ -1,0 +1,20 @@
+Row AP-RADAR: A failed hotspot start on a radar channel was not cleaned up
+
+qcacld: stop the pre-CAC adapter when no channel definition can be set
+
+wlan_set_def_pre_cac_chan() fails after hdd_start_adapter() and the beacon
+copy, but jumped past hdd_stop_adapter() and the beacon free. Use the label
+the later failures use. __wlan_hdd_request_pre_cac()'s caller only ends the
+vdev transition on error.
+
+--- a/core/hdd/src/wlan_hdd_sap_cond_chan_switch.c
++++ b/core/hdd/src/wlan_hdd_sap_cond_chan_switch.c
+@@ -403,7 +403,7 @@ static int __wlan_hdd_request_pre_cac(st
+ 				      &chandef, &channel_type,
+ 				      &cac_ch_width)) {
+ 		hdd_err("error set pre_cac channel %d", pre_cac_chan_freq);
+-		goto close_pre_cac_adapter;
++		goto stop_close_pre_cac_adapter;
+ 	}
+ 	pre_cac_adapter->session.ap.sap_config.ch_width_orig = chandef.width;
+ 

@@ -1,0 +1,142 @@
+Row CHECKS-3: Internal checks were missing in the Wi-Fi driver, third set
+
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -4870,7 +4870,7 @@ bool cm_lookup_pmkid_using_bssid(struct
+ 				 uint8_t vdev_id,
+ 				 struct wlan_crypto_pmksa *pmk_cache)
+ {
+-	struct wlan_crypto_pmksa *pmksa;
++	struct wlan_crypto_pmksa pmksa;
+ 	struct wlan_objmgr_vdev *vdev;
+ 
+ 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+@@ -4880,17 +4880,18 @@ bool cm_lookup_pmkid_using_bssid(struct
+ 		return false;
+ 	}
+ 
+-	pmksa = wlan_crypto_get_pmksa(vdev, &pmk_cache->bssid);
+-	if (!pmksa) {
++	if (QDF_IS_STATUS_ERROR(wlan_crypto_copy_pmksa(vdev, &pmk_cache->bssid,
++						       &pmksa))) {
+ 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+ 		return false;
+ 	}
+-	qdf_mem_copy(pmk_cache->pmkid, pmksa->pmkid, sizeof(pmk_cache->pmkid));
+-	qdf_mem_copy(pmk_cache->pmk, pmksa->pmk, pmksa->pmk_len);
+-	pmk_cache->pmk_len = pmksa->pmk_len;
+-	pmk_cache->pmk_lifetime = pmksa->pmk_lifetime;
+-	pmk_cache->pmk_lifetime_threshold = pmksa->pmk_lifetime_threshold;
+-	pmk_cache->pmk_entry_ts = pmksa->pmk_entry_ts;
++	qdf_mem_copy(pmk_cache->pmkid, pmksa.pmkid, sizeof(pmk_cache->pmkid));
++	qdf_mem_copy(pmk_cache->pmk, pmksa.pmk, pmksa.pmk_len);
++	pmk_cache->pmk_len = pmksa.pmk_len;
++	pmk_cache->pmk_lifetime = pmksa.pmk_lifetime;
++	pmk_cache->pmk_lifetime_threshold = pmksa.pmk_lifetime_threshold;
++	pmk_cache->pmk_entry_ts = pmksa.pmk_entry_ts;
++	qdf_mem_zero(&pmksa, sizeof(pmksa));
+ 
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+ 
+@@ -4943,7 +4944,7 @@ cm_store_sae_single_pmk_to_global_cache(
+ 					struct wlan_objmgr_vdev *vdev)
+ {
+ 	struct mlme_pmk_info *pmk_info;
+-	struct wlan_crypto_pmksa *pmksa;
++	struct wlan_crypto_pmksa pmksa;
+ 	struct cm_roam_values_copy src_cfg;
+ 	struct qdf_mac_addr bssid;
+ 	uint8_t vdev_id = wlan_vdev_get_id(vdev);
+@@ -4967,12 +4968,13 @@ cm_store_sae_single_pmk_to_global_cache(
+ 
+ 	wlan_cm_get_psk_pmk(pdev, vdev_id, pmk_info->pmk, &pmk_info->pmk_len);
+ 
+-	pmksa = wlan_crypto_get_pmksa(vdev, &bssid);
+-	if (pmksa) {
++	if (QDF_IS_STATUS_SUCCESS(wlan_crypto_copy_pmksa(vdev, &bssid,
++							 &pmksa))) {
+ 		pmk_info->spmk_timeout_period =
+-			(pmksa->pmk_lifetime *
+-			 pmksa->pmk_lifetime_threshold / 100);
+-		pmk_info->spmk_timestamp = pmksa->pmk_entry_ts;
++			(pmksa.pmk_lifetime *
++			 pmksa.pmk_lifetime_threshold / 100);
++		pmk_info->spmk_timestamp = pmksa.pmk_entry_ts;
++		qdf_mem_zero(&pmksa, sizeof(pmksa));
+ 		mlme_debug("spmk_ts:%ld spmk_timeout_prd:%d secs",
+ 			   pmk_info->spmk_timestamp,
+ 			   pmk_info->spmk_timeout_period);
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -22749,7 +22749,8 @@ static QDF_STATUS wlan_hdd_set_pmksa_cac
+ 	}
+ 
+ 	if (result == QDF_STATUS_SUCCESS && pmk_cache->pmk_len) {
+-		sme_roam_set_psk_pmk(mac_handle, pmksa, adapter->vdev_id,
++		/* pmksa belongs to the table now and can be replaced */
++		sme_roam_set_psk_pmk(mac_handle, pmk_cache, adapter->vdev_id,
+ 				     false);
+ 		sme_set_pmk_cache_ft(mac_handle, adapter->vdev_id, pmk_cache);
+ 	}
+--- a/core/mac/src/pe/lim/lim_process_sme_req_messages.c
++++ b/core/mac/src/pe/lim/lim_process_sme_req_messages.c
+@@ -3791,7 +3791,7 @@ lim_fill_rsn_ie(struct mac_context *mac_
+ 	uint8_t *rsn_ie;
+ 	uint8_t rsn_ie_len = 0;
+ 	uint8_t *rsn_ie_end = NULL;
+-	struct wlan_crypto_pmksa pmksa, *pmksa_peer;
++	struct wlan_crypto_pmksa pmksa, pmksa_copy, *pmksa_peer = NULL;
+ 	struct bss_description *bss_desc;
+ 
+ 	rsn_ie = qdf_mem_malloc(DOT11F_IE_RSN_MAX_LEN + 2);
+@@ -3836,8 +3836,11 @@ lim_fill_rsn_ie(struct mac_context *mac_
+ 		qdf_mem_copy(&pmksa.bssid, session->bssId, QDF_MAC_ADDR_SIZE);
+ 	}
+ 
+-	pmksa_peer = wlan_crypto_get_peer_pmksa(session->vdev, &pmksa);
+-	if (!pmksa_peer)
++	if (QDF_IS_STATUS_SUCCESS(wlan_crypto_copy_peer_pmksa(session->vdev,
++							      &pmksa,
++							      &pmksa_copy)))
++		pmksa_peer = &pmksa_copy;
++	else
+ 		pe_debug("FILS: vdev:%d Peer PMKSA not found ssid:%.*s cache_id_present:%d",
+ 			 session->vdev_id, pmksa.ssid_len, pmksa.ssid,
+ 			 bss_desc->fils_info_element.is_cache_id_present);
+@@ -3862,6 +3865,7 @@ lim_fill_rsn_ie(struct mac_context *mac_
+ 		wlan_cm_set_psk_pmk(mac_ctx->pdev, session->vdev_id,
+ 				    pmksa_peer->pmk, pmksa_peer->pmk_len);
+ 		lim_update_pmksa_to_profile(session->vdev, pmksa_peer);
++		qdf_mem_zero(&pmksa_copy, sizeof(pmksa_copy));
+ 	}
+ 
+ 	return QDF_STATUS_SUCCESS;
+--- a/core/sme/src/common/sme_api.c
++++ b/core/sme/src/common/sme_api.c
+@@ -13504,7 +13504,6 @@ void sme_clear_sae_single_pmk_info(struc
+ 				   uint8_t session_id,
+ 				   struct wlan_crypto_pmksa *pmk_cache_info)
+ {
+-	struct wlan_crypto_pmksa *pmksa;
+ 	struct wlan_objmgr_vdev *vdev;
+ 	struct wlan_crypto_pmksa pmk_to_del;
+ 
+@@ -13514,14 +13513,14 @@ void sme_clear_sae_single_pmk_info(struc
+ 		sme_err("Invalid vdev");
+ 		return;
+ 	}
+-	pmksa = wlan_crypto_get_pmksa(vdev, &pmk_cache_info->bssid);
+-	if (!pmksa) {
++	if (QDF_IS_STATUS_ERROR(wlan_crypto_copy_pmksa(vdev,
++						       &pmk_cache_info->bssid,
++						       &pmk_to_del))) {
+ 		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
+ 		return;
+ 	}
+-	qdf_mem_copy(&pmk_to_del.pmk, pmksa->pmk, pmksa->pmk_len);
+-	pmk_to_del.pmk_len = pmksa->pmk_len;
+ 	csr_clear_sae_single_pmk(psoc, session_id, &pmk_to_del);
++	qdf_mem_zero(&pmk_to_del, sizeof(pmk_to_del));
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
+ }
+ 

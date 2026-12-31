@@ -1,0 +1,20 @@
+Row CHECKS-2: Internal checks were missing in the Wi-Fi driver, second set
+
+a52sxq: qcacld: count the header of a P2P attribute in its length check
+
+--- a/components/p2p/core/src/wlan_p2p_main.c
++++ b/components/p2p/core/src/wlan_p2p_main.c
+@@ -1110,10 +1110,11 @@
+ 	p2p_ie = vendor_ie + HEADER_LEN_P2P_IE;
+ 	rem_len -= OUI_SIZE_P2P;
+ 
+-	while (rem_len) {
++	/* attribute id and length take 3 bytes */
++	while (rem_len >= 3) {
+ 		attr = p2p_ie[0];
+ 		attr_len = LE_READ_2(&p2p_ie[1]);
+-		if (attr_len > rem_len)  {
++		if (3 + attr_len > rem_len)  {
+ 			p2p_err("Invalid len %d for elem:%d", attr_len, attr);
+ 			return false;
+ 		}

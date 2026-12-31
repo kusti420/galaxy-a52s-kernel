@@ -1,0 +1,30 @@
+Row UP2-V13: The phone could stay awake after a direct link between devices ended
+
+--- a/components/tdls/core/src/wlan_tdls_ct.c
++++ b/components/tdls/core/src/wlan_tdls_ct.c
+@@ -1333,9 +1333,9 @@
+ 		 * Del Sta happened already as part of tdls_delete_all_tdls_peers
+ 		 * Hence clear tdls vdev data structure.
+ 		 */
++		tdls_decrement_peer_count(tdls_soc);
+ 		tdls_reset_peer(tdls_vdev, curr_peer->peer_mac.bytes);
+ 
+-		tdls_decrement_peer_count(tdls_soc);
+ 		tdls_soc->tdls_conn_info[staidx].valid_entry = false;
+ 		tdls_soc->tdls_conn_info[staidx].session_id = 255;
+ 		tdls_soc->tdls_conn_info[staidx].index =
+--- a/components/tdls/core/src/wlan_tdls_main.c
++++ b/components/tdls/core/src/wlan_tdls_main.c
+@@ -527,9 +527,11 @@
+ 				       curr_peer,
+ 				       TDLS_TEARDOWN_PEER_UNSPEC_REASON);
+ 
++		/* the last peer that goes idle returns the wakelock */
++		tdls_decrement_peer_count(tdls_soc);
++
+ 		tdls_reset_peer(tdls_vdev, curr_peer->peer_mac.bytes);
+ 
+-		tdls_decrement_peer_count(tdls_soc);
+ 		tdls_soc->tdls_conn_info[staidx].valid_entry = false;
+ 		tdls_soc->tdls_conn_info[staidx].session_id = 255;
+ 		tdls_soc->tdls_conn_info[staidx].index =

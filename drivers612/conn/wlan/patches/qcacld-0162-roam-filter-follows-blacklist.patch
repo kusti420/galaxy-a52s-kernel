@@ -1,0 +1,450 @@
+qcacld: the roam filters follow the userspace blacklist
+
+There is one blacklist for the radio and a roam filter for each station in the
+firmware. The vendor command updated the filter of its own station only, and
+nobody looked at the result.
+
+- Update all stations and give the first error to userspace. The new list
+  stays in force, the next RSO start sends it to a filter which was missed.
+- An RSO start sends an empty list too. RSO stop does not clear the blacklist
+  of the firmware, so an old one came back to life with the next connection.
+  After a roam the empty filter was even sent for vdev 0.
+- No update is possible during a roam. Remember it, and send the list when the
+  roam is aborted. After a roam which succeeds the RSO start does it.
+- Look at the roam state with the RSO lock held. The pointer to the lock was a
+  static variable, two stations could take the lock of each other.
+- Read the list without an allocation, so that this step cannot fail.
+
+diff --git a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+index 438972d..8c4b27c 100644
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.c
+@@ -2085,26 +2085,17 @@ void cm_fill_rso_channel_list(struct wlan_objmgr_psoc *psoc,
+ 		   chan_info->chan_count, ch_cache_str);
+ }
+ 
+-static QDF_STATUS
++static void
+ cm_add_blacklist_ap_list(struct wlan_objmgr_pdev *pdev,
+ 			 struct roam_scan_filter_params *params)
+ {
+-	int i = 0;
+-	struct reject_ap_config_params *reject_list;
+-
+-	reject_list = qdf_mem_malloc(sizeof(*reject_list) *
+-				     MAX_RSSI_AVOID_BSSID_LIST);
+-	if (!reject_list)
+-		return QDF_STATUS_E_NOMEM;
++	int i;
++	struct reject_ap_config_params reject_list[MAX_RSSI_AVOID_BSSID_LIST];
+ 
+ 	params->num_bssid_black_list =
+ 		wlan_blm_get_bssid_reject_list(pdev, reject_list,
+ 					       MAX_RSSI_AVOID_BSSID_LIST,
+ 					       USERSPACE_BLACKLIST_TYPE);
+-	if (!params->num_bssid_black_list) {
+-		qdf_mem_free(reject_list);
+-		return QDF_STATUS_SUCCESS;
+-	}
+ 
+ 	for (i = 0; i < params->num_bssid_black_list; i++) {
+ 		qdf_copy_macaddr(&params->bssid_avoid_list[i],
+@@ -2112,10 +2103,6 @@ cm_add_blacklist_ap_list(struct wlan_objmgr_pdev *pdev,
+ 		mlme_debug("Blacklist bssid[%d]:" QDF_MAC_ADDR_FMT, i,
+ 			   QDF_MAC_ADDR_REF(params->bssid_avoid_list[i].bytes));
+ 	}
+-
+-	qdf_mem_free(reject_list);
+-
+-	return QDF_STATUS_SUCCESS;
+ }
+ 
+ /**
+@@ -2156,10 +2143,8 @@ cm_roam_scan_filter(struct wlan_objmgr_psoc *psoc,
+ 	if (command != ROAM_SCAN_OFFLOAD_STOP) {
+ 		switch (reason) {
+ 		case REASON_ROAM_SET_BLACKLIST_BSSID:
+-			/* Without the list, leave the one of firmware as is */
+-			if (QDF_IS_STATUS_SUCCESS(
+-					cm_add_blacklist_ap_list(pdev, params)))
+-				op_bitmap |= ROAM_FILTER_OP_BITMAP_BLACK_LIST;
++			cm_add_blacklist_ap_list(pdev, params);
++			op_bitmap |= ROAM_FILTER_OP_BITMAP_BLACK_LIST;
+ 			break;
+ 		case REASON_ROAM_SET_SSID_ALLOWED:
+ 			op_bitmap |= ROAM_FILTER_OP_BITMAP_WHITE_LIST;
+@@ -2178,10 +2163,12 @@ cm_roam_scan_filter(struct wlan_objmgr_psoc *psoc,
+ 				if (num_ssid_white_list)
+ 					op_bitmap |=
+ 					ROAM_FILTER_OP_BITMAP_WHITE_LIST;
++				/*
++				 * RSO stop does not clear the blacklist of
++				 * firmware, so an empty one has to be sent too.
++				 */
+ 				cm_add_blacklist_ap_list(pdev, params);
+-				if (params->num_bssid_black_list)
+-					op_bitmap |=
+-					ROAM_FILTER_OP_BITMAP_BLACK_LIST;
++				op_bitmap |= ROAM_FILTER_OP_BITMAP_BLACK_LIST;
+ 
+ 				params->lca_disallow_config_present = true;
+ 				/*
+@@ -2207,10 +2194,9 @@ cm_roam_scan_filter(struct wlan_objmgr_psoc *psoc,
+ 				if (num_ssid_white_list)
+ 					op_bitmap |=
+ 					ROAM_FILTER_OP_BITMAP_WHITE_LIST;
++				/* Also an empty one, see REASON_CTX_INIT */
+ 				cm_add_blacklist_ap_list(pdev, params);
+-				if (params->num_bssid_black_list)
+-					op_bitmap |=
+-					ROAM_FILTER_OP_BITMAP_BLACK_LIST;
++				op_bitmap |= ROAM_FILTER_OP_BITMAP_BLACK_LIST;
+ 			}
+ 			if (!op_bitmap) {
+ 				mlme_debug("Roam Filter need not be sent, no need to fill parameters");
+@@ -2927,6 +2913,8 @@ cm_roam_start_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+ 	status = wlan_cm_tgt_send_roam_start_req(psoc, vdev_id, start_req);
+ 	if (QDF_IS_STATUS_ERROR(status))
+ 		mlme_debug("fail to send roam start");
++	else
++		rso_cfg->is_blacklist_deferred = false;
+ 
+ rel_vdev_ref:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+@@ -3655,6 +3643,129 @@ QDF_STATUS cm_roam_send_rso_cmd(struct wlan_objmgr_psoc *psoc,
+ 	return status;
+ }
+ 
++/**
++ * cm_roam_send_blacklist() - Send the blacklist to the roam filter of a vdev
++ * @psoc: psoc pointer
++ * @vdev: vdev which has RSO enabled
++ * @rso_cfg: RSO config of @vdev, the caller holds its lock
++ *
++ * Return: QDF_STATUS
++ */
++static QDF_STATUS cm_roam_send_blacklist(struct wlan_objmgr_psoc *psoc,
++					 struct wlan_objmgr_vdev *vdev,
++					 struct rso_config *rso_cfg)
++{
++	QDF_STATUS status;
++
++	/* After the end of the connection only an RSO start uses the filter */
++	if (!cm_is_vdev_active(vdev))
++		return QDF_STATUS_SUCCESS;
++
++	status = cm_roam_send_rso_cmd(psoc, wlan_vdev_get_id(vdev),
++				      ROAM_SCAN_OFFLOAD_UPDATE_CFG,
++				      REASON_ROAM_SET_BLACKLIST_BSSID);
++	rso_cfg->is_blacklist_deferred = QDF_IS_STATUS_ERROR(status);
++	if (QDF_IS_STATUS_ERROR(status))
++		mlme_err("vdev %d: blacklist of the roam filter not updated, status %d",
++			 wlan_vdev_get_id(vdev), status);
++
++	return status;
++}
++
++/**
++ * cm_roam_update_vdev_blacklist() - Bring a new blacklist to a vdev
++ * @psoc: psoc pointer
++ * @vdev: STA vdev
++ *
++ * The RSO lock keeps the state as it is. An RSO start which has read the old
++ * list is over when the lock is free, so its vdev is found with RSO enabled.
++ *
++ * Return: QDF_STATUS_SUCCESS if the roam filter has the list or gets it before
++ * firmware uses the filter again, else error
++ */
++static QDF_STATUS cm_roam_update_vdev_blacklist(struct wlan_objmgr_psoc *psoc,
++						struct wlan_objmgr_vdev *vdev)
++{
++	struct rso_config *rso_cfg;
++	QDF_STATUS status;
++
++	rso_cfg = wlan_cm_get_rso_config(vdev);
++	if (!rso_cfg)
++		return QDF_STATUS_E_INVAL;
++
++	status = cm_roam_acquire_lock(vdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		return status;
++
++	switch (mlme_get_roam_state(psoc, wlan_vdev_get_id(vdev))) {
++	case WLAN_ROAM_RSO_ENABLED:
++		status = cm_roam_send_blacklist(psoc, vdev, rso_cfg);
++		break;
++	case WLAN_ROAMING_IN_PROG:
++	case WLAN_ROAM_SYNCH_IN_PROG:
++		/*
++		 * No update is possible now. If the roam succeeds, the RSO start
++		 * sends the list, else cm_roam_send_deferred_blacklist().
++		 */
++		rso_cfg->is_blacklist_deferred = true;
++		break;
++	default:
++		/* RSO is not enabled and its start always sends the list */
++		break;
++	}
++
++	cm_roam_release_lock(vdev);
++
++	return status;
++}
++
++QDF_STATUS cm_roam_send_deferred_blacklist(struct wlan_objmgr_psoc *psoc,
++					   struct wlan_objmgr_vdev *vdev)
++{
++	struct rso_config *rso_cfg;
++	QDF_STATUS status;
++
++	rso_cfg = wlan_cm_get_rso_config(vdev);
++	if (!rso_cfg)
++		return QDF_STATUS_E_INVAL;
++
++	status = cm_roam_acquire_lock(vdev);
++	if (QDF_IS_STATUS_ERROR(status))
++		return status;
++
++	if (rso_cfg->is_blacklist_deferred &&
++	    MLME_IS_ROAM_STATE_RSO_ENABLED(psoc, wlan_vdev_get_id(vdev)))
++		status = cm_roam_send_blacklist(psoc, vdev, rso_cfg);
++
++	cm_roam_release_lock(vdev);
++
++	return status;
++}
++
++QDF_STATUS cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev)
++{
++	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
++	struct wlan_objmgr_vdev *vdev;
++	QDF_STATUS status = QDF_STATUS_SUCCESS, vdev_status;
++	uint8_t vdev_id;
++
++	for (vdev_id = 0; vdev_id < WLAN_MAX_VDEVS; vdev_id++) {
++		vdev = wlan_objmgr_get_vdev_by_id_from_pdev(pdev, vdev_id,
++							    WLAN_MLME_CM_ID);
++		if (!vdev)
++			continue;
++
++		if (wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE) {
++			vdev_status = cm_roam_update_vdev_blacklist(psoc, vdev);
++			if (QDF_IS_STATUS_SUCCESS(status))
++				status = vdev_status;
++		}
++		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
++	}
++
++	return status;
++}
++
+ /**
+  * cm_roam_switch_to_rso_stop() - roam state handling for rso stop
+  * @pdev: pdev pointer
+diff --git a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
+index a4893aa..aa5d4f8 100644
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload.h
+@@ -165,6 +165,28 @@ QDF_STATUS cm_roam_send_rso_cmd(struct wlan_objmgr_psoc *psoc,
+ 				uint8_t vdev_id, uint8_t rso_command,
+ 				uint8_t reason);
+ 
++/**
++ * cm_roam_update_blacklist() - Bring a new blacklist to all roam filters
++ * @pdev: pdev whose blacklist has changed
++ *
++ * The blacklist manager has one list for the pdev, firmware has a roam filter
++ * for each vdev.
++ *
++ * Return: QDF_STATUS_SUCCESS if every STA vdev has the list or gets it before
++ * firmware uses its filter again, else the first error
++ */
++QDF_STATUS cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev);
++
++/**
++ * cm_roam_send_deferred_blacklist() - Send a blacklist which changed in a roam
++ * @psoc: psoc pointer
++ * @vdev: vdev whose roam was aborted
++ *
++ * Return: QDF_STATUS
++ */
++QDF_STATUS cm_roam_send_deferred_blacklist(struct wlan_objmgr_psoc *psoc,
++					   struct wlan_objmgr_vdev *vdev);
++
+ /**
+  * cm_rso_set_roam_trigger() - Send roam trigger bitmap firmware
+  * @pdev: Pointer to pdev
+diff --git a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload_event.c b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload_event.c
+index 9ea0fa0..439d69b 100644
+--- a/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload_event.c
++++ b/components/umac/mlme/connection_mgr/core/src/wlan_cm_roam_offload_event.c
+@@ -34,6 +34,7 @@
+ #include "wlan_cm_roam_api.h"
+ #include <wlan_cfg80211_scan.h>
+ #include "connection_mgr/core/src/wlan_cm_roam.h"
++#include "wlan_cm_roam_offload.h"
+ #include "connection_mgr/core/src/wlan_cm_sm.h"
+ #include "connection_mgr/core/src/wlan_cm_main_api.h"
+ #include "wlan_roam_debug.h"
+@@ -319,6 +320,7 @@ error:
+ QDF_STATUS cm_fw_roam_abort_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
+ {
+ 	struct wlan_objmgr_pdev *pdev;
++	QDF_STATUS blacklist_status;
+ 	struct wlan_objmgr_vdev *vdev;
+ 	struct cnx_mgr *cm_ctx;
+ 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+@@ -363,6 +365,11 @@ QDF_STATUS cm_fw_roam_abort_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
+ 						   REASON_ROAM_ABORT);
+ 
+ 	cm_abort_fw_roam(cm_ctx, cm_id);
++
++	/* The vdev is connected again, updates are possible from here on */
++	blacklist_status = cm_roam_send_deferred_blacklist(psoc, vdev);
++	if (QDF_IS_STATUS_SUCCESS(status))
++		status = blacklist_status;
+ rel_ref:
+ 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_SB_ID);
+ 
+diff --git a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
+index d8fd75e..9a66c63 100644
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_api.h
+@@ -102,6 +102,15 @@ QDF_STATUS
+ wlan_roam_update_cfg(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+ 		     uint8_t reason);
+ 
++/**
++ * wlan_cm_roam_update_blacklist() - Bring a new blacklist to all roam filters
++ * @pdev: pdev whose blacklist has changed
++ *
++ * Return: QDF_STATUS_SUCCESS if every STA vdev has the list or gets it before
++ * firmware uses its filter again, else the first error
++ */
++QDF_STATUS wlan_cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev);
++
+ /**
+  * wlan_cm_send_beacon_miss() - initiate beacon miss
+  * @vdev_id: vdev id
+@@ -144,6 +153,13 @@ wlan_roam_update_cfg(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+ 	return QDF_STATUS_E_NOSUPPORT;
+ }
+ 
++/* Firmware does not roam, so there is no filter */
++static inline QDF_STATUS
++wlan_cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev)
++{
++	return QDF_STATUS_SUCCESS;
++}
++
+ static inline
+ QDF_STATUS wlan_cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
+ 				     uint8_t vdev_id,
+diff --git a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
+index 2c5b36b..b6784fd 100644
+--- a/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
++++ b/components/umac/mlme/connection_mgr/dispatcher/inc/wlan_cm_roam_public_struct.h
+@@ -521,6 +521,8 @@ struct owe_transition_mode_info {
+  * @is_forced_roaming: bool value indicating if its forced roaming
+  * @rso_rsn_caps: rsn caps with global user MFP which can be used for
+  *                cross-AKM roaming
++ * @is_blacklist_deferred: The roam filter of firmware does not have the current
++ * blacklist. Set and cleared with @cm_rso_lock held, an RSO start clears it.
+  */
+ struct rso_config {
+ #ifdef WLAN_FEATURE_HOST_ROAM
+@@ -571,6 +573,7 @@ struct rso_config {
+ 	struct qdf_mac_addr roam_invoke_bssid;
+ 	bool is_forced_roaming;
+ 	uint16_t rso_rsn_caps;
++	bool is_blacklist_deferred;
+ };
+ 
+ /**
+diff --git a/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c b/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
+index 92c9a79..1f677fa 100644
+--- a/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
++++ b/components/umac/mlme/connection_mgr/dispatcher/src/wlan_cm_roam_api.c
+@@ -124,6 +124,11 @@ wlan_roam_update_cfg(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+ 				    reason);
+ }
+ 
++QDF_STATUS wlan_cm_roam_update_blacklist(struct wlan_objmgr_pdev *pdev)
++{
++	return cm_roam_update_blacklist(pdev);
++}
++
+ #endif
+ 
+ char *cm_roam_get_requestor_string(enum wlan_cm_rso_control_requestor requestor)
+@@ -1723,7 +1728,7 @@ struct rso_config *wlan_cm_get_rso_config_fl(struct wlan_objmgr_vdev *vdev,
+ 
+ QDF_STATUS cm_roam_acquire_lock(struct wlan_objmgr_vdev *vdev)
+ {
+-	static struct rso_config *rso_cfg;
++	struct rso_config *rso_cfg;
+ 
+ 	rso_cfg = wlan_cm_get_rso_config(vdev);
+ 	if (!rso_cfg)
+@@ -1734,7 +1739,7 @@ QDF_STATUS cm_roam_acquire_lock(struct wlan_objmgr_vdev *vdev)
+ 
+ QDF_STATUS cm_roam_release_lock(struct wlan_objmgr_vdev *vdev)
+ {
+-	static struct rso_config *rso_cfg;
++	struct rso_config *rso_cfg;
+ 
+ 	rso_cfg = wlan_cm_get_rso_config(vdev);
+ 	if (!rso_cfg)
+diff --git a/core/hdd/src/wlan_hdd_cfg80211.c b/core/hdd/src/wlan_hdd_cfg80211.c
+index 08cc404..9a4e36f 100644
+--- a/core/hdd/src/wlan_hdd_cfg80211.c
++++ b/core/hdd/src/wlan_hdd_cfg80211.c
+@@ -4992,8 +4992,18 @@ static int hdd_set_blacklist_bssid(struct hdd_context *hdd_ctx,
+ 		return qdf_status_to_os_return(status);
+ 	}
+ 	mac_handle = hdd_ctx->mac_handle;
+-	sme_update_roam_params(mac_handle, vdev_id,
+-			       rso_config, REASON_ROAM_SET_BLACKLIST_BSSID);
++	status = sme_update_roam_params(mac_handle, vdev_id, rso_config,
++					REASON_ROAM_SET_BLACKLIST_BSSID);
++	if (QDF_IS_STATUS_ERROR(status)) {
++		/*
++		 * The new list is in force. Firmware roams with the old one
++		 * until this command is repeated or the next RSO start, which
++		 * comes with every roam and connection.
++		 */
++		hdd_err("Blacklist of the roam filter not updated, status %d",
++			status);
++		return qdf_status_to_os_return(status);
++	}
+ 
+ 	return 0;
+ fail:
+diff --git a/core/sme/src/common/sme_api.c b/core/sme/src/common/sme_api.c
+index 980fc1c..c37406e 100644
+--- a/core/sme/src/common/sme_api.c
++++ b/core/sme/src/common/sme_api.c
+@@ -1045,13 +1045,21 @@ QDF_STATUS sme_update_roam_params(mac_handle_t mac_handle,
+ 		break;
+ 	}
+ 
++	/*
++	 * The blacklist is one for all vdevs. It is not part of the config of
++	 * SME, the RSO lock of each vdev is the only one which is needed.
++	 */
++	if (update_param == REASON_ROAM_SET_BLACKLIST_BSSID)
++		return wlan_cm_roam_update_blacklist(mac_ctx->pdev);
++
+ 	status = sme_acquire_global_lock(&mac_ctx->sme);
+ 	if (QDF_IS_STATUS_SUCCESS(status)) {
+-		wlan_roam_update_cfg(mac_ctx->psoc, vdev_id, update_param);
++		status = wlan_roam_update_cfg(mac_ctx->psoc, vdev_id,
++					      update_param);
+ 		sme_release_global_lock(&mac_ctx->sme);
+ 	}
+ 
+-	return 0;
++	return status;
+ }
+ 
+ #ifdef WLAN_FEATURE_EXTWOW_SUPPORT

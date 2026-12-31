@@ -10,6 +10,13 @@ SOCSYM=$P/bsp612/soc-repo-staging/build/Module.symvers
 LLVM=${ANDROID_TREE:-$HOME/android}/prebuilts/clang/host/linux-x86/clang-r547379/bin/
 export KBUILD_BUILD_USER=android-build KBUILD_BUILD_HOST=localhost
 WK=${WORK:-$HERE/work}; J=${J:-16}
+# Samsung's 5.4 builds qcacld without debug and verbose level logging, the rx ring history, DP trace (a
+# global lock per packet), rx hash debug, the register write history and power debug; the 6.12 profile
+# turns all seven on. Command line values win over the profile and reach kbuild_defines.h.
+# WLAN_DEBUG_LOG=1 keeps the profile's debug build (the check then expects it).
+REL_LOG=(CONFIG_WLAN_LOG_DEBUG=n CONFIG_VERBOSE_DEBUG=n CONFIG_DEBUG_RX_RING_BUFFER=n
+         CONFIG_DP_TRACE=n CONFIG_RX_HASH_DEBUG=n CONFIG_ENABLE_HAL_REG_WR_HISTORY=n CONFIG_WLAN_POWER_DEBUG=n)
+[[ ${WLAN_DEBUG_LOG:-} != 1 ]] || REL_LOG=()
 
 prepare() {  # rebuild work/ from donors/ + patches/ (WORK=<dir> to build elsewhere)
   rm -rf $WK; mkdir -p $WK/inc-net/net $WK/inc-net/soc/qcom
@@ -43,7 +50,7 @@ qcacld() {
   [ -e cmn/qdf ] || { rm -rf cmn; ln -s ../qca-wifi-host-cmn cmn; }
   cat $SOCSYM $WK/platform/Module.symvers > $WK/wlan-extra.symvers
   make -C $K O=$O M=$PWD ARCH=arm64 LLVM=$LLVM \
-    WLAN_ROOT=$PWD WLAN_PROFILE=lahaina_gki_qca6750 MODNAME=wlan BUILD_DIAG_VERSION=y \
+    WLAN_ROOT=$PWD WLAN_PROFILE=lahaina_gki_qca6750 MODNAME=wlan BUILD_DIAG_VERSION=y "${REL_LOG[@]}" \
     CONFIG_QCA_CLD_WLAN=m DYNAMIC_SINGLE_CHIP=qca6750 CONFIG_WLAN_SAMSUNG_FEATURE=y CONFIG_QCA_WIFI_ISOC=0 CONFIG_QCA_WIFI_2_0=1 QCA_WIFI_FTM_NL80211=y \
     KBUILD_EXTRA_SYMBOLS=$WK/wlan-extra.symvers \
     KCFLAGS="-I$SOC/include -I$WK/platform/inc -I$WK/inc-net -include $PWD/configs/kbuild_defines.h -include $PWD/configs/config_to_feature.h -include $PWD/configs/grep_defines_lahaina.h -Wno-macro-redefined -DWLAN_OPEN_SOURCE -Wno-error=missing-prototypes -Wno-error=unused-variable -Wno-error=unused-but-set-variable" \
@@ -62,6 +69,13 @@ check() (  # every strong import must be exported by GKI, soc-repo or a sibling
     [[ -s "$table" ]] || { echo "missing or empty $table" >&2; return 1; }
   done
   export LC_ALL=C
+  local h=$WK/qcacld-3.0/configs/kbuild_defines.h
+  [[ -s $h ]] || { echo "missing $h" >&2; return 1; }
+  local off; off=$(IFS='|'; echo "${REL_LOG[*]%=n}")
+  if [[ ${WLAN_DEBUG_LOG:-} != 1 ]] &&
+     grep -E "^#define ($off) " "$h" >&2; then
+    echo "debug logging is compiled into wlan.ko" >&2; return 1
+  fi
   awk '{ print $2 }' "${tables[@]}" | sort -u > "$WK/.exports" || return 1
   for ko in "$WK"/platform/cnss_utils/{cnss_utils,wlan_firmware_service}.ko \
             "$WK"/platform/{icnss2/icnss2,cnss_genl/cnss_nl,cnss_prealloc/cnss_prealloc}.ko \

@@ -1,2 +1,2 @@
 /dts-v1/; /plugin/;
-#include "./drivers612/gpu-video/video/a52sxq-video.dtsi"
+#include "$HOME/git/a52sxq-mainline/drivers612/gpu-video/video/a52sxq-video.dtsi"

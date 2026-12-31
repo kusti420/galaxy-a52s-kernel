@@ -1,0 +1,235 @@
+qcacld: nothing of a userspace blacklist makes room for the rest of it
+
+With a full list the entry which made room for a new BSSID could be the one
+of a BSSID further down in the same request. What the driver knew about that
+access point, a poor signal for example, was lost.
+
+The command to the firmware has 28 places and a BSSID takes one for each of
+its types. The entries of the driver took them before the avoid list of
+userspace. Now userspace gets its places first and a request comes before
+older entries. As long as everything fits, the order of the types is the same.
+
+diff --git a/components/blacklist_mgr/core/src/wlan_blm_core.c b/components/blacklist_mgr/core/src/wlan_blm_core.c
+index c988b80..04f5e64 100644
+--- a/components/blacklist_mgr/core/src/wlan_blm_core.c
++++ b/components/blacklist_mgr/core/src/wlan_blm_core.c
+@@ -911,6 +911,35 @@ static void blm_fill_reject_list(qdf_list_t *reject_db_list,
+ }
+ 
+ #if defined(WLAN_FEATURE_ROAM_OFFLOAD)
++/**
++ * blm_count_bssid_of_type() - Count the entries of one reject type
++ * @reject_ap_list: list to be searched
++ * @reject_ap_type: reject type
++ *
++ * Return: number of entries
++ */
++static uint8_t blm_count_bssid_of_type(qdf_list_t *reject_ap_list,
++				       enum blm_reject_ap_type reject_ap_type)
++{
++	struct blm_reject_ap *blm_entry;
++	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
++	uint8_t count = 0;
++
++	qdf_list_peek_front(reject_ap_list, &cur_node);
++
++	while (cur_node) {
++		blm_entry = qdf_container_of(cur_node, struct blm_reject_ap,
++					    node);
++		if (blm_is_bssid_of_type(reject_ap_type, blm_entry))
++			count++;
++		qdf_list_peek_next(reject_ap_list, cur_node, &next_node);
++		cur_node = next_node;
++		next_node = NULL;
++	}
++
++	return count;
++}
++
+ void blm_update_reject_ap_list_to_fw(struct wlan_objmgr_psoc *psoc)
+ {
+ 	struct blm_config *cfg;
+@@ -973,6 +1002,7 @@ blm_send_reject_ap_list_to_fw(struct wlan_objmgr_pdev *pdev,
+ {
+ 	QDF_STATUS status;
+ 	bool is_blm_suspended;
++	uint8_t max_driver_bssid;
+ 	struct reject_ap_params reject_params = {0};
+ 
+ 	ucfg_blm_psoc_get_suspended(wlan_pdev_get_psoc(pdev),
+@@ -994,14 +1024,21 @@ blm_send_reject_ap_list_to_fw(struct wlan_objmgr_pdev *pdev,
+ 			     &reject_params.num_of_reject_bssid,
+ 			     USERSPACE_BLACKLIST_TYPE,
+ 			     PDEV_MAX_NUM_BSSID_DISALLOW_LIST, cfg);
++	/*
++	 * A BSSID takes one place for each of its types. Leave the places which
++	 * the avoid list of userspace needs further down.
++	 */
++	max_driver_bssid = PDEV_MAX_NUM_BSSID_DISALLOW_LIST -
++			   blm_count_bssid_of_type(reject_db_list,
++						   USERSPACE_AVOID_TYPE);
++	max_driver_bssid = QDF_MAX(max_driver_bssid,
++				   reject_params.num_of_reject_bssid);
+ 	blm_fill_reject_list(reject_db_list, reject_params.bssid_list,
+ 			     &reject_params.num_of_reject_bssid,
+-			     DRIVER_BLACKLIST_TYPE,
+-			     PDEV_MAX_NUM_BSSID_DISALLOW_LIST, cfg);
++			     DRIVER_BLACKLIST_TYPE, max_driver_bssid, cfg);
+ 	blm_fill_reject_list(reject_db_list, reject_params.bssid_list,
+ 			     &reject_params.num_of_reject_bssid,
+-			     DRIVER_RSSI_REJECT_TYPE,
+-			     PDEV_MAX_NUM_BSSID_DISALLOW_LIST, cfg);
++			     DRIVER_RSSI_REJECT_TYPE, max_driver_bssid, cfg);
+ 	blm_fill_reject_list(reject_db_list, reject_params.bssid_list,
+ 			     &reject_params.num_of_reject_bssid,
+ 			     USERSPACE_AVOID_TYPE,
+@@ -1213,22 +1250,50 @@ blm_copy_without_userspace_blacklist(qdf_list_t *from, qdf_list_t *to,
+ }
+ 
+ /**
+- * blm_add_userspace_bssid() - Add one BSSID of a userspace request
++ * blm_move_requested_bssids() - Take the BSSIDs of a request out of the entries
++ * which can make room
+  * @kept: entries which were there before the request
++ * @requested: list to which the entries of the requested BSSIDs are moved
++ * @bssid: requested BSSIDs
++ * @num_of_bssid: number of requested BSSIDs
++ *
++ * Return: None
++ */
++static void
++blm_move_requested_bssids(qdf_list_t *kept, qdf_list_t *requested,
++			  struct qdf_mac_addr *bssid, uint8_t num_of_bssid)
++{
++	struct blm_reject_ap *blm_entry;
++	uint8_t i;
++
++	for (i = 0; i < num_of_bssid; i++) {
++		blm_entry = blm_find_bssid_in_list(kept, &bssid[i]);
++		if (!blm_entry)
++			continue;
++		qdf_list_remove_node(kept, &blm_entry->node);
++		qdf_list_insert_back(requested, &blm_entry->node);
++	}
++}
++
++/**
++ * blm_add_userspace_bssid() - Add one BSSID of a userspace request
++ * @kept: entries which were there before the request and are not part of it
++ * @requested: entries which were there before the request and are part of it
+  * @added: entries of the request
+  * @cfg: Blacklist manager cfg
+  * @bssid: BSSID to be added
+  * @reject_ap_type: USERSPACE_AVOID_TYPE or USERSPACE_BLACKLIST_TYPE, all avoid
+  * entries of a request have to be added first
+  *
+- * If there is no space, an entry of @kept makes room. The entries of the
+- * request itself are never removed.
++ * If there is no space, an entry of @kept makes room. What is known about a
++ * BSSID of the request is never removed, wherever it is in the request.
+  *
+  * Return: QDF status
+  */
+ static QDF_STATUS
+-blm_add_userspace_bssid(qdf_list_t *kept, qdf_list_t *added,
+-			struct blm_config *cfg, struct qdf_mac_addr *bssid,
++blm_add_userspace_bssid(qdf_list_t *kept, qdf_list_t *requested,
++			qdf_list_t *added, struct blm_config *cfg,
++			struct qdf_mac_addr *bssid,
+ 			enum blm_reject_ap_type reject_ap_type)
+ {
+ 	struct blm_reject_ap *blm_entry;
+@@ -1246,12 +1311,12 @@ blm_add_userspace_bssid(qdf_list_t *kept, qdf_list_t *added,
+ 		return QDF_STATUS_SUCCESS;
+ 
+ 	if (!blm_entry) {
+-		blm_entry = blm_find_bssid_in_list(kept, bssid);
++		blm_entry = blm_find_bssid_in_list(requested, bssid);
+ 		if (blm_entry) {
+-			qdf_list_remove_node(kept, &blm_entry->node);
++			qdf_list_remove_node(requested, &blm_entry->node);
+ 		} else {
+-			if (qdf_list_size(kept) + qdf_list_size(added) >=
+-			    MAX_BAD_AP_LIST_SIZE) {
++			if (qdf_list_size(kept) + qdf_list_size(requested) +
++			    qdf_list_size(added) >= MAX_BAD_AP_LIST_SIZE) {
+ 				status = blm_remove_lowest_delta_entry(kept,
+ 								       cfg);
+ 				if (QDF_IS_STATUS_ERROR(status))
+@@ -1290,7 +1355,7 @@ blm_add_userspace_black_list(struct wlan_objmgr_pdev *pdev,
+ 	struct blm_pdev_priv_obj *blm_ctx;
+ 	struct blm_psoc_priv_obj *blm_psoc_obj;
+ 	struct blm_config *cfg;
+-	qdf_list_t new_list, added_list;
++	qdf_list_t kept_list, requested_list, new_list;
+ 
+ 	blm_ctx = blm_get_pdev_obj(pdev);
+ 	blm_psoc_obj = blm_get_psoc_obj(wlan_pdev_get_psoc(pdev));
+@@ -1306,8 +1371,9 @@ blm_add_userspace_black_list(struct wlan_objmgr_pdev *pdev,
+ 		num_of_avoid_bssid = 0;
+ 
+ 	cfg = &blm_psoc_obj->blm_cfg;
++	qdf_list_create(&kept_list, MAX_BAD_AP_LIST_SIZE);
++	qdf_list_create(&requested_list, MAX_BAD_AP_LIST_SIZE);
+ 	qdf_list_create(&new_list, MAX_BAD_AP_LIST_SIZE);
+-	qdf_list_create(&added_list, MAX_BAD_AP_LIST_SIZE);
+ 
+ 	/*
+ 	 * Hold the lock from the copy to the swap, so that no entry which the
+@@ -1320,26 +1386,35 @@ blm_add_userspace_black_list(struct wlan_objmgr_pdev *pdev,
+ 	}
+ 
+ 	status = blm_copy_without_userspace_blacklist(&blm_ctx->reject_ap_list,
+-						      &new_list, cfg);
++						      &kept_list, cfg);
++	if (QDF_IS_STATUS_SUCCESS(status)) {
++		blm_move_requested_bssids(&kept_list, &requested_list,
++					  bssid_avoid_list, num_of_avoid_bssid);
++		blm_move_requested_bssids(&kept_list, &requested_list,
++					  bssid_black_list, num_of_bssid);
++	}
+ 
+ 	for (i = 0; QDF_IS_STATUS_SUCCESS(status) && i < num_of_avoid_bssid; i++)
+-		status = blm_add_userspace_bssid(&new_list, &added_list, cfg,
++		status = blm_add_userspace_bssid(&kept_list, &requested_list,
++						 &new_list, cfg,
+ 						 &bssid_avoid_list[i],
+ 						 USERSPACE_AVOID_TYPE);
+ 
+ 	for (i = 0; QDF_IS_STATUS_SUCCESS(status) && i < num_of_bssid; i++)
+-		status = blm_add_userspace_bssid(&new_list, &added_list, cfg,
++		status = blm_add_userspace_bssid(&kept_list, &requested_list,
++						 &new_list, cfg,
+ 						 &bssid_black_list[i],
+ 						 USERSPACE_BLACKLIST_TYPE);
+ 
+ 	if (QDF_IS_STATUS_SUCCESS(status)) {
+-		qdf_list_join(&new_list, &added_list);
++		/* The request comes first, so that it always fits */
++		qdf_list_join(&new_list, &kept_list);
+ 		status = blm_send_reject_ap_list_to_fw(pdev, &new_list, cfg);
+ 	}
+ 
+ 	if (QDF_IS_STATUS_SUCCESS(status)) {
+-		/* The old entries go to added_list, which is empty now */
+-		qdf_list_join(&added_list, &blm_ctx->reject_ap_list);
++		/* The old entries go to kept_list, which is empty now */
++		qdf_list_join(&kept_list, &blm_ctx->reject_ap_list);
+ 		qdf_list_join(&blm_ctx->reject_ap_list, &new_list);
+ 	} else {
+ 		blm_err("Userspace blacklist not replaced, status %d", status);
+@@ -1347,10 +1422,12 @@ blm_add_userspace_black_list(struct wlan_objmgr_pdev *pdev,
+ 
+ 	qdf_mutex_release(&blm_ctx->reject_ap_list_lock);
+ 
++	blm_free_reject_ap_entries(&kept_list);
++	blm_free_reject_ap_entries(&requested_list);
+ 	blm_free_reject_ap_entries(&new_list);
+-	blm_free_reject_ap_entries(&added_list);
++	qdf_list_destroy(&kept_list);
++	qdf_list_destroy(&requested_list);
+ 	qdf_list_destroy(&new_list);
+-	qdf_list_destroy(&added_list);
+ 
+ 	return status;
+ }

@@ -1,0 +1,206 @@
+Row CHECKS-1: Internal checks were missing in the Wi-Fi driver, first set
+
+a52sxq: qcacld: keep the TDLS peer list text in the message
+
+--- a/components/tdls/dispatcher/src/wlan_tdls_ucfg_api.c
++++ b/components/tdls/dispatcher/src/wlan_tdls_ucfg_api.c
+@@ -723,32 +723,54 @@ error:
+ 	return status;
+ }
+ 
+-QDF_STATUS ucfg_tdls_get_all_peers(struct wlan_objmgr_vdev *vdev,
+-				   char *buf, int buflen)
++static QDF_STATUS tdls_get_all_peers_flush_callback(struct scheduler_msg *msg)
++{
++	struct tdls_get_all_peers *tdls_peers;
++
++	if (!msg || !msg->bodyptr) {
++		tdls_err("msg or msg->bodyptr is NULL");
++		return QDF_STATUS_E_NULL_VALUE;
++	}
++	tdls_peers = msg->bodyptr;
++	wlan_objmgr_vdev_release_ref(tdls_peers->vdev, WLAN_TDLS_NB_ID);
++	qdf_mem_free(tdls_peers);
++
++	return QDF_STATUS_SUCCESS;
++}
++
++QDF_STATUS ucfg_tdls_get_all_peers(struct wlan_objmgr_vdev *vdev, int buflen)
+ {
+ 	struct scheduler_msg msg = {0, };
+ 	struct tdls_get_all_peers *tdls_peers;
+ 	QDF_STATUS status;
+ 
+-	tdls_peers = qdf_mem_malloc(sizeof(*tdls_peers));
++	/* The text is part of the message: the caller may stop waiting */
++	tdls_peers = qdf_mem_malloc(sizeof(*tdls_peers) + buflen);
+ 	if (!tdls_peers)
+ 		return QDF_STATUS_E_NOMEM;
+ 
++	status = wlan_objmgr_vdev_try_get_ref(vdev, WLAN_TDLS_NB_ID);
++	if (QDF_IS_STATUS_ERROR(status)) {
++		qdf_mem_free(tdls_peers);
++		return status;
++	}
++
+ 	tdls_peers->vdev = vdev;
+ 	tdls_peers->buf_len = buflen;
+-	tdls_peers->buf = buf;
++	tdls_peers->buf = (char *)(tdls_peers + 1);
+ 
+ 	msg.bodyptr = tdls_peers;
+ 	msg.callback = tdls_process_cmd;
++	msg.flush_callback = tdls_get_all_peers_flush_callback;
+ 	msg.type = TDLS_CMD_GET_ALL_PEERS;
+ 	status = scheduler_post_message(QDF_MODULE_ID_HDD,
+ 					QDF_MODULE_ID_TDLS,
+ 					QDF_MODULE_ID_OS_IF, &msg);
+ 
+ 	if (status != QDF_STATUS_SUCCESS)
+-		qdf_mem_free(tdls_peers);
++		tdls_get_all_peers_flush_callback(&msg);
+ 
+-	return QDF_STATUS_SUCCESS;
++	return status;
+ }
+ 
+ static QDF_STATUS tdls_send_mgmt_frame_flush_callback(struct scheduler_msg *msg)
+--- a/components/tdls/core/src/wlan_tdls_main.c
++++ b/components/tdls/core/src/wlan_tdls_main.c
+@@ -467,12 +467,14 @@ static void tdls_get_all_peers_from_list
+ 
+ 	indication.status = len;
+ 	indication.vdev = get_tdls_peers->vdev;
++	indication.buf = get_tdls_peers->buf;
+ 
+ 	tdls_soc_obj = wlan_vdev_get_tdls_soc_obj(get_tdls_peers->vdev);
+ 	if (tdls_soc_obj && tdls_soc_obj->tdls_event_cb)
+ 		tdls_soc_obj->tdls_event_cb(tdls_soc_obj->tdls_evt_cb_data,
+ 			TDLS_EVENT_USER_CMD, &indication);
+ 
++	wlan_objmgr_vdev_release_ref(get_tdls_peers->vdev, WLAN_TDLS_NB_ID);
+ 	qdf_mem_free(get_tdls_peers);
+ }
+ 
+--- a/components/tdls/dispatcher/inc/wlan_tdls_public_structs.h
++++ b/components/tdls/dispatcher/inc/wlan_tdls_public_structs.h
+@@ -383,12 +383,15 @@ enum tdls_disable_sources {
+  * @vdev: vdev object
+  * @reason: used with teardown indication
+  * @peer_mac: MAC address of the TDLS peer
++ * @status: result of the request
++ * @buf: text of a user command, TDLS_EVENT_USER_CMD only
+  */
+ struct tdls_osif_indication {
+ 	struct wlan_objmgr_vdev *vdev;
+ 	uint16_t reason;
+ 	uint8_t peer_mac[QDF_MAC_ADDR_SIZE];
+ 	QDF_STATUS status;
++	const char *buf;
+ };
+ 
+ /**
+--- a/components/tdls/dispatcher/inc/wlan_tdls_ucfg_api.h
++++ b/components/tdls/dispatcher/inc/wlan_tdls_ucfg_api.h
+@@ -160,13 +160,11 @@ QDF_STATUS ucfg_tdls_oper(struct wlan_ob
+ /**
+  * ucfg_tdls_get_all_peers() - get all tdls peers from the list
+  * @vdev: vdev object
+- * @buf: output buffer
+  * @buflen: length of written data
+  *
+  * Return: QDF_STATUS
+  */
+-QDF_STATUS ucfg_tdls_get_all_peers(struct wlan_objmgr_vdev *vdev,
+-				   char *buf, int buflen);
++QDF_STATUS ucfg_tdls_get_all_peers(struct wlan_objmgr_vdev *vdev, int buflen);
+ 
+ /**
+  * ucfg_tdls_send_mgmt_frame() - send TDLS mgmt frame
+--- a/os_if/tdls/inc/wlan_cfg80211_tdls.h
++++ b/os_if/tdls/inc/wlan_cfg80211_tdls.h
+@@ -53,6 +53,9 @@
+  * @tdls_user_cmd_len: tdls user command written buffer length
+  * @tdls_antenna_switch_status: return status after antenna switch
+  * @tdls_user_cmd_in_progress: tdls user command progress status.
++ * @tdls_user_cmd_lock: Protects tdls_user_cmd_buf
++ * @tdls_user_cmd_buf: Buffer of the waiting user command, NULL when none waits
++ * @tdls_user_cmd_buflen: Size of tdls_user_cmd_buf
+  */
+ struct osif_tdls_vdev {
+ 	struct completion tdls_add_peer_comp;
+@@ -67,6 +70,9 @@ struct osif_tdls_vdev {
+ 	uint32_t tdls_user_cmd_len;
+ 	int tdls_antenna_switch_status;
+ 	bool tdls_user_cmd_in_progress;
++	spinlock_t tdls_user_cmd_lock;
++	char *tdls_user_cmd_buf;
++	int tdls_user_cmd_buflen;
+ };
+ 
+ /**
+--- a/os_if/tdls/src/wlan_cfg80211_tdls.c
++++ b/os_if/tdls/src/wlan_cfg80211_tdls.c
+@@ -77,6 +77,7 @@ QDF_STATUS wlan_cfg80211_tdls_osif_priv_
+ 	init_completion(&tdls_priv->tdls_teardown_comp);
+ 	init_completion(&tdls_priv->tdls_user_cmd_comp);
+ 	init_completion(&tdls_priv->tdls_antenna_switch_comp);
++	spin_lock_init(&tdls_priv->tdls_user_cmd_lock);
+ 
+ 	osif_priv->osif_tdls = tdls_priv;
+ 
+@@ -802,6 +803,15 @@ static void wlan_cfg80211_update_tdls_pe
+ 	wlan_cfg80211_mc_cp_stats_free_stats_event(rssi_info);
+ }
+ 
++static void tdls_set_user_cmd_buf(struct osif_tdls_vdev *tdls_priv,
++				  char *buf, int buflen)
++{
++	spin_lock(&tdls_priv->tdls_user_cmd_lock);
++	tdls_priv->tdls_user_cmd_buf = buf;
++	tdls_priv->tdls_user_cmd_buflen = buflen;
++	spin_unlock(&tdls_priv->tdls_user_cmd_lock);
++}
++
+ int wlan_cfg80211_tdls_get_all_peers(struct wlan_objmgr_vdev *vdev,
+ 				char *buf, int buflen)
+ {
+@@ -845,8 +855,10 @@ int wlan_cfg80211_tdls_get_all_peers(str
+ 	wlan_cfg80211_update_tdls_peers_rssi(vdev);
+ 
+ 	reinit_completion(&tdls_priv->tdls_user_cmd_comp);
+-	status = ucfg_tdls_get_all_peers(vdev, buf, buflen);
++	tdls_set_user_cmd_buf(tdls_priv, buf, buflen);
++	status = ucfg_tdls_get_all_peers(vdev, buflen);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
++		tdls_set_user_cmd_buf(tdls_priv, NULL, 0);
+ 		osif_err("ucfg_tdls_get_all_peers failed err %d", status);
+ 		len = scnprintf(buf, buflen,
+ 				"\nucfg_tdls_send_mgmt failed\n");
+@@ -859,6 +871,8 @@ int wlan_cfg80211_tdls_get_all_peers(str
+ 	rc = wait_for_completion_timeout(
+ 		&tdls_priv->tdls_user_cmd_comp,
+ 		msecs_to_jiffies(WAIT_TIME_FOR_TDLS_USER_CMD));
++	/* a late answer must not reach the buffer any more */
++	tdls_set_user_cmd_buf(tdls_priv, NULL, 0);
+ 
+ 	if (0 == rc) {
+ 		osif_err("TDLS user cmd get all peers timed out rc %ld",
+@@ -1154,8 +1168,15 @@ void wlan_cfg80211_tdls_event_callback(v
+ 		wlan_cfg80211_tdls_indicate_setup(ind);
+ 		break;
+ 	case TDLS_EVENT_USER_CMD:
+-		tdls_priv->tdls_user_cmd_len = ind->status;
+-		complete(&tdls_priv->tdls_user_cmd_comp);
++		spin_lock(&tdls_priv->tdls_user_cmd_lock);
++		if (tdls_priv->tdls_user_cmd_buf) {
++			strscpy(tdls_priv->tdls_user_cmd_buf, ind->buf,
++				tdls_priv->tdls_user_cmd_buflen);
++			tdls_priv->tdls_user_cmd_len =
++				strlen(tdls_priv->tdls_user_cmd_buf);
++			complete(&tdls_priv->tdls_user_cmd_comp);
++		}
++		spin_unlock(&tdls_priv->tdls_user_cmd_lock);
+ 		break;
+ 
+ 	case TDLS_EVENT_ANTENNA_SWITCH:

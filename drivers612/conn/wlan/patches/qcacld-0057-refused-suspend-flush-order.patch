@@ -1,0 +1,23 @@
+hdd: after a refused bus suspend, allow Tx before the rings are flushed
+
+From the WoW request on, a packet is only put in the Tx ring and marked; the ring's new head reaches the
+chip in cdp_bus_resume(). The normal resume sets the bus state to ON before that. The unwinding of a
+refused suspend did it after: a packet sent in between stayed in the ring until the next packet, and
+the next suspend found it pending and failed too. 5.4 has the same order. Use the order of the resume.
+
+--- a/core/hdd/src/wlan_hdd_driver_ops.c
++++ b/core/hdd/src/wlan_hdd_driver_ops.c
+@@ -1329,12 +1329,12 @@
+ 	}
+ 
+ resume_cdp:
++	hif_system_pm_set_state_on(hif_ctx);
+ 	status = cdp_bus_resume(dp_soc, OL_TXRX_PDEV_ID);
+ 	if (QDF_IS_STATUS_ERROR(status)) {
+ 		wlan_hdd_trigger_cds_recovery(QDF_RESUME_TIMEOUT);
+ 		return qdf_status_to_os_return(status);
+ 	}
+-	hif_system_pm_set_state_on(hif_ctx);
+ 	return err;
+ }
+ 

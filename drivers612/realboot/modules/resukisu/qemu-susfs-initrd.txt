@@ -1,4 +1,4 @@
-Image ./bsp612/out/susfs/Image (4931de43c117cedd), initrd of rbou9cs without rdinit=/ksuinit
+Image $HOME/git/a52sxq-mainline/bsp612/out/susfs/Image (4931de43c117cedd), initrd of rbou9cs without rdinit=/ksuinit
 [    0.000000][    T0] Linux version 6.12.81-4k-g8a69376da734 (android-build@localhost) (Android (13290119, +pgo, +bolt, +lto, +mlgo, based on r547379) clang version 20.0.0 (https://android.googlesource.com/toolchain/llvm-project b718bcaf8c198c82f3021447d943401e3ab5bd54), LLD 20.0.0 (/mnt/disks/build-disk/src/android/llvm-r547379-release/out/llvm-project/llvm b718bcaf8c198c82f3021447d943401e3ab5bd54)) #1 SMP PREEMPT Sun Nov 22 19:35:04 EET 2026
 [    0.597926][   T35] Trying to unpack rootfs image as initramfs...
 [    0.853156][    T1] KernelSU: Initialized with driver version: 35203, full_version: v4.2.0-rc3-8770c7e3@ReSukiSU, ABI: aarch64, Work mode: Built-in

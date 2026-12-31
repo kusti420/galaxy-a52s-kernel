@@ -1,0 +1,18 @@
+qcacmn: a refused suspend allows the scan again
+
+The suspend handler disables the scan before it cancels the running ones. If
+that fails the suspend is refused and pmo resumes only the components before
+this one. Every scan was rejected until the next complete suspend and resume or
+restart of the modules.
+
+--- a/umac/scan/dispatcher/src/wlan_scan_ucfg_api.c
++++ b/umac/scan/dispatcher/src/wlan_scan_ucfg_api.c
+@@ -1267,6 +1267,8 @@
+ 		wlan_objmgr_pdev_release_ref(pdev, WLAN_SCAN_ID);
+ 		if (QDF_IS_STATUS_ERROR(status)) {
+ 			scm_err("failed to cancel scan for pdev_id %d", i);
++			/* pmo resumes only the components before this one */
++			wlan_scan_psoc_set_enable(psoc, REASON_SUSPEND);
+ 			return status;
+ 		}
+ 	}
